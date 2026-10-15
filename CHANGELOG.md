@@ -6,6 +6,18 @@ All notable changes to this repository should be recorded here.
 
 ## Unreleased
 
+- **Private candidate; Paperclip #129/#126:** add an explicit dormant install/
+  upgrade option and separate enable of installed plugins, reusing registry
+  identity and local-path validation. Add failure/legacy-route and nonempty-agent
+  repeated-import fixtures. The reviewed private fixture successor now passed
+  mock24, native DB20, selected routes17 and server noEmit. Direct foreground
+  PostgreSQL ownership fixes retained startup pipe writers and bounds cleanup.
+  Six additional legacy validation routes now pass;23 of30 route cases qualified.
+  One retained native synthetic backup test restored twice and rejected a
+  truncated archive; this does not establish real-instance recovery.
+  Not installed or released;seven legacy fixture/npm cases remain gated. See
+  `doc/evidence/plugin-deferred-activation-20261015.md` for remaining gates.
+
 - **[#164]** Refresh Lockfile accepts manual `ref` and `base` inputs that default
   to `dev`. Each base has its own refresh branch and matching PR lookup. Master
   pushes still refresh their triggering commit and retain auto-merge; other bases

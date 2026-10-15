@@ -2,6 +2,57 @@
 
 > GitHub issues are the authoritative tracker. This file is a convenience index and can lag behind GitHub.
 
+## Current private installation repair — 2026-10-15
+
+Paperclip #129/#126 and Agent Settings #1620: actual reviewed service successor
+passed mock24/24, native board20/20, selected routes17/17 and new server noEmit
+exit0/23.977s. All owned native Jobs reached zero with complete healthy streams.
+Six additional validation-only routes now actually pass6/6, exit0/13.130s; Root
+independently read exact named assertions and native receipts. Current focused68
+passes include one synthetic backup/two-restore test and23 distinct of30 route
+cases, NOT whole-file30. Seven fixture/symlink/
+npm paths remain separately gated, not silently skipped as accepted.
+
+Original PostgreSQL startup-pipe blocker is fixed in the candidate: exact direct
+PID/data/port readiness and clean owned shutdown/drain actually passed. Source
+seal4f22b8fc and independent review212eb78f bind helper672703c4/test41b9b1bd.
+Root independently verified selected assertion names, native receipts, bytes and
+unchanged source. Earlier lifecycle11/UI proof stays exact-body lineage only.
+
+Installed GitHub Sync is still0.8.12 ready; new board repair is NOT installed,
+authorized, bound or imported. Existing MemSys stays open on HTTPS5113. Original
+Chief owns read-only managed status/Git readiness and native execution. Retained
+PG18 client provenance and three actual18.6 version probes passed; the synthetic
+archive restored twice with owned shutdown. Real Factory backup/restore remains open.
+CTO selected a fixed reviewed private Git generation, not new immutable packaging.
+Its reviewed R5 selector/dependency-check has45 authored cases, unrun/not adopted.
+Actual managed status and required UI token gates passed. Running-host ownership
+still reports unproven; original owner investigates before any replacement.
+Ordinary Git discovery/full diff/diff-check passed; private checkpoint is pending.
+Keep changes local: both target repos are public, and direct human keep-private
+instruction means NO public push/PR/comment/issue. Local normal-hook commit is
+separate and pending complete reviewed diff/hook/privacy checks. Final Authorize
+is human-only. No app stop or live provider/GitHub run in this source phase.
+See [actual checks, rollback, acceptance and remaining Next15](doc/evidence/plugin-deferred-activation-20261015.md).
+
+## Historical private integration status — 2026-10-14 local
+
+Same Paperclip app is healthy on desktop and tailnet5113; Project12 is not installed,
+authorized or imported. The51-case dependency source suite now passed with explicit
+TAP and independent durable-log readback. The actual plan next refused Better Auth's
+React peer range; pinned pnpm root-peer override preprocessing was missing.
+Closure19's18 and peer-override24 controls passed. Full19 plan45A4/apply744D and
+all205 actual bindings are independently accepted. SharedBuildE617(816 outputs)
+and SDK575776(68 outputs/original config) passed and were independently accepted.
+Server/UI actual typechecks each found one error; reviewed narrow repairs changed
+only2/3456 source rows. Exact transition7889/caller95D source/controls passed, but
+repaired rerun03:07 refused own98.621275% RAM before child. No repaired typecheck
+pass/install/Authorize/live import. Chat/ongoing work untouched; no process stops.
+Recovery, full closure, hooks and installation remain open. Start at the
+[current checkpoint](doc/evidence/project12-qualification-delta-20261013.md#source42-passed--2026-10-14).
+Older dated queues and receipts below remain history; do not reuse them as current
+candidate/install/live acceptance. The current checkpoint owns the integration Next15.
+
 ## Next 15 Focus Queue
 
 Refreshed 2026-09-28 against GitHub. The first four rows support the current GitHub
@@ -24,6 +75,16 @@ integration outcome; later rows remain queued and do not imply concurrent execut
 15. [paperclip#20 - Reap Windows test process trees and remove load-order timeout flakes](https://github.com/iMelki/paperclip/issues/20): Stop leaked test servers and embedded-database child processes so later suites stay within their time limits, then prove a full stable run leaves no new orphans.
 
 ## Current work
+
+- Private Paperclip integration continuation — Agent Settings#1620, host#129/import#126:
+  2026-10-13 source qualification repaired timestamp precision, native fixture
+  construction and nullable SDK context types. Current native binding19,
+  host-boundary21, SDK39, OAuth/model/UI407, reader10 and plugin35 cases pass;
+  strict plugin noemit and compile-only canary pass. These are separate source
+  scopes, not installed/artifact/live-board proof. Independent e226 replay and
+  staged/working preservation are recorded; installation, safe replacement,
+  dependency closure, recovery, normal hooks/commit and human consent remain open.
+  No public push or live import. See [current checkpoint and Next15](doc/evidence/project12-qualification-delta-20261013.md).
 
 - [#154 — Stabilize workspace containment test completion](https://github.com/iMelki/paperclip/issues/154):
   Await tracked heartbeat executions before reading final state. The isolated
@@ -832,3 +893,137 @@ This file is the durable local index for active `paperclip` issues.
   - Fixed in `paperclip-github-plugin` PR #3 (`2cff6ee`): Windows harnesses now
     invoke npm's bundled npx CLI through Node without a shell. The full local
     aggregate suite still has a separate CRLF assertion on an unchanged file.
+
+## Dated history — private GitHub Projects continuation (2026-10-13)
+
+> Copied verbatim from the former c0 WIP continuation. Counts, timestamps and pending
+> states below are historical evidence, not current validation, installed behavior or consent.
+
+- [#126 / #129 — Personal GitHub Projects and browser connection](https://github.com/iMelki/paperclip/issues/126):
+  2026-10-13 private continuation: correct OAuth app registered metadata read back
+  without secrets; exact approved callback uses5113. Human secret/consent remain
+  pending. Native RW OAuth wizard, twelve bounded
+  operations, current-account/scope/expiry verification and formal write
+  approval are source candidates, not installed. Latest admitted run385 passed
+  across9 files; one model suite collected0 due borrowed acpx/runtime resolution.
+  The existing patched dependency was found and narrow resolver/pins reviewed;
+  full406 rerun pending. Earlier scrollIntoView failure now passes AppsConnect28/28.
+  Newer-model form render14/14 passed; installed/provider proof remains absent.
+  Newer-model four-file source integration and
+  host-owned Project12 OAuth binding/fixed reader/attestation are in parallel
+  private qualification. Existing Asimtop/MemSys browser is usable on HTTPS5113,
+  but its board link is still reference-only and live import pass count remains0.
+  Effective dependency declarations match the lock after pinned pnpm overrides;
+  preliminary raw Lexical mismatch classification is withdrawn. No lock rewrite.
+  Guarded-call assertion and legacy fake-act/root/client cleanup repaired.
+  Native service/state source review accepted; full candidate review and all
+  latest reruns/native fixtures/full compilers remain open. Latest admission
+  refused95.6316317381% RAM at23:46:00Z after resolver repair (90% limit),
+  no child; raw66786036/2917460 total/freeKiB. The earlier actual385 run was
+  53.712s/exit1;15 processes terminal,0active, complete captures/no drift.
+  New conservative CIM-start/age guards source reviewed, negatives pending.
+  Host hooks/commit remain pending.
+  Single-transaction credential/binding/attestation custody and contradictory
+  complete-result recovery are source repaired/reviewed; new fixtures unrun.
+  Human safe-close action acknowledged; it did not clear admission. No unknown
+  processes stopped, protected Kanban3021 unchanged. Same app healthok23:51:40Z.
+  Private adoption also needs qualified launcher candidate-vs-remote-base pins,
+  preservation-safe backup/artifact replacement and durable stock-sync fencing:
+  ordinary backup can prune; plugin unload(purge=false) can remove artifacts;
+  current upgrade cannot change local path and load can resume paused jobs.
+  These are newly tracked rollout defects, not executed operations or permission.
+  No agent grants, installs or imports run on Connect. Publication is held;
+  see [OAuth qualification and bug log](doc/evidence/github-oauth-workspace-20261013.md).
+
+## Current private qualification — 2026-10-13
+
+- Paperclip #126/#129, private agent-settings #1620: source-only local plugin
+  pointer persistence and paused-job retention repair adopted in the existing
+  independent e226 candidate after two non-author source reviews. Three
+  regression files contain 17 UNRUN cases; the extra duplicate fixture is excluded.
+  No original mixed index, serving checkout, database, secret or live plugin changed.
+- Dependency lock reader's exact-indent repair passed 12 source-bound Node cases.
+  The next actual plan refused a legitimate Drizzle optional-peer normalization
+  mismatch. Official pnpm9.15.4 provenance explains metadata-only prisma wildcard;
+  exact effective-peer successor/negative checks are being prepared. No dependency
+  plan/apply/build/installation or live import acceptance from that result.
+- Fresh desktop and tailnet5113 health both reported ok/authenticated/private
+  at 20:24:01/05 UTC. RAM94.928% exceeded the90% heavy-run ceiling; no unknown
+  process or protected app was stopped. Recovered samples do not waive other gates.
+- Compiler launcher0C6C: actual WhatIf exit0/nochild and missing-evidence exit1
+  with required-reviewed-evidence-missing/nochild at20:21 UTC. Full compiler,
+  normal-hook closure and commit remain pending. Public writes are forbidden.
+- Owner: root Paperclip integration. Finish dependency plan/readback and actual
+  compilers/17 fixtures, then exact artifact/inert-install/pilot qualification.
+  Human alone Authorizes. Project12 binding and two real imports remain0.
+  See [private source checkpoint](doc/evidence/project12-qualification-delta-20261013.md).
+
+### Fresh private continuation — 2026-10-14 local / 22:41 UTC Oct13
+
+- Paperclip #126/#129, private agent-settings #1620: actual dotted-scope source
+  suite30 passed; full dependency plan STILL refused native2 at Vitest. Exact
+  pnpm9.15.4 autoInstallPeers:true preprocessing is missing before own-peer
+  exclusion (required vite incorrectly dropped,11 versus12 peers). Locks match;
+  no supplier corruption, mismatch waiver or lock rewrite. Next source repair
+  and its production-shaped failure controls remain within this existing lane.
+- Normal-hook19-workspace/205-binding closure is proposal-only; current compiler
+  expects17. No accepted plan/apply/readback, shared/SDK output, actual compiler,
+  17 integrated service cases, normal-hook commit or installation acceptance.
+- Fresh signed-in Asimtop readback confirms existing MemSys project
+  61c5af8e-6d33-4a11-969c-cd2a40168e75, planned/nonarchived. Rendered overview
+  says reference links only. Board12 binding/import remains0; Authorize stays
+  human-only and is not requested before installation is actually ready.
+- Desktop/tailnet5113 health22:40:21/22 UTC ok on SAME e226. Live-runs query0;
+  latest10 runs8 succeeded/2 acpx_turn_failed. ASI-64/62 saved state done, while
+  ASI-53/55 remain blocked; actual artifacts/benefit not independently accepted.
+  Chief/CTO notified without credentials, log bodies or new run/provider calls.
+- RAM96.627% at22:38:46 UTC exceeds90%. No heavy starts, app/process stops,
+  route/upgrade changes, new branch/worktree/PR or public write. Preserve other
+  owners' PP169/MS883 finishing priority and unresolved publisher outcomes.
+- Original mixed index and private candidate index/ref unchanged on readback.
+  Local checkpoint/comment draft retained for private#1620; GitHub comment not
+  delivered because its writer's descendant no-popup qualification is pending.
+  Source30/failure receipts and reusable private windowless note are retained.
+  See [current checkpoint](doc/evidence/project12-qualification-delta-20261013.md).
+
+- Existing Asimtop ASI-53/ASI-55: bounded redacted run/log readback22:55 UTC
+  establishes Claude Summarizer session-quota exhaustion at both historical
+  attempts. Complete2788B responses match stored SHA256; current quota remains
+  unprobed. No retry/provider wake or adapter/model/configuration change.
+  Private receipts retained under existing#1620; runtime owner/CTO notified.
+
+- Paperclip #129 / private#1620: exact autoInstallPeers:true phase successor
+  helper2070F07A/suiteB860CA41 now prepared and independently source-reviewed;
+ 51casesUNRUN. Final plan-only callerC8B886E8 source reviewed, AST0/max118;
+  actual WhatIf0/nochild. Source51 admission23:05:22 UTC refused96.803% RAM
+  BEFORE any native Job. No accepted plan, apply, build or installation follows.
+  Original/index/ref pins unchanged; same e226 desktop/tailnet5113 healthok
+ 23:07:12/13 UTC. Resume source51 when own fresh90% gate permits, then plan;
+  resolve full19 closure before binding apply. No new branch/worktree/PR/public
+  write, foreign stop, provider wake or Authorize. All imports remain0.
+
+### Superseding private delivery/admission checkpoint — 23:48 UTC Oct13
+
+- Existing private agent-settings#1620 tracking was delivered by Chief through
+  the supported connector: comment6156820214,2680 characters. Root independently
+  read back the saved body and private repository at23:38:58 UTC; no duplicate
+  root write. This supersedes the earlier undelivered MATERIAL STATUS label,
+  not normal-hook/commit/source-publication or installation acceptance.
+- Second source51 admission23:35:40.1092055 UTC refused91.100301% RAM against90%
+  before Common import/native creation; childfalse/cases0. ReceiptC8FB38EA...99B286.
+  All51 remain UNRUN; old30 passes do not qualify the successor or full plan.
+- Desktop/tailnet5113 health23:33:58/59 UTC remained ok/authenticated/private on
+  same e226, boot unchanged. No restart, route or configuration change.
+- Company-delivery sidecar independently verified exact ASI-64/62 run/company/
+  agent tuples and succeeded/exit0/completed metadata at23:47 UTC. Bounded saved
+  summary prefixes were captured; no output revision, attributed deliverable or
+  consumer acceptance was established. ASI-64 prefix contains a skills-context
+  warning. Document routes include unredacted bodies and have no metadata-only
+  option; protected documents/#1624 bundles stay held with their original owner.
+- Historical ASI-53/55 complete API log hashes remain valid. Logical local_file
+  can fall back to a configured mirror; physical file presence/source is unknown.
+  Root neither altered nor deleted originals. Zero mutation counters describe
+  explicit root requests, not all server bookkeeping or other owners' activity.
+- Private receipts and existing #1620 connect these gaps to the owning queue.
+  Finish source51 and full19 closure before apply/install. Project12 binding,
+  consent and live imports remain0; Authorize stays human-only after readiness.
