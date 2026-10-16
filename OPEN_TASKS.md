@@ -4,6 +4,30 @@
 
 ## Current private installation repair — 2026-10-15
 
+**2026-10-16 current correction:** the existing old GitHub plugin is disabled,
+not ready. All thirteen module bindings, full strict plugin typecheck, real-data
+restore checks and protected launcher rollback copies are now verified. Do not
+replay them. Installation is held on two newly confirmed host defects: disabled
+deferred upgrade is rejected and added capabilities cannot reach pending
+approval. Root owns the focused source repair; Chief owns bounded native tests;
+CTO owns the same-instance installation. See
+[private upgrade repair and acceptance](doc/evidence/plugin-upgrade-approval-20261016.md).
+The focused host repair is now source-reviewed, 44/44 regression-qualified and
+production-typechecked (55.103 s, no diagnostics). Commit and installation remain
+pending; the running app is still the unchanged previous version. Do not replay
+the plugin build, dependency work or closed host tests for the private commit.
+Final GitHub Authorize, exact Project #12 mapping and two actual bounded imports
+remain pending; no public write or live outcome is claimed.
+
+- **Private Agent Settings #1620 / Paperclip #129 — activation disk-manifest
+  refresh guard:** pre-existing refresh can replace the registry manifest from
+  disk without added-capability approval. The current CAS repair does not close
+  that separate path. Retain exact artifact hashes and sole-writer custody,
+  refuse drift before separately approved Enable, and qualify the general
+  same-capability-refresh/added-capability-denial repair as follow-up. See the
+  limitation in the private upgrade evidence document above; no broad activation
+  readiness or live exploitation is claimed.
+
 Paperclip #129/#126 and Agent Settings #1620: actual reviewed service successor
 passed mock24/24, native board20/20, selected routes17/17 and new server noEmit
 exit0/23.977s. All owned native Jobs reached zero with complete healthy streams.

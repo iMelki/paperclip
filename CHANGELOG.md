@@ -6,6 +6,15 @@ All notable changes to this repository should be recorded here.
 
 ## Unreleased
 
+- **Private source work; Paperclip #129/#126:** repair the disabled dormant-upgrade
+  and unreachable capability-staging paths while retaining explicit approval.
+  Bind registry writes to the reviewed status/manifest snapshot and prevent a
+  repeated pending upgrade from implicitly activating. Four original negative
+  cases are observed, non-author source review accepted and 44 focused regressions
+  passed; original host production typecheck also passed without diagnostics.
+  Private successor commit and installation remain pending. See
+  `doc/evidence/plugin-upgrade-approval-20261016.md`.
+
 - **Private candidate; Paperclip #129/#126:** add an explicit dormant install/
   upgrade option and separate enable of installed plugins, reusing registry
   identity and local-path validation. Add failure/legacy-route and nonempty-agent

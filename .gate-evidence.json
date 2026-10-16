@@ -43,6 +43,23 @@
   },
   "gates": [
     {
+      "id": "plugin-dormant-upgrade-separate-approval",
+      "path": "server/src/services/plugin-lifecycle.ts",
+      "description": "Stage a disabled plugin without starting work; pending upgrade retries never imply capability approval.",
+      "negativeFixture": "server/src/__tests__/plugin-deferred-activation.test.ts",
+      "observedFailure": {
+        "date": "2026-10-16",
+        "command": "Original Chief C62 request PP-HOST-UPGRADE-ORIGINAL-NEGATIVE-DATA-20261016.private.json, SHA256 6e35a90148d7f66e2690abdad2d52d4a877cb4749252409a41e33b0b41cf3211; exact saved Node24/Vitest4.1.10 argv selects four lifecycle/real-loader cases, one worker, no file parallelism.",
+        "breakApplied": "Run the four new assertions against the unchanged ca698 production services before repair; retained exact original preimages and nine post-pins.",
+        "reason": "Exactly four attributable failures: two disabled-upgrade rejections, added-capability staging rejection, and a repeated pending upgrade incorrectly becoming ready. The other 24 of 28 discovered cases were unselected, not accepted passes.",
+        "exitCode": 1,
+        "artifactPath": "doc/evidence/plugin-upgrade-approval-20261016.md",
+        "restoredPass": "Supported-path repair: exact four original assertions plus regressions passed within 44/44, zero skipped, exit0, 8621ms; eleven post-pins stable, owned root/tree zero, full healthy streams with zero drops. Original negative lasted5954ms/exit1. Exact private positive request SHA256376436966c695d685b52bc7a95d0a4ab6a9eea2e0f82b897dc2a519f8fda077f.",
+        "restoredExitCode": 0,
+        "scope": "Mock-only services and compiled SQL predicates. No installed activation, real database race, disk-artifact tamper guard, OAuth approval or live import proof. Existing activation refresh gap remains separately tracked."
+      }
+    },
+    {
       "id": "hermes-local-strict-isolation-launch",
       "path": "packages/adapters/hermes/src/server/strict-isolation.ts",
       "description": "Reject unsafe Hermes Local profile/home/env/limit/API-host inputs before child spawn.",
