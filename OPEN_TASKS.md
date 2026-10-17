@@ -25,11 +25,16 @@ stdin` rows as executable SQL. The private candidate now streams only the
 one-line default-text COPY form emitted by Paperclip's own backup writer, treats
 marker-looking rows as data, and rejects unsupported or unterminated COPY
 blocks. The complete `backup-lib.test.ts` suite passed 9/9 and the DB package
-TypeScript check passed. This qualifies source behavior only; no live Factory
-restore, app restart, plugin installation, GitHub authorization, Project #12
-binding/import, or agent dispatch occurred. The earlier exact native-psql
-isolated restore remains the proven recovery path for rollout. See the
-[private validation receipt](doc/evidence/backup-fallback-restore-20261018.md).
+TypeScript check passed. A later independent review found the pinned postgres.js
+3.4.9 can hang a COPY pipeline on a server-side row rejection after CopyDone
+(upstream porsager/postgres#1173). The narrow driver patch passed all four
+synthetic protocol cases, its disposable-PostgreSQL rollback regression, and
+the full `backup-lib.test.ts` suite (10/10) using a private patched dependency
+copy. It is source-qualified; the candidate dependency tree and live instance
+remain unchanged. No live Factory restore, app restart, plugin installation,
+GitHub authorization, Project #12 binding/import, or agent dispatch occurred.
+The earlier exact native-psql isolated restore remains the proven recovery
+path for rollout. See the [private validation receipt](doc/evidence/backup-fallback-restore-20261018.md).
 
 - **Private Agent Settings #1620 / Paperclip #129 — activation disk-manifest
   refresh guard:** pre-existing refresh can replace the registry manifest from

@@ -13,7 +13,12 @@ All notable changes to this repository should be recorded here.
   SQL after COPY, and transaction rollback on malformed input. The full backup
   library suite passed 9/9 and the DB package TypeScript check passed. Source-only;
   not installed or activated on the live instance. See
-  `doc/evidence/backup-fallback-restore-20261018.md`.
+  `doc/evidence/backup-fallback-restore-20261018.md`. A subsequent review found
+  upstream postgres.js issue #1173, where server-side COPY errors after CopyDone
+  can hang the stream. The pinned-driver patch passed all four synthetic COPY
+  protocol cases, the disposable-PostgreSQL rollback regression, and the full
+  backup-library suite (10/10) against a private patched dependency copy. The
+  patched dependency is not installed in the candidate or live instance.
 
 - **Private source work; Paperclip #129/#126:** repair the disabled dormant-upgrade
   and unreachable capability-staging paths while retaining explicit approval.
