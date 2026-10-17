@@ -6,6 +6,15 @@ All notable changes to this repository should be recorded here.
 
 ## Unreleased
 
+- **Private Paperclip #129 candidate:** make the JavaScript restore fallback
+  replay Paperclip's generated default-text `COPY FROM stdin` blocks through
+  postgres.js streaming, while refusing unsupported COPY formats and incomplete
+  blocks. Regression coverage preserves marker-looking row data, escaped newlines,
+  SQL after COPY, and transaction rollback on malformed input. The full backup
+  library suite passed 9/9 and the DB package TypeScript check passed. Source-only;
+  not installed or activated on the live instance. See
+  `doc/evidence/backup-fallback-restore-20261018.md`.
+
 - **Private source work; Paperclip #129/#126:** repair the disabled dormant-upgrade
   and unreachable capability-staging paths while retaining explicit approval.
   Bind registry writes to the reviewed status/manifest snapshot and prevent a

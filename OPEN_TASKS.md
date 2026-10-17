@@ -19,6 +19,18 @@ the plugin build, dependency work or closed host tests for the private commit.
 Final GitHub Authorize, exact Project #12 mapping and two actual bounded imports
 remain pending; no public write or live outcome is claimed.
 
+**2026-10-18 source correction:** isolated recovery review exposed a separate
+JavaScript-backup restore defect: the fallback treated PostgreSQL `COPY FROM
+stdin` rows as executable SQL. The private candidate now streams only the
+one-line default-text COPY form emitted by Paperclip's own backup writer, treats
+marker-looking rows as data, and rejects unsupported or unterminated COPY
+blocks. The complete `backup-lib.test.ts` suite passed 9/9 and the DB package
+TypeScript check passed. This qualifies source behavior only; no live Factory
+restore, app restart, plugin installation, GitHub authorization, Project #12
+binding/import, or agent dispatch occurred. The earlier exact native-psql
+isolated restore remains the proven recovery path for rollout. See the
+[private validation receipt](doc/evidence/backup-fallback-restore-20261018.md).
+
 - **Private Agent Settings #1620 / Paperclip #129 — activation disk-manifest
   refresh guard:** pre-existing refresh can replace the registry manifest from
   disk without added-capability approval. The current CAS repair does not close
