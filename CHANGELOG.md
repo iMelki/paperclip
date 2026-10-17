@@ -18,7 +18,12 @@ All notable changes to this repository should be recorded here.
   can hang the stream. The pinned-driver patch passed all four synthetic COPY
   protocol cases, the disposable-PostgreSQL rollback regression, and the full
   backup-library suite (10/10) against a private patched dependency copy. The
-  patched dependency is not installed in the candidate or live instance.
+  patched dependency is not installed in the candidate or live instance. An
+  offline, frozen pnpm 9.15.4 install completed in a separate private source
+  copy with lifecycle scripts disabled; readback confirmed the patched driver
+  link stayed inside that copy. This is dependency-staging evidence only, not a
+  full build or application installation. SDK development-bin warnings are
+  expected because scripts were disabled.
 
 - **Private source work; Paperclip #129/#126:** repair the disabled dormant-upgrade
   and unreachable capability-staging paths while retaining explicit approval.
