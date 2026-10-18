@@ -23,6 +23,7 @@ const {
   externalObjectsServiceFactoryMock,
   feedbackExportServiceMock,
   feedbackServiceFactoryMock,
+  embeddedPostgresCtorMock,
   fakeServer,
   heartbeatServiceFactoryMock,
   heartbeatServiceMock,
@@ -32,6 +33,7 @@ const {
   resolveHeartbeatSchedulingSuppressionMock,
   routineServiceFactoryMock,
   routineServiceMock,
+  resolveEmbeddedPostgresLockMock,
 } = vi.hoisted(() => {
   const createAppMock = vi.fn(async () => ((_: unknown, __: unknown) => {}) as never);
   const createBetterAuthInstanceMock = vi.fn(() => ({}));
@@ -122,6 +124,8 @@ const {
     close: vi.fn(),
   };
   const loadConfigMock = vi.fn();
+  const embeddedPostgresCtorMock = vi.fn();
+  const resolveEmbeddedPostgresLockMock = vi.fn();
 
   return {
     createAppMock,
@@ -137,6 +141,7 @@ const {
     externalObjectsServiceFactoryMock,
     feedbackExportServiceMock,
     feedbackServiceFactoryMock,
+    embeddedPostgresCtorMock,
     fakeServer,
     heartbeatServiceFactoryMock,
     heartbeatServiceMock,
@@ -146,6 +151,7 @@ const {
     resolveHeartbeatSchedulingSuppressionMock,
     routineServiceFactoryMock,
     routineServiceMock,
+    resolveEmbeddedPostgresLockMock,
   };
 });
 
@@ -203,6 +209,9 @@ vi.mock("@paperclipai/db", () => ({
   createDb: createDbMock,
   ensurePostgresDatabase: vi.fn(),
   getPostgresDataDirectory: vi.fn(),
+  resolveEmbeddedPostgresLock: resolveEmbeddedPostgresLockMock,
+  prepareEmbeddedPostgresNativeRuntime: vi.fn(async () => undefined),
+  createEmbeddedPostgresLogBuffer: vi.fn(() => ({ append: vi.fn(), getRecentLogs: vi.fn(() => []) })),
   inspectMigrations: vi.fn(async () => ({ status: "upToDate" })),
   applyPendingMigrations: vi.fn(),
   reconcilePendingMigrationHistory: vi.fn(async () => ({ repairedMigrations: [] })),
@@ -213,6 +222,8 @@ vi.mock("@paperclipai/db", () => ({
   companyMemberships: {},
   instanceUserRoles: {},
 }));
+
+vi.mock("embedded-postgres", () => ({ default: embeddedPostgresCtorMock }));
 
 vi.mock("../app.js", () => ({
   createApp: createAppMock,
@@ -566,6 +577,50 @@ describe("startServer feedback export wiring", () => {
       "authenticated public deployments require DATABASE_URL or config.database.connectionString",
     );
     expect(createDbMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses embedded startup before constructing a database when lock identity is uncertain", async () => {
+    loadConfigMock.mockReturnValue(buildTestConfig({
+      databaseMode: "embedded-postgres",
+      databaseUrl: undefined,
+    }));
+    resolveEmbeddedPostgresLockMock.mockRejectedValueOnce(
+      new Error("Cannot establish whether embedded PostgreSQL pid 123 is running"),
+    );
+
+    await expect(startServer()).rejects.toThrow("Cannot establish whether embedded PostgreSQL pid 123 is running");
+
+    expect(resolveEmbeddedPostgresLockMock).toHaveBeenCalledTimes(1);
+    expect(embeddedPostgresCtorMock).not.toHaveBeenCalled();
+    expect(fakeServer.listen).not.toHaveBeenCalled();
+  });
+
+  it("preserves a confirmed stale PostgreSQL PID file and lets PostgreSQL perform native recovery", async () => {
+    loadConfigMock.mockReturnValue(buildTestConfig({
+      databaseMode: "embedded-postgres",
+      databaseUrl: undefined,
+      embeddedPostgresPort: 55391,
+    }));
+    detectPortMock.mockResolvedValueOnce(55391);
+    resolveEmbeddedPostgresLockMock.mockResolvedValueOnce({
+      state: "stale",
+      pid: 123,
+      port: 54329,
+    });
+    const instance = {
+      initialise: vi.fn(async () => undefined),
+      start: vi.fn(async () => undefined),
+      stop: vi.fn(async () => undefined),
+    };
+    embeddedPostgresCtorMock.mockImplementation(function MockEmbeddedPostgres() {
+      return instance;
+    });
+
+    await startServer();
+
+    expect(instance.start).toHaveBeenCalledTimes(1);
+    expect(embeddedPostgresCtorMock).toHaveBeenCalledTimes(1);
+    expect(fakeServer.listen).toHaveBeenCalledTimes(1);
   });
 
   it("refuses authenticated public startup when DATABASE_URL is not a postgres URL", async () => {
