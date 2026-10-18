@@ -34,11 +34,15 @@ copy. It is source-qualified; the candidate dependency tree and live instance
 remain unchanged. A separate offline pnpm 9.15.4 install completed in a private
 git-archive copy with scripts disabled; a task-owned readback verified postgres
 3.4.9 resolved to the private patched tree. SDK development-bin warnings are
-expected with build scripts disabled; no full build or live installation is
-qualified. No live Factory restore, app restart, plugin installation, GitHub
-authorization, Project #12 binding/import, or agent dispatch occurred. The
-earlier exact native-psql isolated restore remains the proven recovery path for
-rollout. See the [private validation receipt](doc/evidence/backup-fallback-restore-20261018.md).
+expected from the script-disabled install stage. A subsequent bounded build of
+the exact paired `@paperclipai/shared` 0.3.1 and `@paperclipai/plugin-sdk` 1.0.0
+completed both TypeScript compilation steps; all 19 SDK export/type/bin targets
+exist, and a runtime smoke loaded its main, protocol and UI entries. This
+qualifies the isolated SDK build/runtime surface only, not a whole-app build,
+live installation, or rollback. No live Factory restore, app restart, plugin
+installation, GitHub authorization, Project #12 binding/import, or agent dispatch
+occurred. The earlier exact native-psql isolated restore remains the proven
+recovery path for rollout. See the [private validation receipt](doc/evidence/backup-fallback-restore-20261018.md).
 
 **2026-10-18 runtime regression observed:** ports 5113 still have listeners,
 but local health timed out at 8 s and tailnet health at 12 s without response.
