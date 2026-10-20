@@ -36,7 +36,7 @@ function harness(outcome = { code: 0 }, platform = 'win32') {
   const errors = [];
   const mutations = [];
   const probes = [];
-  const state = { postmasterPidPresent: true };
+  const state = { postmasterPidPresent: true, logDirectories: [] };
   const context = {
     path: path.win32, platform: () => platform,
     postgres: 'C:\\Postgres Bin\\postgres.exe', pg_ctl: 'C:\\Postgres Bin\\pg_ctl.exe',
@@ -47,6 +47,12 @@ function harness(outcome = { code: 0 }, platform = 'win32') {
     __awaiter: (self, args, ignored, generator) => runGenerator(generator.call(self)),
     fs: {
       async rm(file) { mutations.push(['rm', file]); },
+      async mkdtemp(prefix) {
+        mutations.push(['mkdtemp', prefix]);
+        const directory = `${prefix}${state.logDirectories.length + 1}`;
+        state.logDirectories.push(directory);
+        return directory;
+      },
       async access(file) {
         probes.push(file);
         if (!state.postmasterPidPresent) {
@@ -110,7 +116,7 @@ test('start without custom flags preserves spaces and recovers the server PID', 
   await subject.start();
   const call = subject.calls[0];
   assert.equal(call.file, 'C:\\Postgres Bin\\pg_ctl.exe');
-  assert.deepEqual(call.args.slice(0, 9), ['start', '-D', 'C:\\DB Dir', '-l', 'C:\\DB Dir\\server.log', '-w', '-t', '60', '-o']);
+  assert.deepEqual(call.args.slice(0, 9), ['start', '-D', 'C:\\DB Dir', '-l', 'C:\\paperclip-postgres-start-1\\server.log', '-w', '-t', '60', '-o']);
   assert.equal(call.args[9], '-p 54329');
   assert.deepEqual(call.args.slice(10), ['-p', 'C:\\Postgres Bin\\postgres.exe']);
   assert.equal(call.options.windowsHide, true, 'start must set windowsHide');
@@ -120,6 +126,64 @@ test('start without custom flags preserves spaces and recovers the server PID', 
   assert.equal(call.options.env.COMSPEC, 'C:\\Windows\\System32\\cmd.exe');
   assert.equal(subject.instance.serverPid, 4321);
   assert.ok(subject.logs.includes('database ready'));
+});
+
+test('repeated Windows starts retain distinct sibling logs outside PGDATA without removing files', async () => {
+  const subject = harness();
+  await subject.start();
+  await subject.start();
+  const logFiles = subject.calls.map((call) => call.args[4]);
+  assert.equal(new Set(logFiles).size, 2, 'each start must use a unique log');
+  for (const logFile of logFiles) {
+    const directory = path.win32.dirname(logFile);
+    assert.equal(path.win32.dirname(directory), path.win32.dirname(subject.instance.options.databaseDir));
+    assert.ok(path.win32.basename(directory).startsWith('paperclip-postgres-start-'));
+    assert.equal(path.win32.basename(logFile), 'server.log');
+    assert.ok(subject.reads.includes(logFile), 'diagnostics must read the current startup log');
+  }
+  assert.deepEqual(subject.mutations.filter(([operation]) => operation === 'mkdtemp'), [
+    ['mkdtemp', 'C:\\paperclip-postgres-start-'], ['mkdtemp', 'C:\\paperclip-postgres-start-'],
+  ]);
+  assert.equal(subject.mutations.some(([operation]) => operation === 'rm'), false);
+  assert.equal(startSource.includes('fs.rm('), false, 'start must retain all previous log files');
+  assert.equal(subject.reads.includes('C:\\DB Dir\\server.log'), false, 'legacy PGDATA log must be untouched');
+});
+
+test('Windows mkdtemp failure rejects before executable preparation or spawn', async () => {
+  const subject = harness();
+  const error = Object.assign(new Error('startup log directory denied'), { code: 'EACCES' });
+  subject.context.fs.mkdtemp = async (prefix) => {
+    subject.mutations.push(['mkdtemp', prefix]);
+    throw error;
+  };
+  await assert.rejects(subject.start(), (actual) => actual === error);
+  assert.deepEqual(subject.mutations, [['mkdtemp', 'C:\\paperclip-postgres-start-']]);
+  assert.deepEqual(subject.calls, []);
+  assert.deepEqual(subject.reads, []);
+});
+
+test('Windows startup validates the log prefix before mutation and generated paths before spawn', async () => {
+  const invalidPrefix = harness();
+  invalidPrefix.context.path = { ...path.win32, join: (...parts) =>
+    parts.includes('paperclip-postgres-start-') ? 'C:\\unsafe&prefix' : path.win32.join(...parts) };
+  await rejectsBeforeEffects(invalidPrefix, /^Error: Unsupported Windows log directory prefix:/);
+  for (const invalid of ['C:\\unsafe&directory', 'relative']) {
+    const subject = harness();
+    subject.context.fs.mkdtemp = async (prefix) => {
+      subject.mutations.push(['mkdtemp', prefix]);
+      return invalid;
+    };
+    await assert.rejects(subject.start(), /^Error: Unsupported Windows log directory:/);
+    assert.deepEqual(subject.calls, []);
+    assert.deepEqual(subject.reads, []);
+    assert.deepEqual(subject.mutations, [['mkdtemp', 'C:\\paperclip-postgres-start-']]);
+  }
+  const invalidLog = harness();
+  invalidLog.context.path = { ...path.win32, join: (...parts) =>
+    parts.includes('server.log') ? 'C:\\unsafe&log' : path.win32.join(...parts) };
+  await assert.rejects(invalidLog.start(), /^Error: Unsupported Windows log path:/);
+  assert.deepEqual(invalidLog.calls, []);
+  assert.deepEqual(invalidLog.mutations, [['mkdtemp', 'C:\\paperclip-postgres-start-']]);
 });
 
 async function rejectsBeforeEffects(subject, reason) {
@@ -169,7 +233,7 @@ test('Windows guard accepts parentheses and apostrophes, which are inert in pg_c
   const call = subject.calls[0];
   assert.equal(call.file, 'C:\\Program Files (x86)\\PostgreSQL\\bin\\pg_ctl.exe');
   assert.deepEqual(call.args.slice(1, 5), ['-D', "C:\\Users\\O'Test\\AppData\\Local\\Temp\\db",
-    '-l', "C:\\Users\\O'Test\\AppData\\Local\\Temp\\db\\server.log"]);
+    '-l', "C:\\Users\\O'Test\\AppData\\Local\\Temp\\paperclip-postgres-start-1\\server.log"]);
   assert.deepEqual(call.args.slice(-2), ['-p', 'C:\\Program Files (x86)\\PostgreSQL\\bin\\postgres.exe']);
   // The relaxed class must still reject characters that carry meaning in cmd.exe.
   for (const value of ['C:\\Program Files (x86) & Co\\pg_ctl.exe', 'C:\\Program Files (x86)|pg_ctl.exe',
