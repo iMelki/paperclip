@@ -84,6 +84,8 @@ export interface PluginJobDeclaration {
   description?: string;
   /** Cron expression for the schedule (e.g. "star/15 star star star star" or "0 * * * *"). */
   schedule?: string;
+  /** Opt-in company fan-out from host-owned config rows; omitted preserves instance dispatch. */
+  dispatchScope?: "instance" | "company";
 }
 
 /**
@@ -871,6 +873,8 @@ export interface PluginJobRunRecord {
   jobId: string;
   /** FK to `plugins.id`. */
   pluginId: string;
+  /** Exact company for this execution, or null for legacy instance jobs. */
+  companyId: string | null;
   /** What triggered this run. */
   trigger: "schedule" | "manual" | "retry";
   /** Current run status. */

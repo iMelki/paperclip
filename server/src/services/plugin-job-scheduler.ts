@@ -37,10 +37,13 @@
 import { and, eq, lte, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { pluginJobs, pluginJobRuns } from "@paperclipai/db";
+import { PLUGIN_RPC_ERROR_CODES } from "@paperclipai/plugin-sdk";
 import type { PluginJobStore } from "./plugin-job-store.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { parseCron, nextCronTick, validateCron } from "./cron.js";
 import { logger } from "../middleware/logger.js";
+import { selectPluginJobCompanies, type PluginJobDispatchPlan } from "./plugin-job-scope.js";
+import { dispatchPluginJobBatch, type ScopedPluginJobRun } from "./plugin-job-batch.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -75,6 +78,8 @@ export interface PluginJobSchedulerOptions {
   jobTimeoutMs?: number;
   /** Maximum number of concurrent job executions (default: 10). */
   maxConcurrentJobs?: number;
+  /** Host-persisted manifest/config only. Omitted retains legacy instance dispatch. */
+  resolveJobDispatch?: (pluginId: string, jobKey: string) => Promise<PluginJobDispatchPlan>;
 }
 
 /**
@@ -85,6 +90,8 @@ export interface TriggerJobResult {
   runId: string;
   /** The job ID that was triggered. */
   jobId: string;
+  /** Per-company executions; runId remains the first run for older callers. */
+  runs?: Array<{ runId: string; companyId: string | null }>;
 }
 
 /**
@@ -157,7 +164,7 @@ export interface PluginJobScheduler {
    * @returns The created run info
    * @throws {Error} if the job is not found, not active, or already running
    */
-  triggerJob(jobId: string, trigger?: "manual" | "retry"): Promise<TriggerJobResult>;
+  triggerJob(jobId: string, trigger?: "manual" | "retry", retryRunId?: string): Promise<TriggerJobResult>;
 
   /**
    * Run a single scheduler tick immediately (for testing).
@@ -210,6 +217,7 @@ export function createPluginJobScheduler(
     tickIntervalMs = DEFAULT_TICK_INTERVAL_MS,
     jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS,
     maxConcurrentJobs = DEFAULT_MAX_CONCURRENT_JOBS,
+    resolveJobDispatch = async () => ({ scope: "instance" as const, companyIds: [] }),
   } = options;
 
   const log = logger.child({ service: "plugin-job-scheduler" });
@@ -226,6 +234,12 @@ export function createPluginJobScheduler(
 
   /** Set of job IDs currently being executed (for overlap prevention). */
   const activeJobs = new Set<string>();
+  /** A new registration cannot revive the previous owner's in-flight batch. */
+  const jobOwners = new Map<string, symbol>();
+  const jobPlugins = new Map<string, string>();
+  const unregisteredPlugins = new Set<string>();
+  const unregisterOwners = new Map<string, symbol>();
+  const pluginRevocations = new Map<string, number>();
 
   /** Total number of ticks since start. */
   let tickCount = 0;
@@ -280,6 +294,7 @@ export function createPluginJobScheduler(
       const dispatches: Promise<void>[] = [];
 
       for (const job of dueJobs) {
+        if (unregisteredPlugins.has(job.pluginId)) continue;
         // Concurrency limit
         if (activeJobs.size >= maxConcurrentJobs) {
           log.warn(
@@ -336,6 +351,74 @@ export function createPluginJobScheduler(
   // Core: dispatch a single job
   // -----------------------------------------------------------------------
 
+  function claimJob(jobId: string, pluginId: string): symbol {
+    if (unregisteredPlugins.has(pluginId)) throw new Error("Plugin jobs are unregistered");
+    if (activeJobs.has(jobId)) throw new Error("Job is already running");
+    const owner = Symbol(jobId);
+    activeJobs.add(jobId);
+    jobOwners.set(jobId, owner);
+    jobPlugins.set(jobId, pluginId);
+    return owner;
+  }
+
+  function releaseJob(jobId: string, owner: symbol): void {
+    if (jobOwners.get(jobId) !== owner) return;
+    jobOwners.delete(jobId);
+    jobPlugins.delete(jobId);
+    activeJobs.delete(jobId);
+  }
+
+  async function prepareRuns(
+    job: typeof pluginJobs.$inferSelect,
+    trigger: "schedule" | "manual" | "retry",
+    owner: symbol,
+    companyId?: string,
+  ): Promise<ScopedPluginJobRun[]> {
+    const plan = await resolveJobDispatch(job.pluginId, job.jobKey);
+    const companies = selectPluginJobCompanies(plan, trigger, companyId);
+    const runs: ScopedPluginJobRun[] = [];
+    try {
+      for (const company of companies) {
+        if (unregisteredPlugins.has(job.pluginId) || jobOwners.get(job.id) !== owner) {
+          throw new Error("Job was unregistered during preparation");
+        }
+        const run = await jobStore.createRun({ jobId: job.id, pluginId: job.pluginId, trigger, companyId: company });
+        runs.push({ id: run.id, companyId: company });
+      }
+      if (unregisteredPlugins.has(job.pluginId) || jobOwners.get(job.id) !== owner) {
+        throw new Error("Job was unregistered during preparation");
+      }
+      return runs;
+    } catch (error) {
+      for (const run of runs) {
+        await jobStore.completeRun(run.id, { status: "cancelled", error: "Job preparation failed; nothing dispatched" });
+      }
+      throw error;
+    }
+  }
+
+  async function runPreparedBatch(
+    job: typeof pluginJobs.$inferSelect,
+    runs: ScopedPluginJobRun[],
+    trigger: "schedule" | "manual" | "retry",
+    owner: symbol,
+  ): Promise<void> {
+    await dispatchPluginJobBatch({ jobKey: job.jobKey, trigger, timeoutMs: jobTimeoutMs,
+      scheduledAt: (trigger === "schedule" ? job.nextRunAt ?? new Date() : new Date()).toISOString() }, runs, {
+      isCurrent: () => !unregisteredPlugins.has(job.pluginId) && jobOwners.get(job.id) === owner,
+      isWorkerRunning: () => workerManager.isRunning(job.pluginId),
+      isCompanyAuthorized: async (companyId) => {
+        const plan = await resolveJobDispatch(job.pluginId, job.jobKey);
+        return plan.scope === "company" && plan.companyIds.includes(companyId);
+      },
+      markRunning: (runId) => jobStore.markRunning(runId),
+      completeRun: (runId, outcome) => jobStore.completeRun(runId, outcome),
+      call: (params, timeoutMs) => workerManager.call(job.pluginId, "runJob", params, timeoutMs),
+      isTimeout: (error) => typeof error === "object" && error !== null && "code" in error
+        && error.code === PLUGIN_RPC_ERROR_CODES.TIMEOUT,
+    });
+  }
+
   /**
    * Dispatch a single job run — create the run record, call the worker,
    * record the result, and advance the schedule pointer.
@@ -343,73 +426,42 @@ export function createPluginJobScheduler(
   async function dispatchJob(
     job: typeof pluginJobs.$inferSelect,
   ): Promise<void> {
-    const { id: jobId, pluginId, jobKey, schedule } = job;
+    const { id: jobId, pluginId, jobKey } = job;
     const jobLog = log.child({ jobId, pluginId, jobKey });
 
-    // Mark as active (overlap prevention)
-    activeJobs.add(jobId);
-
-    let runId: string | undefined;
+    const owner = claimJob(jobId, pluginId);
+    let runs: ScopedPluginJobRun[] = [];
     const startedAt = Date.now();
 
     try {
-      // 1. Create run record
-      const run = await jobStore.createRun({
-        jobId,
-        pluginId,
-        trigger: "schedule",
-      });
-      runId = run.id;
-
-      jobLog.info({ runId }, "dispatching scheduled job");
-
-      // 2. Mark run as running
-      await jobStore.markRunning(runId);
-
-      // 3. Call worker via RPC
-      await workerManager.call(
-        pluginId,
-        "runJob",
-        {
-          job: {
-            jobKey,
-            runId,
-            trigger: "schedule" as const,
-            scheduledAt: (job.nextRunAt ?? new Date()).toISOString(),
-          },
-        },
-        jobTimeoutMs,
-      );
-
-      // 4. Mark run as succeeded
-      const durationMs = Date.now() - startedAt;
-      await jobStore.completeRun(runId, {
-        status: "succeeded",
-        durationMs,
-      });
-
-      jobLog.info({ runId, durationMs }, "job completed successfully");
+      runs = await prepareRuns(job, "schedule", owner);
+      jobLog.info({ runIds: runs.map((run) => run.id) }, "dispatching scheduled job executions");
+      await runPreparedBatch(job, runs, "schedule", owner);
+      jobLog.info({ durationMs: Date.now() - startedAt }, "scheduled job batch settled; inspect per-company outcomes");
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       const errorMessage = err instanceof Error ? err.message : String(err);
 
       jobLog.error(
-        { runId, durationMs, err: errorMessage },
+        { runIds: runs.map((run) => run.id), durationMs, err: errorMessage },
         "job execution failed",
       );
 
       // Record the failure
-      if (runId) {
+      if (jobOwners.get(jobId) === owner) {
         try {
-          await jobStore.completeRun(runId, {
-            status: "failed",
-            error: errorMessage,
-            durationMs,
-          });
+          // A setup failure has no tenant execution: retain an instance-level diagnostic only.
+          if (runs.length === 0) {
+            const diagnostic = await jobStore.createRun({ jobId, pluginId, trigger: "schedule" });
+            runs = [{ id: diagnostic.id, companyId: null }];
+          }
+          for (const run of runs) {
+            await jobStore.completeRun(run.id, { status: "failed", error: errorMessage, durationMs });
+          }
         } catch (completeErr) {
           jobLog.error(
             {
-              runId,
+              runIds: runs.map((run) => run.id),
               err: completeErr instanceof Error ? completeErr.message : String(completeErr),
             },
             "failed to record job failure",
@@ -418,11 +470,12 @@ export function createPluginJobScheduler(
       }
     } finally {
       // Remove from active set
-      activeJobs.delete(jobId);
+      const stillOwned = jobOwners.get(jobId) === owner && !unregisteredPlugins.has(pluginId);
+      releaseJob(jobId, owner);
 
-      // 5. Always advance the schedule pointer (even on failure)
+      // Advance on success/failure only while this batch still owned the job.
       try {
-        await advanceSchedulePointer(job);
+        if (stillOwned) await advanceSchedulePointer(job);
       } catch (err) {
         jobLog.error(
           { err: err instanceof Error ? err.message : String(err) },
@@ -436,9 +489,33 @@ export function createPluginJobScheduler(
   // Core: manual trigger
   // -----------------------------------------------------------------------
 
+  async function assertManualJobAvailable(job: typeof pluginJobs.$inferSelect): Promise<void> {
+    const existingRuns = await db.select().from(pluginJobRuns).where(and(
+      eq(pluginJobRuns.jobId, job.id), eq(pluginJobRuns.status, "running"),
+    ));
+    if (existingRuns.length > 0) throw new Error(`Job "${job.jobKey}" already has a running execution`);
+    if (!workerManager.isRunning(job.pluginId)) throw new Error(`Worker for plugin "${job.pluginId}" is not running`);
+  }
+
+  async function retryCompanyId(
+    job: typeof pluginJobs.$inferSelect,
+    trigger: "manual" | "retry",
+    priorRunId?: string,
+  ): Promise<string | undefined> {
+    if (priorRunId === undefined) return undefined;
+    if (trigger !== "retry") throw new Error("A prior run ID is only accepted for retry dispatch");
+    const priorRun = await jobStore.getRunById(priorRunId);
+    if (!priorRun || priorRun.jobId !== job.id || priorRun.pluginId !== job.pluginId
+      || !["failed", "cancelled"].includes(priorRun.status)) {
+      throw new Error("Retry requires a failed or cancelled run of this exact plugin job");
+    }
+    return priorRun.companyId ?? undefined;
+  }
+
   async function triggerJob(
     jobId: string,
     trigger: "manual" | "retry" = "manual",
+    retryRunId?: string,
   ): Promise<TriggerJobResult> {
     const job = await jobStore.getJobById(jobId);
     if (!job) {
@@ -458,41 +535,20 @@ export function createPluginJobScheduler(
       );
     }
 
-    // Also check DB for running runs (defensive — covers multi-instance)
-    const existingRuns = await db
-      .select()
-      .from(pluginJobRuns)
-      .where(
-        and(
-          eq(pluginJobRuns.jobId, jobId),
-          eq(pluginJobRuns.status, "running"),
-        ),
-      );
-
-    if (existingRuns.length > 0) {
-      throw new Error(
-        `Job "${job.jobKey}" already has a running execution — cannot trigger while in progress`,
-      );
+    // Claim before any further await, including the defensive database check.
+    const owner = claimJob(jobId, job.pluginId);
+    let dispatched = false;
+    try {
+      await assertManualJobAvailable(job);
+      const companyId = await retryCompanyId(job, trigger, retryRunId);
+      const runs = await prepareRuns(job, trigger, owner, companyId);
+      // Dispatch in background — don't block the caller.
+      void dispatchManualRun(job, runs, trigger, owner);
+      dispatched = true;
+      return { runId: runs[0]!.id, jobId, runs: runs.map((run) => ({ runId: run.id, companyId: run.companyId })) };
+    } finally {
+      if (!dispatched) releaseJob(jobId, owner);
     }
-
-    // Check worker availability
-    if (!workerManager.isRunning(job.pluginId)) {
-      throw new Error(
-        `Worker for plugin "${job.pluginId}" is not running — cannot trigger job`,
-      );
-    }
-
-    // Create the run and dispatch (non-blocking)
-    const run = await jobStore.createRun({
-      jobId,
-      pluginId: job.pluginId,
-      trigger,
-    });
-
-    // Dispatch in background — don't block the caller
-    void dispatchManualRun(job, run.id, trigger);
-
-    return { runId: run.id, jobId };
   }
 
   /**
@@ -500,50 +556,28 @@ export function createPluginJobScheduler(
    */
   async function dispatchManualRun(
     job: typeof pluginJobs.$inferSelect,
-    runId: string,
+    runs: ScopedPluginJobRun[],
     trigger: "manual" | "retry",
+    owner: symbol,
   ): Promise<void> {
     const { id: jobId, pluginId, jobKey } = job;
-    const jobLog = log.child({ jobId, pluginId, jobKey, runId, trigger });
-
-    activeJobs.add(jobId);
+    const jobLog = log.child({ jobId, pluginId, jobKey, runIds: runs.map((run) => run.id), trigger });
     const startedAt = Date.now();
 
     try {
-      await jobStore.markRunning(runId);
-
-      await workerManager.call(
-        pluginId,
-        "runJob",
-        {
-          job: {
-            jobKey,
-            runId,
-            trigger,
-            scheduledAt: new Date().toISOString(),
-          },
-        },
-        jobTimeoutMs,
-      );
-
-      const durationMs = Date.now() - startedAt;
-      await jobStore.completeRun(runId, {
-        status: "succeeded",
-        durationMs,
-      });
-
-      jobLog.info({ durationMs }, "manual job completed successfully");
+      await runPreparedBatch(job, runs, trigger, owner);
+      jobLog.info({ durationMs: Date.now() - startedAt }, "manual job batch settled; inspect per-company outcomes");
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       const errorMessage = err instanceof Error ? err.message : String(err);
       jobLog.error({ durationMs, err: errorMessage }, "manual job failed");
 
       try {
-        await jobStore.completeRun(runId, {
-          status: "failed",
-          error: errorMessage,
-          durationMs,
-        });
+        if (jobOwners.get(jobId) === owner) {
+          for (const run of runs) {
+            await jobStore.completeRun(run.id, { status: "failed", error: errorMessage, durationMs });
+          }
+        }
       } catch (completeErr) {
         jobLog.error(
           {
@@ -553,7 +587,7 @@ export function createPluginJobScheduler(
         );
       }
     } finally {
-      activeJobs.delete(jobId);
+      releaseJob(jobId, owner);
     }
   }
 
@@ -590,10 +624,11 @@ export function createPluginJobScheduler(
    * Ensure all active jobs for a plugin have a `nextRunAt` value.
    * Called when a plugin is registered with the scheduler.
    */
-  async function ensureNextRunTimestamps(pluginId: string): Promise<void> {
+  async function ensureNextRunTimestamps(pluginId: string, isCurrent: () => boolean): Promise<void> {
     const jobs = await jobStore.listJobs(pluginId, "active");
 
     for (const job of jobs) {
+      if (!isCurrent()) throw new Error("Plugin was unregistered during registration");
       // Skip jobs that already have a valid nextRunAt in the future
       if (job.nextRunAt && job.nextRunAt.getTime() > Date.now()) {
         continue;
@@ -635,12 +670,29 @@ export function createPluginJobScheduler(
   // -----------------------------------------------------------------------
 
   async function registerPlugin(pluginId: string): Promise<void> {
+    if (unregisterOwners.has(pluginId)) throw new Error("Plugin unregister cleanup is still in progress");
+    const revision = pluginRevocations.get(pluginId) ?? 0;
+    const isCurrent = () => (pluginRevocations.get(pluginId) ?? 0) === revision;
     log.info({ pluginId }, "registering plugin with job scheduler");
-    await ensureNextRunTimestamps(pluginId);
+    await ensureNextRunTimestamps(pluginId, isCurrent);
+    if (!isCurrent() || unregisterOwners.has(pluginId)) throw new Error("Plugin was unregistered during registration");
+    unregisteredPlugins.delete(pluginId);
   }
 
   async function unregisterPlugin(pluginId: string): Promise<void> {
     log.info({ pluginId }, "unregistering plugin from job scheduler");
+    unregisteredPlugins.add(pluginId);
+    pluginRevocations.set(pluginId, (pluginRevocations.get(pluginId) ?? 0) + 1);
+    const unregisterOwner = Symbol(pluginId);
+    unregisterOwners.set(pluginId, unregisterOwner);
+
+    // Revoke exact current owners synchronously; re-registration cannot revive them.
+    for (const [jobId, ownerPlugin] of jobPlugins) {
+      if (ownerPlugin !== pluginId) continue;
+      jobOwners.delete(jobId);
+      jobPlugins.delete(jobId);
+      activeJobs.delete(jobId);
+    }
 
     // Cancel any in-flight run records for this plugin that are still
     // queued or running. Active jobs in-memory will finish naturally.
@@ -675,12 +727,8 @@ export function createPluginJobScheduler(
         },
         "error cancelling in-flight runs during unregister",
       );
-    }
-
-    // Remove any active tracking for jobs owned by this plugin
-    const jobs = await jobStore.listJobs(pluginId);
-    for (const job of jobs) {
-      activeJobs.delete(job.id);
+    } finally {
+      if (unregisterOwners.get(pluginId) === unregisterOwner) unregisterOwners.delete(pluginId);
     }
   }
 
