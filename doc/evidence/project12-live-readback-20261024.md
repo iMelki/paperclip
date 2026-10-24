@@ -18,32 +18,44 @@ issue, comment, pull request, repository, or project record was changed.
 - The saved OAuth binding is `@iMelki` account `6186395` for the personal GitHub
   Project #12 board. Loading the saved board association returned “Saved board
   association loaded”; the selected Paperclip destination is Asimtop / MemSys.
-- A full board preview read all 511 items: 310 open issues and 201 skipped
-  closed/non-importable items. All 310 open issues already match existing
-  Paperclip tasks; the preview reported zero missing items and zero conflicts.
-- A selected-item preview for one already-linked issue showed it as unchanged
-  and pointed to its existing Paperclip task. No import was submitted.
-- These reads/previews made no GitHub writes, created no tasks, and requested no
-  agent runs. The existing repository mapping remains `iMelki/memsys` → MemSys.
+- Two separate full board previews each read all 511 items: 310 open issues and
+  201 skipped closed/non-importable items. Both previews reported all 310 open
+  issues already present in Paperclip, zero missing items, and zero conflicts.
+  The second preview returned the same totals as the first.
+- The UI describes these previews as read-only comparisons that do not change
+  tasks or GitHub records and do not request agent runs. No import was submitted:
+  there were zero missing items, and the current company routing settings make a
+  write-based test unnecessary and riskier than the no-op readback.
+- The existing repository mapping remains `iMelki/memsys` → MemSys. The current
+  token-permission panel reports only `Checks: write` missing for that mapping;
+  this was not changed. The GitHub Sync tool profile is not bound to agents,
+  which is intentionally unchanged to avoid agent execution.
+- Four focused host scheduler suites passed twice, 36 tests per pass, against
+  the clean live-source checkout at `dae17fd2bab0344b32ccb3bfada8e569d3cf2d20`.
+  Logs are in `C:\Dev\paperclip-private-evidence-20261024\`:
+  `project12-host-unit-pass1-fixed.stdout.log` and
+  `project12-host-unit-pass2.stdout.log`; both stderr logs are empty. One first
+  test invocation failed before collection because it used the repository root
+  instead of the server test root; the corrected invocation passed. The tests
+  use synthetic database/worker fakes and did not contact GitHub or run agents.
+- The Windows `Paperclip Factory - Start once at sign-in` task was read back as
+  enabled/running, with a logon trigger and `WindowlessProcessHost.exe` action.
+  It starts the app at sign-in; it is not a crash-restart watchdog.
 
 ## Gaps and limits
 
-- After the selected-item preview, “Refresh task status” returned “Task
-  comparison could not be verified. Preview the board again; no import was
-  requested.” Therefore the second status comparison is not accepted as a
-  successful idempotency test, and no second live import was attempted.
-- The board’s 310 open issues are already mapped, so an import is not needed to
-  populate MemSys. Current evidence supports correct association and no missing
-  open issues, not two successful write/import runs.
-- Asimtop’s saved repository cadence is 15 minutes, but the Paperclip host
-  scheduler is paused for all companies. Automatic scheduled sync is therefore
-  not active. Enabling it would affect company jobs beyond Asimtop; this receipt
-  does not enable it.
+- The successful repeated checks were board previews, not write/import runs.
+  They establish a stable complete listing and zero missing/conflicting open
+  issues, but do not claim that two imports were executed.
+- Asimtop’s saved repository cadence is 15 minutes, but the Paperclip UI still
+  reports the host scheduler paused for all companies. Automatic scheduled sync
+  is therefore not proven active. Enabling the global scheduler could affect
+  jobs for other companies; it was not enabled.
 - Because the startup task only starts the app at sign-in and the host scheduler
   is paused, the present setup does not resume scheduled sync or queued agents
   after reboot. Do not add a watchdog or change scheduler scope as an implicit
   repair.
-- The latest repository sync shown in the app is dated 2026-10-23 08:15. It
+- The latest repository sync shown in the app remains dated 2026-10-23 08:15. It
   reports 344 issues skipped as already synced and zero errors; this is stale
   evidence, not a new sync performed today.
 - The GitHub permission panel still flags missing `Checks: write`, and the

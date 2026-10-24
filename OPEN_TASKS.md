@@ -5,13 +5,11 @@
 ## Current private Project #12 readback — 2026-10-24
 
 The personal GitHub Project #12 board is bound to Asimtop / MemSys, and the
-saved association was loaded back successfully. A complete read-only preview
-read 511/511 board entries: all 310 open issues already map to existing
-Paperclip tasks (zero missing, zero conflicts). One selected-existing-item
-preview showed “unchanged.” No import, GitHub write, task creation, or agent run
-was requested. A later status refresh failed with “Task comparison could not be
-verified,” so the second status comparison is not counted as a successful
-idempotency test. See the [private live readback receipt](doc/evidence/project12-live-readback-20261024.md).
+saved association was loaded back successfully. Two full read-only previews
+each read 511/511 board entries and reported all 310 open issues already in
+Paperclip (zero missing, zero conflicts). No import, GitHub write, task
+creation, or agent run was requested. These were repeated comparisons, not two
+write/import runs. See the [private live readback receipt](doc/evidence/project12-live-readback-20261024.md).
 
 Automatic scheduled sync is still off: the saved Asimtop cadence is 15 minutes,
 but the Paperclip host scheduler is paused for all companies. Do not enable that
