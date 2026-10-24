@@ -62,16 +62,46 @@ issue, comment, pull request, repository, or project record was changed.
   Founding Product Engineer has no applicable GitHub plugin tool profile. These
   are separate access/configuration issues; neither was changed here.
 
+## Scheduler reconciliation — 2026-10-24 13:44 +03
+
+- The native Project-board job record is `active` on a five-minute cron, but
+  its `lastRunAt` is job-wide and does not prove an Asimtop run. The
+  company-scoped run-history endpoint is the authoritative per-company evidence.
+- Asimtop's exact schedule-grant readback reports `expired` and `enabled: false`.
+  Its retained scope is Asimtop / MemSys / personal GitHub Project #12,
+  `maxItems: 20`, `importOnly: true`, and `noDispatch: true`; it expired at
+  `2026-10-24T06:18:31.826Z`. The latest Asimtop scheduled run in its scoped
+  history is `2026-10-24T06:15:17Z`: succeeded, created 0, reused 0, preserved
+  20, with progress 200/310 and 110 pending. This is bounded board verification
+  progress; the two fresh previews independently show all 310 open issues
+  already present in Paperclip.
+- The plugin configuration separately says the repository-sync host scheduler
+  is paused for all companies. Its 15-minute cadence is only a saved preference;
+  the latest repository sync remains stale at 2026-10-23 08:15. This is distinct
+  from the native Project-board cron record and its expired project grant.
+- Therefore automatic Project #12 processing is currently off for Asimtop, and
+  automatic repository issue sync is also off. The active job record alone is
+  not sufficient to claim either feature is running. No grant was renewed and
+  no global scheduler was enabled because the visible UI offers no safe,
+  Asimtop-only renewal control; global enablement could activate unrelated
+  company jobs. The board schedule-grant API has an explicit user-scoped
+  authorization route, but the installed UI does not expose it.
+- No manual trigger/import, GitHub write, task creation, or agent dispatch was
+  performed during this reconciliation.
+
 ## Next bounded actions
 
-1. Diagnose the task-status comparison failure in isolated tests before another
+1. Add or expose a reviewed Asimtop-only Project #12 schedule-grant renewal
+   flow, preserving the 20-item cap, import-only behavior, no-dispatch rule,
+   binding checks, and expiry; verify it in the UI before creating a new grant.
+2. Diagnose the task-status comparison failure in isolated tests before another
    board preview or import.
-2. Decide whether to enable the host-wide scheduler only after accounting for
-   every company job it may activate, or implement/prove a company-scoped
-   scheduler gate first.
-3. Keep any live import limited to a finite allowlist and verify actual task
+3. Decide whether to enable the host-wide repository scheduler only after
+   accounting for every company job it may activate, or implement/prove a
+   company-scoped scheduler gate first.
+4. Keep any live import limited to a finite allowlist and verify actual task
    count, duplicate count, agent wake/run count, and GitHub write count after
    each run. Since this board currently reports zero missing open issues, do not
    import solely to manufacture a test mutation.
-4. Continue Windows-native test qualification, backup/restore proof, and the
+5. Continue Windows-native test qualification, backup/restore proof, and the
    private Paperclip repository audit in their existing owner lanes.

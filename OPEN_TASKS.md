@@ -11,10 +11,15 @@ Paperclip (zero missing, zero conflicts). No import, GitHub write, task
 creation, or agent run was requested. These were repeated comparisons, not two
 write/import runs. See the [private live readback receipt](doc/evidence/project12-live-readback-20261024.md).
 
-Automatic scheduled sync is still off: the saved Asimtop cadence is 15 minutes,
-but the Paperclip host scheduler is paused for all companies. Do not enable that
-global scheduler as an Asimtop-only change. The latest repository sync shown in
-the UI is stale (2026-10-23 08:15), with 344 issues skipped and zero errors.
+Automatic sync is still off. The repository sync cadence is saved as 15 minutes,
+but its host scheduler is paused for all companies. Separately, the native
+Project #12 board job is active but Asimtop's exact Project #12 schedule grant
+expired at 2026-10-24 06:18Z (`maxItems=20`, `importOnly=true`, `noDispatch=true`).
+The latest company-scoped Asimtop board run was 06:15Z; it verified a batch of
+20, created 0, reused 0, and preserved 20. Do not enable the host-wide scheduler
+as an Asimtop-only change. The latest repository sync shown in the UI is stale
+(2026-10-23 08:15), with 344 issues skipped and zero errors. See the [scheduler
+reconciliation](doc/evidence/project12-live-readback-20261024.md#scheduler-reconciliation--2026-10-24-1344-03).
 The app itself is currently healthy on private port 5113; the Windows
 sign-in-start task is running. It is a logon-triggered launcher, not a
 crash-restart watchdog; the global scheduler pause also prevents automatic jobs
