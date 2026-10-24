@@ -44,8 +44,6 @@ import { parseCron, nextCronTick, validateCron } from "./cron.js";
 import { logger } from "../middleware/logger.js";
 import { selectPluginJobCompanies, type PluginJobDispatchPlan } from "./plugin-job-scope.js";
 import { dispatchPluginJobBatch, type ScopedPluginJobRun } from "./plugin-job-batch.js";
-import { isNativeGitHubBoardJobKey,
-  type GitHubProjectBoardSchedulerBridge } from "./plugin-github-project-board-scheduler-bridge.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -82,8 +80,6 @@ export interface PluginJobSchedulerOptions {
   maxConcurrentJobs?: number;
   /** Host-persisted manifest/config only. Omitted retains legacy instance dispatch. */
   resolveJobDispatch?: (pluginId: string, jobKey: string) => Promise<PluginJobDispatchPlan>;
-  /** Reserved host-only board jobs; absent handler NEVER authorizes worker fallback. */
-  nativeGitHubProjectBoard?: GitHubProjectBoardSchedulerBridge;
 }
 
 /**
@@ -222,7 +218,6 @@ export function createPluginJobScheduler(
     jobTimeoutMs = DEFAULT_JOB_TIMEOUT_MS,
     maxConcurrentJobs = DEFAULT_MAX_CONCURRENT_JOBS,
     resolveJobDispatch = async () => ({ scope: "instance" as const, companyIds: [] }),
-    nativeGitHubProjectBoard,
   } = options;
 
   const log = logger.child({ service: "plugin-job-scheduler" });
@@ -319,7 +314,7 @@ export function createPluginJobScheduler(
         }
 
         // Check if the worker is available
-        if (!isNativeGitHubBoardJobKey(job.jobKey) && !workerManager.isRunning(job.pluginId)) {
+        if (!workerManager.isRunning(job.pluginId)) {
           log.debug(
             { jobId: job.id, pluginId: job.pluginId },
             "skipping job — worker not running",
@@ -373,19 +368,13 @@ export function createPluginJobScheduler(
     activeJobs.delete(jobId);
   }
 
-  async function resolveDispatchPlan(job: typeof pluginJobs.$inferSelect): Promise<PluginJobDispatchPlan> {
-    if (!isNativeGitHubBoardJobKey(job.jobKey)) return resolveJobDispatch(job.pluginId, job.jobKey);
-    if (!nativeGitHubProjectBoard) throw new Error("Native GitHub board scheduler handler is unavailable; worker fallback refused");
-    return nativeGitHubProjectBoard.resolveDispatch(job.pluginId, job.jobKey);
-  }
-
   async function prepareRuns(
     job: typeof pluginJobs.$inferSelect,
     trigger: "schedule" | "manual" | "retry",
     owner: symbol,
     companyId?: string,
   ): Promise<ScopedPluginJobRun[]> {
-    const plan = await resolveDispatchPlan(job);
+    const plan = await resolveJobDispatch(job.pluginId, job.jobKey);
     const companies = selectPluginJobCompanies(plan, trigger, companyId);
     const runs: ScopedPluginJobRun[] = [];
     try {
@@ -414,24 +403,17 @@ export function createPluginJobScheduler(
     trigger: "schedule" | "manual" | "retry",
     owner: symbol,
   ): Promise<void> {
-    const native = isNativeGitHubBoardJobKey(job.jobKey);
-    const isCurrent = () => !unregisteredPlugins.has(job.pluginId) && jobOwners.get(job.id) === owner;
-    if (native && trigger !== "schedule") throw new Error("Native GitHub board jobs accept scheduled runs only");
     await dispatchPluginJobBatch({ jobKey: job.jobKey, trigger, timeoutMs: jobTimeoutMs,
       scheduledAt: (trigger === "schedule" ? job.nextRunAt ?? new Date() : new Date()).toISOString() }, runs, {
-      isCurrent,
-      isWorkerRunning: () => native || workerManager.isRunning(job.pluginId),
+      isCurrent: () => !unregisteredPlugins.has(job.pluginId) && jobOwners.get(job.id) === owner,
+      isWorkerRunning: () => workerManager.isRunning(job.pluginId),
       isCompanyAuthorized: async (companyId) => {
-        const plan = await resolveDispatchPlan(job);
+        const plan = await resolveJobDispatch(job.pluginId, job.jobKey);
         return plan.scope === "company" && plan.companyIds.includes(companyId);
       },
       markRunning: (runId) => jobStore.markRunning(runId),
       completeRun: (runId, outcome) => jobStore.completeRun(runId, outcome),
-      call: (params, timeoutMs) => {
-        if (!native) return workerManager.call(job.pluginId, "runJob", params, timeoutMs);
-        if (!nativeGitHubProjectBoard) throw new Error("Native board handler disappeared; worker fallback refused");
-        return nativeGitHubProjectBoard.run(job, params, timeoutMs, isCurrent);
-      },
+      call: (params, timeoutMs) => workerManager.call(job.pluginId, "runJob", params, timeoutMs),
       isTimeout: (error) => typeof error === "object" && error !== null && "code" in error
         && error.code === PLUGIN_RPC_ERROR_CODES.TIMEOUT,
     });
@@ -539,9 +521,6 @@ export function createPluginJobScheduler(
     if (!job) {
       throw new Error(`Job not found: ${jobId}`);
     }
-
-    // Reject before claim/createRun, independently of a missing or disabled native handler.
-    if (isNativeGitHubBoardJobKey(job.jobKey)) throw new Error("Native GitHub board jobs refuse manual and retry triggers");
 
     if (job.status !== "active") {
       throw new Error(
@@ -704,7 +683,6 @@ export function createPluginJobScheduler(
     log.info({ pluginId }, "unregistering plugin from job scheduler");
     unregisteredPlugins.add(pluginId);
     pluginRevocations.set(pluginId, (pluginRevocations.get(pluginId) ?? 0) + 1);
-    nativeGitHubProjectBoard?.cancelPlugin(pluginId);
     const unregisterOwner = Symbol(pluginId);
     unregisterOwners.set(pluginId, unregisterOwner);
 
