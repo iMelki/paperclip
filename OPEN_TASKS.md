@@ -2,6 +2,25 @@
 
 > GitHub issues are the authoritative tracker. This file is a convenience index and can lag behind GitHub.
 
+## Current private Project #12 readback — 2026-10-24
+
+The personal GitHub Project #12 board is bound to Asimtop / MemSys, and the
+saved association was loaded back successfully. A complete read-only preview
+read 511/511 board entries: all 310 open issues already map to existing
+Paperclip tasks (zero missing, zero conflicts). One selected-existing-item
+preview showed “unchanged.” No import, GitHub write, task creation, or agent run
+was requested. A later status refresh failed with “Task comparison could not be
+verified,” so the second status comparison is not counted as a successful
+idempotency test. See the [private live readback receipt](doc/evidence/project12-live-readback-20261024.md).
+
+Automatic scheduled sync is still off: the saved Asimtop cadence is 15 minutes,
+but the Paperclip host scheduler is paused for all companies. Do not enable that
+global scheduler as an Asimtop-only change. The latest repository sync shown in
+the UI is stale (2026-10-23 08:15), with 344 issues skipped and zero errors.
+The app itself is currently healthy on private port 5113; the Windows
+sign-in-start task is running. Native Windows plugin qualification and verified
+Factory backup/restore remain open.
+
 ## Current private installation repair — 2026-10-15
 
 **2026-10-16 current correction:** the existing old GitHub plugin is disabled,
