@@ -18,7 +18,9 @@ but the Paperclip host scheduler is paused for all companies. Do not enable that
 global scheduler as an Asimtop-only change. The latest repository sync shown in
 the UI is stale (2026-10-23 08:15), with 344 issues skipped and zero errors.
 The app itself is currently healthy on private port 5113; the Windows
-sign-in-start task is running. Native Windows plugin qualification and verified
+sign-in-start task is running. It is a logon-triggered launcher, not a
+crash-restart watchdog; the global scheduler pause also prevents automatic jobs
+from resuming after reboot. Native Windows plugin qualification and verified
 Factory backup/restore remain open.
 
 ## Current private installation repair — 2026-10-15

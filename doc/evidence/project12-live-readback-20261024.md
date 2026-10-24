@@ -8,8 +8,11 @@ issue, comment, pull request, repository, or project record was changed.
 - Paperclip health returned HTTP 200 with authenticated/private exposure,
   bootstrap ready, and host commit `dae17fd2bab0344b32ccb3bfada8e569d3cf2d20`.
 - The Windows scheduled task `Paperclip Factory - Start once at sign-in` is
-  enabled and currently running. The HTTP health result confirms the app is
-  serving on the established port 5113.
+  enabled and currently running. Its trigger is a Windows logon trigger and its
+  action is the windowless process host with the Paperclip startup manifest. It
+  starts Paperclip at sign-in; it has no retry trigger, so it is not a
+  crash-restart watchdog. The HTTP health result confirms the app is serving on
+  the established port 5113.
 - GitHub Sync plugin `0.17.6` reports ready. Its worker was running with zero
   pending RPCs when the Status view was read.
 - The saved OAuth binding is `@iMelki` account `6186395` for the personal GitHub
@@ -36,6 +39,10 @@ issue, comment, pull request, repository, or project record was changed.
   scheduler is paused for all companies. Automatic scheduled sync is therefore
   not active. Enabling it would affect company jobs beyond Asimtop; this receipt
   does not enable it.
+- Because the startup task only starts the app at sign-in and the host scheduler
+  is paused, the present setup does not resume scheduled sync or queued agents
+  after reboot. Do not add a watchdog or change scheduler scope as an implicit
+  repair.
 - The latest repository sync shown in the app is dated 2026-10-23 08:15. It
   reports 344 issues skipped as already synced and zero errors; this is stale
   evidence, not a new sync performed today.
