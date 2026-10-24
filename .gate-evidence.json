@@ -21,6 +21,7 @@
     "packages/db/src/check-migration-safety.ts",
     "scripts/check-docker-deps-stage.mjs",
     "scripts/check-forbidden-tokens-core.cjs",
+    "scripts/check-forbidden-tokens-core.test.mjs",
     "scripts/check-forbidden-tokens.mjs",
     "scripts/check-release-package-bootstrap.mjs",
     "scripts/check-release-package-bootstrap.test.mjs",
