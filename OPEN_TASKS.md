@@ -2,6 +2,10 @@
 
 > GitHub issues are the authoritative tracker. This file is a convenience index and can lag behind GitHub.
 
+## Paused CFO setup — source validated, live adoption pending
+
+[Acceptance plan](doc/plans/2026-10-28-paused-agent-setup.md). The repair adds a board-only census and an opt-in unconfigured paused hire, preserves approval, disables automatic wakes and default grants, and freezes retry payloads. Source validation passed 165 distinct cases (49 focused, 91 HTTP, 25 real database), normal strict shared/server/UI checks and a production UI build. The corrected shared assertion also passed its affected 18 cases. These results do not prove this installed checkout or a saved CFO. Current runtime identity, target integration/build, rollback, duplicate-safe paused creation and GitHub end-to-end proof remain open. Private evidence is retained in the owning agent-settings #2199 task.
+
 ## Current private installation repair — 2026-10-15
 
 **2026-10-16 current correction:** the existing old GitHub plugin is disabled,
