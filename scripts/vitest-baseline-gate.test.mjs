@@ -17,7 +17,6 @@ import {
   normalizeFailureMessage,
 } from "./vitest-baseline-gate.mjs";
 import { createEphemeralDir } from "./lib/ephemeral-scratch.mjs";
-import BaselineSidecarReporter from "./vitest-baseline-reporter.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve("/repo");
@@ -230,27 +229,6 @@ test("an unreadable, malformed or missing baseline, report or sidecar fails clos
   assert.equal(run(), 1, "unparseable report");
   assert.equal(evaluateReportFile(path.join(scratch, "none.json"), sidecarPath, baselinePath, options).exitCode, 1);
   assert.equal(evaluateReportFile(reportPath, path.join(scratch, "none.json"), baselinePath, options).exitCode, 1);
-});
-
-test("the sidecar reporter records suite errors, unhandled errors and the end reason", () => {
-  const scratch = createEphemeralDir({ owner: "claude", purpose: "sidecar" });
-  const target = path.join(scratch, "side.json");
-  const previous = process.env.PAPERCLIP_VITEST_SIDECAR_FILE;
-  process.env.PAPERCLIP_VITEST_SIDECAR_FILE = target;
-  try {
-    const file = {
-      type: "suite", name: "f.test.ts", filepath: "/repo/f.test.ts", result: { errors: [{ name: "Error", message: "file hook" }] },
-      tasks: [{ type: "suite", name: "d", result: { errors: [{ message: "describe hook" }] }, tasks: [{ type: "test", name: "t" }] }],
-    };
-    new BaselineSidecarReporter().onTestRunEnd([{ task: file }], [new Error("leak")], "failed");
-    const out = JSON.parse(readFileSync(target, "utf8"));
-    assert.equal(out.unhandledErrorCount, 1);
-    assert.equal(out.reason, "failed");
-    assert.deepEqual(out.suiteErrors.map((e) => [e.suitePath.join("/"), e.message]), [["", "Error: file hook"], ["d", "describe hook"]]);
-  } finally {
-    if (previous === undefined) delete process.env.PAPERCLIP_VITEST_SIDECAR_FILE;
-    else process.env.PAPERCLIP_VITEST_SIDECAR_FILE = previous;
-  }
 });
 
 test("the committed baseline file loads", () => {

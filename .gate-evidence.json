@@ -1257,7 +1257,7 @@
           }
         ],
         "unitProof": "Unit cases for B1, B2 and B3 use captured real Vitest 4.1.10 reports and sidecar files under scripts/__fixtures__/vitest-baseline. Each asserts the first gate version exits 0 on the same real report (the shape is real and was fail-open) and the current gate exits 1.",
-        "restoredPass": "Probe file removed and pin file restored to its committed empty list. Gate unit suite: 15 passed, 0 failed, exit 0.",
+        "restoredPass": "Probe file removed and pin file restored to its committed empty list. Gate and reporter unit suites: 16 passed, 0 failed, exit 0.",
         "restoredExitCode": 0,
         "scope": "Real run-vitest-stable.mjs --files path on one Windows host, Vitest 4.1.10. Pins are read from the working tree (tracked in #327)."
       }
