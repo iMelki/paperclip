@@ -1,5 +1,10 @@
 # Changelog
 
+- The pre-commit and pre-push test steps now block only on failures that are new
+  compared with the base. A base failure is pinned by test id and a hash of its
+  failure message in `scripts/vitest-known-base-failures.json`. A pinned failure only
+  warns. A new failure, or a changed message in an already-red test, still blocks.
+
 - **[#162]** The patched acpx 0.12.0 client now advertises AIR `sessionFailure`
   support and fails error-severity typed terminal turns even when the agent
   returns `end_turn`. A record with no severity counts as an error, as the AIR

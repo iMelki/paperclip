@@ -172,6 +172,26 @@ installs, and exhaustive suites. Its secret scan uses the exact PR commit range.
 24 historical fixture findings remain tracked in
 [#68](https://github.com/iMelki/paperclip/issues/68) without making every dev PR red.
 
+#### Known base failures: the hooks block only on new failures
+
+Pre-commit (`run-vitest-stable.mjs --related`) and pre-push (`--files`) tolerate a Vitest
+failure only when it is pinned in `scripts/vitest-known-base-failures.json`. A pin is the
+test id (`<repo path>::<full test name>`) plus the SHA-256 of the normalized failure
+message. The gate sorts every failed test into one of three groups:
+
+- **Known** (same id, same message hash): the hook prints a warning and continues.
+- **Changed** (pinned id, different message hash): the hook blocks. A test that is already
+  red must not hide a new defect behind its old failure.
+- **New** (id not pinned): the hook blocks.
+
+The hook also blocks when Vitest fails without a readable JSON report, when the report lists
+no failed test, when the failure count does not match, and when the pin file is missing or
+malformed. Each blocking line prints the id and the message hash, so you can copy an
+accepted base failure into the pin file in a reviewed change. Full, sharded and CI runs stay
+strict. Messages are normalized (colors, stack frames, durations, repository and temp paths)
+so one host hashes one failure the same on every run. Pins are per host family: a message
+that differs on Linux needs its own pin.
+
 **If you disable or bypass the pre-push hook, you lose the local security scanners, full
 typecheck, deterministic exact suites, and the direct-protected-branch CI policy.** A
 missing `.husky/pre-push` looks exactly like a pass because the Husky shim exits 0 when the

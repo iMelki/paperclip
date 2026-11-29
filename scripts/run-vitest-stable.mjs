@@ -10,6 +10,7 @@ import {
 import { loadShardDurations, selectGeneralServerShard } from "./general-server-shard.mjs";
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
+import { DEFAULT_BASELINE_RELATIVE_PATH, evaluateReportFile } from "./vitest-baseline-gate.mjs";
 
 const repoRoot = process.cwd();
 const gitLocalEnvironmentVariableNames = resolveGitLocalEnvironmentVariableNames({ cwd: repoRoot });
@@ -64,6 +65,9 @@ const additionalSerializedServerTests = new Set([
   "server/src/__tests__/routines-e2e.test.ts",
 ]);
 let invocationIndex = 0;
+// The local hook modes (--related for pre-commit, --files for pre-push) block only on failures
+// that are new versus the pinned base failures. Full, sharded and CI modes stay strict.
+let baselineGateEnabled = false;
 const serializedModeName = "serialized";
 const generalModeName = "general";
 const allModeName = "all";
@@ -388,7 +392,9 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     writeFileSync(excludeFile, `${JSON.stringify(serverExcludes)}\n`, "utf8");
     env.PAPERCLIP_VITEST_EXCLUDE_FILE = excludeFile;
   }
-  const result = runVitestDirect([subcommand, ...commonVitestArgs, ...sourceOnlyVitestArgs, ...args], {
+  const reportPath = path.join(testRoot, "baseline-report.json");
+  const gateArgs = baselineGateEnabled ? ["--reporter=json", `--outputFile.json=${reportPath}`] : [];
+  const result = runVitestDirect([subcommand, ...commonVitestArgs, ...gateArgs, ...sourceOnlyVitestArgs, ...args], {
     cwd: repoRoot,
     env,
     stdio: "inherit",
@@ -398,7 +404,17 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     process.exit(1);
   }
   if (result.status !== 0) {
-    process.exit(result.status ?? 1);
+    if (!baselineGateEnabled || result.status === null) {
+      process.exit(result.status ?? 1);
+    }
+    const verdict = evaluateReportFile(
+      reportPath,
+      path.join(repoRoot, DEFAULT_BASELINE_RELATIVE_PATH),
+      { repoRoot, tmpDirs: [tempRootParent, os.tmpdir()] },
+    );
+    for (const line of verdict.lines) console.error(line);
+    if (verdict.exitCode !== 0) process.exit(verdict.exitCode);
+    console.error(`[test:run] Only known base failures in ${label}; continuing.`);
   }
 }
 
@@ -784,6 +800,8 @@ if (options.dryRun) {
   );
   process.exit(0);
 }
+
+if (options.related || options.exact) baselineGateEnabled = true;
 
 if (options.related) {
   // Top-level await: resolving the related set needs vitest's async Node API.
