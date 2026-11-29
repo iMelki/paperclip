@@ -1165,6 +1165,39 @@
         "scope": "Isolated local source tests; no installed runtime or native recovery proof.",
         "restoredArtifactPath": "doc/evidence/acp-session-quota/verification.md"
       }
+    },
+    {
+      "id": "hook-new-failures-only-baseline-pin",
+      "path": "scripts/vitest-baseline-gate.mjs",
+      "description": "Pre-commit and pre-push Vitest runs block only on failures that are new versus base. A base failure is pinned by test id and a SHA-256 of its normalized message.",
+      "negativeFixture": "scripts/vitest-baseline-gate.test.mjs",
+      "observedFailure": {
+        "date": "2026-11-29",
+        "command": "node scripts/run-vitest-stable.mjs --files packages/shared/src/gate-probe.test.ts (throwaway probe with one test that passes at base and one that is red at base; PROBE_MODE selects the break; the pin file held the probe's red test id and message hash)",
+        "exitCode": 1,
+        "breakApplied": "Case 1: the test that passes at base was made to fail. Case 3: the already-red test threw a different message. Case 2 (control, no break): the same known failure with the same hash.",
+        "reason": "Case 1 (new failure, exit 1): 'BLOCK new failure: ...gate-probe.test.ts::passes at base'. Case 3 (changed message, exit 1): 'BLOCK changed failure: ...::is already red at base already fails at base, but with a different message'. Both blocked for the stated reason, not for the known failure.",
+        "output": [
+          {
+            "case": "1 new failure in a test that passes at base",
+            "exitCode": 1,
+            "line": "[baseline-gate] BLOCK new failure: packages/shared/src/gate-probe.test.ts::passes at base (message sha256 6a24f362337e6625ce20a0517fac8463713fd65ec365644af9278d46ad2793d1)."
+          },
+          {
+            "case": "2 same known base failure (same id, same hash)",
+            "exitCode": 0,
+            "line": "[baseline-gate] WARN known base failure (same message hash), not blocking: packages/shared/src/gate-probe.test.ts::is already red at base"
+          },
+          {
+            "case": "3 changed message in an already-red test",
+            "exitCode": 1,
+            "line": "[baseline-gate] BLOCK changed failure: packages/shared/src/gate-probe.test.ts::is already red at base already fails at base, but with a different message (sha256 4e65461e9fdfc398078541ed2b36748f655248dff0388dc321020d2604b25590)."
+          }
+        ],
+        "restoredPass": "Probe file removed and pin file restored to its committed empty list (git status clean). Gate unit suite: 9 passed, 0 failed, exit 0. Case 2 above is the passing control.",
+        "restoredExitCode": 0,
+        "scope": "Real run-vitest-stable.mjs --files path on one Windows host. The Vitest JSON report does not list unhandled errors, so an unhandled error next to only known failures is not detected by this gate."
+      }
     }
   ]
 }
