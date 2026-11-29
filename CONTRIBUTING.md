@@ -172,6 +172,33 @@ installs, and exhaustive suites. Its secret scan uses the exact PR commit range.
 24 historical fixture findings remain tracked in
 [#68](https://github.com/iMelki/paperclip/issues/68) without making every dev PR red.
 
+#### Known base failures: the hooks block only on new failures
+
+Pre-commit (`run-vitest-stable.mjs --related`) and pre-push (`--files`) tolerate a Vitest
+failure only when it is pinned in `scripts/vitest-known-base-failures.json`. A pin is the
+test id (`<repo path>::<full test name>`) plus the SHA-256 of the normalized failure
+message. The gate sorts every failed test into one of three groups:
+
+- **Known** (same id, same message hash): the hook prints a warning and continues.
+- **Changed** (pinned id, different message hash): the hook blocks. A test that is already
+  red must not hide a new defect behind its old failure.
+- **New** (id not pinned): the hook blocks.
+
+The hook runs a small extra reporter next to the JSON reporter, because the JSON report drops
+describe and file level errors (hook failures, load errors), unhandled errors and the run's end
+reason. Each suite-level error is its own failure with its own id. The hook also blocks when
+Vitest fails without a readable JSON report or reporter file, when any unhandled error is
+reported, when the run did not end with reason "failed", when the report has no integer failure
+count or the count does not match, when two failures share an id, when a failure has an empty
+message (it is never known), and when the pin file is missing or malformed. Test ids are JSON
+arrays of the file and title path, so names cannot be confused. Each blocking line prints the id
+and the message hash, so you can copy an accepted base failure into the pin file in a reviewed
+change. Full, sharded and CI runs stay strict, and so does any run with `CI` or
+`GITHUB_ACTIONS` set. Messages are normalized (colors, stack frames, durations, repository and
+temp paths) so one host hashes one failure the same on every run. Pins are per host family: a
+message that differs on Linux needs its own pin. Follow-ups are tracked in
+[#327](https://github.com/iMelki/paperclip/issues/327).
+
 **If you disable or bypass the pre-push hook, you lose the local security scanners, full
 typecheck, deterministic exact suites, and the direct-protected-branch CI policy.** A
 missing `.husky/pre-push` looks exactly like a pass because the Husky shim exits 0 when the

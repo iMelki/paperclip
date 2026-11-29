@@ -1165,6 +1165,102 @@
         "scope": "Isolated local source tests; no installed runtime or native recovery proof.",
         "restoredArtifactPath": "doc/evidence/acp-session-quota/verification.md"
       }
+    },
+    {
+      "id": "hook-new-failures-only-baseline-pin",
+      "path": "scripts/vitest-baseline-gate.mjs",
+      "description": "Pre-commit and pre-push Vitest runs block only on failures that are new versus base. A base failure is pinned by test id and a SHA-256 of its normalized message. A sidecar reporter adds suite-level errors, unhandled errors and the end reason that the JSON report drops.",
+      "negativeFixture": "scripts/vitest-baseline-gate.test.mjs",
+      "observedFailure": {
+        "date": "2026-11-29",
+        "command": "node scripts/run-vitest-stable.mjs --files packages/shared/src/gate-probe.test.ts (throwaway probe, removed afterwards; PROBE_MODE selects the break; the pin file holds the probe pins named in each case)",
+        "exitCode": 1,
+        "breakApplied": "Case 1: a test that passes at base was made to fail. Case 3: the already-red test threw another message. B1: a describe-level beforeAll threw next to a pinned red test. B2: a hook-only suite error with cause A pinned, then cause B. B3: an async throw leaked next to a pinned red test. Case 2 and \"B2 same cause\" are controls with no break.",
+        "reason": "The five break cases exit 1 for the stated reason: new failure, changed failure, new suite-error failure, changed suite-error failure, and \"Vitest reported 1 unhandled error(s)\". Both controls exit 0 with a known-failure warning.",
+        "output": [
+          {
+            "case": "0 discovery (no pins)",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] BLOCK new failure: [\"packages/shared/src/gate-probe.test.ts\",\"is already red at base\"] (message sha256 14312557744a41fc2d1292aa15e6319e5c88b606ffa07f3104f90bbbe900191d).",
+              "[baseline-gate] 1 new, 0 changed failure(s) and 0 integrity problem(s) block this run. 0 known base failure(s) were tolerated."
+            ]
+          },
+          {
+            "case": "2 same known base failure (same id, same hash)",
+            "exitCode": 0,
+            "lines": [
+              "[baseline-gate] WARN known base failure (same message hash), not blocking: [\"packages/shared/src/gate-probe.test.ts\",\"is already red at base\"]",
+              "[baseline-gate] Only 1 known base failure(s); the run is not blocked.",
+              "[test:run] Only known base failures in exact pre-push selection: packages/shared/src/gate-probe.test.ts; continuing."
+            ]
+          },
+          {
+            "case": "1 new failure in a test that passes at base",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] WARN known base failure (same message hash), not blocking: [\"packages/shared/src/gate-probe.test.ts\",\"is already red at base\"]",
+              "[baseline-gate] BLOCK new failure: [\"packages/shared/src/gate-probe.test.ts\",\"passes at base\"] (message sha256 6a24f362337e6625ce20a0517fac8463713fd65ec365644af9278d46ad2793d1).",
+              "[baseline-gate] 1 new, 0 changed failure(s) and 0 integrity problem(s) block this run. 1 known base failure(s) were tolerated."
+            ]
+          },
+          {
+            "case": "3 changed message in an already-red test",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] BLOCK changed failure: [\"packages/shared/src/gate-probe.test.ts\",\"is already red at base\"] already fails at base, but with a different message (sha256 4e65461e9fdfc398078541ed2b36748f655248dff0388dc321020d2604b25590).",
+              "[baseline-gate] 0 new, 1 changed failure(s) and 0 integrity problem(s) block this run. 0 known base failure(s) were tolerated."
+            ]
+          },
+          {
+            "case": "B1 describe-level beforeAll error next to a pinned red test",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] WARN known base failure (same message hash), not blocking: [\"packages/shared/src/gate-probe.test.ts\",\"is already red at base\"]",
+              "[baseline-gate] BLOCK new failure: [\"packages/shared/src/gate-probe.test.ts\",\"suite with hook\",\"<suite-error>\",0] (message sha256 8ea63bfc34dd3ff00eaec892aabca8671b949e552c7da9383d5472d0d934afb3).",
+              "[baseline-gate] 1 new, 0 changed failure(s) and 0 integrity problem(s) block this run. 1 known base failure(s) were tolerated."
+            ]
+          },
+          {
+            "case": "B3 leaked async throw next to a pinned red test",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] BLOCK: Vitest reported 1 unhandled error(s).",
+              "[baseline-gate] WARN known base failure (same message hash), not blocking: [\"packages/shared/src/gate-probe.test.ts\",\"is already red at base\"]",
+              "[baseline-gate] 0 new, 0 changed failure(s) and 1 integrity problem(s) block this run. 1 known base failure(s) were tolerated."
+            ]
+          },
+          {
+            "case": "B2 discovery: hook-only cause A (no pins)",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] BLOCK new failure: [\"packages/shared/src/gate-probe.test.ts\",\"suite with hook\",\"<suite-error>\",0] (message sha256 8ea63bfc34dd3ff00eaec892aabca8671b949e552c7da9383d5472d0d934afb3).",
+              "[baseline-gate] 1 new, 0 changed failure(s) and 0 integrity problem(s) block this run. 0 known base failure(s) were tolerated."
+            ]
+          },
+          {
+            "case": "B2 same hook-only cause A, pinned",
+            "exitCode": 0,
+            "lines": [
+              "[baseline-gate] WARN known base failure (same message hash), not blocking: [\"packages/shared/src/gate-probe.test.ts\",\"suite with hook\",\"<suite-error>\",0]",
+              "[baseline-gate] Only 1 known base failure(s); the run is not blocked.",
+              "[test:run] Only known base failures in exact pre-push selection: packages/shared/src/gate-probe.test.ts; continuing."
+            ]
+          },
+          {
+            "case": "B2 different hook-only cause B, same suite (A is pinned)",
+            "exitCode": 1,
+            "lines": [
+              "[baseline-gate] BLOCK changed failure: [\"packages/shared/src/gate-probe.test.ts\",\"suite with hook\",\"<suite-error>\",0] already fails at base, but with a different message (sha256 29edff25fda450857375545704cb5615ee9e176fa6653bd0d7cf3035d97591e0).",
+              "[baseline-gate] 0 new, 1 changed failure(s) and 0 integrity problem(s) block this run. 0 known base failure(s) were tolerated."
+            ]
+          }
+        ],
+        "unitProof": "Unit cases for B1, B2 and B3 use captured real Vitest 4.1.10 reports and sidecar files under scripts/__fixtures__/vitest-baseline. Each asserts the first gate version exits 0 on the same real report (the shape is real and was fail-open) and the current gate exits 1.",
+        "restoredPass": "Probe file removed and pin file restored to its committed empty list. Gate and reporter unit suites: 16 passed, 0 failed, exit 0.",
+        "restoredExitCode": 0,
+        "scope": "Real run-vitest-stable.mjs --files path on one Windows host, Vitest 4.1.10. Pins are read from the working tree (tracked in #327)."
+      }
     }
   ]
 }

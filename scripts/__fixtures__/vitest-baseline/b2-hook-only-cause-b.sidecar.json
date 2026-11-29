@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "reason": "failed",
+  "unhandledErrorCount": 0,
+  "suiteErrors": [
+    {
+      "file": "/repo/packages/shared/src/probe-b2-hook-only-cause-b.test.ts",
+      "suitePath": [
+        "suite with hook"
+      ],
+      "index": 0,
+      "message": "Error: totally different cause B",
+      "stack": ""
+    }
+  ]
+}

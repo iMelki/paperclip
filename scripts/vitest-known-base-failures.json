@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "_doc": "Base failures the local pre-commit and pre-push hooks tolerate. Each pin is a test id plus the SHA-256 of its normalized failure message, so a changed message in an already-red test still blocks. The hook prints the id and hash of every blocking failure.",
+  "failures": []
+}
