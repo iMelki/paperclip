@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "reason": "failed",
+  "unhandledErrorCount": 0,
+  "suiteErrors": [
+    {
+      "file": "/repo/packages/shared/src/probe-b1-hook-plus-pinned.test.ts",
+      "suitePath": [
+        "suite with hook"
+      ],
+      "index": 0,
+      "message": "Error: NEW beforeAll regression",
+      "stack": ""
+    }
+  ]
+}

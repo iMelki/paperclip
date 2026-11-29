@@ -393,7 +393,15 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     env.PAPERCLIP_VITEST_EXCLUDE_FILE = excludeFile;
   }
   const reportPath = path.join(testRoot, "baseline-report.json");
-  const gateArgs = baselineGateEnabled ? ["--reporter=json", `--outputFile.json=${reportPath}`] : [];
+  const sidecarPath = path.join(testRoot, "baseline-sidecar.json");
+  const gateArgs = baselineGateEnabled
+    ? [
+      "--reporter=json",
+      `--outputFile.json=${reportPath}`,
+      `--reporter=${path.join(scriptsDir, "vitest-baseline-reporter.mjs")}`,
+    ]
+    : [];
+  if (baselineGateEnabled) env.PAPERCLIP_VITEST_SIDECAR_FILE = sidecarPath;
   const result = runVitestDirect([subcommand, ...commonVitestArgs, ...gateArgs, ...sourceOnlyVitestArgs, ...args], {
     cwd: repoRoot,
     env,
@@ -409,6 +417,7 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     }
     const verdict = evaluateReportFile(
       reportPath,
+      sidecarPath,
       path.join(repoRoot, DEFAULT_BASELINE_RELATIVE_PATH),
       { repoRoot, tmpDirs: [tempRootParent, os.tmpdir()] },
     );
@@ -801,7 +810,12 @@ if (options.dryRun) {
   process.exit(0);
 }
 
-if (options.related || options.exact) baselineGateEnabled = true;
+// A CI environment always stays strict, even if a future job calls a hook mode.
+const strictEnvironment = ["CI", "GITHUB_ACTIONS"].some((name) => {
+  const value = `${process.env[name] ?? ""}`.trim().toLowerCase();
+  return value !== "" && value !== "0" && value !== "false";
+});
+if ((options.related || options.exact) && !strictEnvironment) baselineGateEnabled = true;
 
 if (options.related) {
   // Top-level await: resolving the related set needs vitest's async Node API.

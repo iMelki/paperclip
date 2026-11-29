@@ -75,33 +75,68 @@ function repoRelative(file, repoRoot) {
   return toPosix(relative.startsWith("..") || path.isAbsolute(relative) ? file : relative);
 }
 
-/** Collect every failed test, and every failed file that reported no test results, from a Vitest JSON report. */
-export function extractFailures(report, { repoRoot, tmpDirs } = {}) {
+export const SIDECAR_VERSION = 1;
+export const EMPTY_MESSAGE_SHA256 = createHash("sha256").update("", "utf8").digest("hex");
+const SUITE_ERROR_MARK = "<suite-error>";
+
+/** An id that names cannot confuse: a JSON array of the file and the title path. */
+export function failureId(parts) {
+  return JSON.stringify(parts);
+}
+
+function makeFailure(parts, message, options) {
+  const normalized = normalizeFailureMessage(message, options);
+  return {
+    id: failureId(parts),
+    suiteError: parts.includes(SUITE_ERROR_MARK),
+    messageSha256: createHash("sha256").update(normalized, "utf8").digest("hex"),
+    emptyMessage: normalized === "",
+  };
+}
+
+/**
+ * Collect every failure of one run: failed tests from the Vitest JSON report, and every
+ * suite-level error (describe or file hook, load error) from the sidecar reporter. Each suite
+ * error is its own failure with its own id. Returns { failures, problems }; any problem blocks.
+ */
+export function extractFailures(report, sidecar, { repoRoot, tmpDirs } = {}) {
   if (!report || typeof report !== "object" || !Array.isArray(report.testResults)) {
     throw new BaselineGateError("the Vitest JSON report has no testResults array");
   }
+  if (!sidecar || sidecar.version !== SIDECAR_VERSION || !Array.isArray(sidecar.suiteErrors)) {
+    throw new BaselineGateError("the sidecar reporter file is missing or has an unknown shape");
+  }
+  const options = { repoRoot, tmpDirs };
   const failures = [];
+  const problems = [];
+  const filesWithSuiteErrors = new Set();
+  for (const item of sidecar.suiteErrors) {
+    const file = repoRelative(`${item.file ?? ""}`, repoRoot);
+    filesWithSuiteErrors.add(file);
+    failures.push(makeFailure(
+      [file, ...(item.suitePath ?? []), SUITE_ERROR_MARK, item.index ?? 0],
+      item.message,
+      options,
+    ));
+  }
   for (const fileResult of report.testResults) {
     const file = repoRelative(`${fileResult.name ?? ""}`, repoRoot);
     const assertions = Array.isArray(fileResult.assertionResults) ? fileResult.assertionResults : [];
     const failedAssertions = assertions.filter((item) => item.status === "failed");
     for (const item of failedAssertions) {
-      const title = item.fullName ?? [...(item.ancestorTitles ?? []), item.title].join(" ");
-      const message = (item.failureMessages ?? []).join("\n");
-      failures.push({
-        id: `${file}::${title}`,
-        messageSha256: hashFailureMessage(message, { repoRoot, tmpDirs }),
-      });
+      const parts = [file, ...(item.ancestorTitles ?? []), item.title ?? item.fullName ?? ""];
+      failures.push(makeFailure(parts, (item.failureMessages ?? []).join("\n"), options));
     }
-    // A file that failed to load (import error, hook failure) has no failed assertion.
-    if (failedAssertions.length === 0 && fileResult.status === "failed") {
-      failures.push({
-        id: `${file}::<file-level failure>`,
-        messageSha256: hashFailureMessage(fileResult.message ?? "", { repoRoot, tmpDirs }),
-      });
+    if (failedAssertions.length === 0 && fileResult.status === "failed" && !filesWithSuiteErrors.has(file)) {
+      problems.push(`${file} failed but neither the report nor the sidecar explains why`);
     }
   }
-  return failures;
+  const seen = new Set();
+  for (const failure of failures) {
+    if (seen.has(failure.id)) problems.push(`duplicate failure id ${failure.id}`);
+    seen.add(failure.id);
+  }
+  return { failures, problems };
 }
 
 export function loadBaseline(baselinePath) {
@@ -126,6 +161,9 @@ export function loadBaseline(baselinePath) {
         `known-failure baseline entry ${index} needs a non-empty id and a lowercase 64-hex messageSha256`,
       );
     }
+    if (entry.messageSha256 === EMPTY_MESSAGE_SHA256) {
+      throw new BaselineGateError(`known-failure baseline entry ${index} pins an empty message; that is never known`);
+    }
     const hashes = pins.get(entry.id) ?? new Set();
     hashes.add(entry.messageSha256);
     pins.set(entry.id, hashes);
@@ -140,7 +178,7 @@ export function classifyFailures(failures, pins) {
   const added = [];
   for (const failure of failures) {
     const hashes = pins.get(failure.id);
-    if (!hashes) added.push(failure);
+    if (failure.emptyMessage || !hashes) added.push(failure);
     else if (hashes.has(failure.messageSha256)) known.push(failure);
     else changed.push(failure);
   }
@@ -149,21 +187,25 @@ export function classifyFailures(failures, pins) {
 
 /**
  * Decide the hook outcome for one failed Vitest run.
- * Returns { exitCode, lines }. Exit 0 only when every failure is pinned and the report accounts
- * for all failures Vitest counted.
+ * Exit 0 only when every failure is pinned, the report accounts for every failure Vitest
+ * counted, there is no unhandled error, and the run ended with reason "failed".
  */
-export function evaluateFailedRun(report, pins, options = {}) {
-  const failures = extractFailures(report, options);
+export function evaluateFailedRun(report, sidecar, pins, options = {}) {
+  const { failures, problems } = extractFailures(report, sidecar, options);
   const lines = [];
-  if (failures.length === 0) {
-    lines.push("[baseline-gate] Vitest failed but its report lists no failed test. Blocking.");
-    return { exitCode: 1, lines };
+  if (!Number.isInteger(report.numFailedTests)) problems.push("the report has no integer numFailedTests");
+  else {
+    const listed = failures.filter((item) => !item.suiteError).length;
+    if (listed !== report.numFailedTests) {
+      problems.push(`the report counts ${report.numFailedTests} failed test(s) but lists ${listed}`);
+    }
   }
-  if (Number.isInteger(report.numFailedTests)
-    && failures.filter((item) => !item.id.endsWith("::<file-level failure>")).length !== report.numFailedTests) {
-    lines.push("[baseline-gate] The report failure count does not match the failed tests it lists. Blocking.");
-    return { exitCode: 1, lines };
+  if (sidecar.unhandledErrorCount !== 0) {
+    problems.push(`Vitest reported ${sidecar.unhandledErrorCount} unhandled error(s)`);
   }
+  if (sidecar.reason !== "failed") problems.push(`the run ended with reason "${sidecar.reason}", not "failed"`);
+  if (failures.length === 0) problems.push("Vitest failed but nothing lists a failure");
+  for (const problem of problems) lines.push(`[baseline-gate] BLOCK: ${problem}.`);
   const { known, changed, added } = classifyFailures(failures, pins);
   for (const item of known) {
     lines.push(`[baseline-gate] WARN known base failure (same message hash), not blocking: ${item.id}`);
@@ -175,12 +217,15 @@ export function evaluateFailedRun(report, pins, options = {}) {
     );
   }
   for (const item of added) {
-    lines.push(`[baseline-gate] BLOCK new failure: ${item.id} (message sha256 ${item.messageSha256}).`);
-  }
-  if (changed.length + added.length > 0) {
     lines.push(
-      `[baseline-gate] ${added.length} new and ${changed.length} changed failure(s) block this run. `
-        + `${known.length} known base failure(s) were tolerated.`,
+      `[baseline-gate] BLOCK new failure: ${item.id} `
+        + (item.emptyMessage ? "(empty message; never treated as known)." : `(message sha256 ${item.messageSha256}).`),
+    );
+  }
+  if (problems.length + changed.length + added.length > 0) {
+    lines.push(
+      `[baseline-gate] ${added.length} new, ${changed.length} changed failure(s) and ${problems.length} `
+        + `integrity problem(s) block this run. ${known.length} known base failure(s) were tolerated.`,
     );
     return { exitCode: 1, lines };
   }
@@ -188,15 +233,18 @@ export function evaluateFailedRun(report, pins, options = {}) {
   return { exitCode: 0, lines };
 }
 
-/** Read the report and decide. Any read or parse problem blocks. */
-export function evaluateReportFile(reportPath, baselinePath, options = {}) {
+/** Read the report and sidecar and decide. Any read or parse problem blocks. */
+export function evaluateReportFile(reportPath, sidecarPath, baselinePath, options = {}) {
   try {
     const pins = loadBaseline(baselinePath);
-    if (!existsSync(reportPath)) {
-      return { exitCode: 1, lines: ["[baseline-gate] BLOCK: Vitest wrote no JSON report (it may have crashed)."] };
+    for (const [label, file] of [["JSON report", reportPath], ["sidecar reporter file", sidecarPath]]) {
+      if (!existsSync(file)) {
+        return { exitCode: 1, lines: [`[baseline-gate] BLOCK: Vitest wrote no ${label} (it may have crashed).`] };
+      }
     }
     const report = JSON.parse(readFileSync(reportPath, "utf8"));
-    return evaluateFailedRun(report, pins, options);
+    const sidecar = JSON.parse(readFileSync(sidecarPath, "utf8"));
+    return evaluateFailedRun(report, sidecar, pins, options);
   } catch (error) {
     return { exitCode: 1, lines: [`[baseline-gate] BLOCK: cannot evaluate failures: ${error.message}`] };
   }
