@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
   assertSyncOperationsConfined,
@@ -15,6 +15,21 @@ import { shellQuotePath } from "./shell-path.js";
 import { resolveTestShellCommand } from "./test-shell.js";
 
 const execFile = promisify(execFileCallback);
+
+// GNU tar (first on PATH in a Git for Windows shell) reads "C:" in a Windows path as
+// a remote host. --force-local makes it treat the path as a local file; bsdtar
+// ignores TAR_OPTIONS, so Linux, macOS and the Windows tar are unchanged.
+let savedTarOptions: string | undefined;
+beforeAll(() => {
+  if (process.platform !== "win32") return;
+  savedTarOptions = process.env.TAR_OPTIONS;
+  process.env.TAR_OPTIONS = [savedTarOptions, "--force-local"].filter(Boolean).join(" ");
+});
+afterAll(() => {
+  if (process.platform !== "win32") return;
+  if (savedTarOptions === undefined) delete process.env.TAR_OPTIONS;
+  else process.env.TAR_OPTIONS = savedTarOptions;
+});
 
 // A bespoke `provision.postUploadCommand` runs in a POSIX shell, so it must
 // quote and convert its paths exactly like the production default builder
@@ -448,5 +463,50 @@ describe("assertSyncOperationsConfined", () => {
     expect(() => assertSyncOperationsConfined(op("/remote/ws/ok", "/etc/shadow"), {
       sourceRoots: ["/host/src"], targetRoots: ["/remote/ws"],
     })).toThrow(/escapes its confinement root/);
+  });
+
+  // A host path on a Windows host is a drive-letter path. These cases use
+  // Windows-style strings, so they run the same on every platform.
+  describe("with Windows host paths", () => {
+    const winRoots = { sourceRoots: ["C:\\host\\src"], targetRoots: ["/remote/ws"] };
+    const winOp = (sourcePath: string): SandboxSyncOperation[] => op("/remote/ws/sub", sourcePath);
+
+    it("accepts a drive-letter source inside the root, with either separator and any case", () => {
+      expect(() => assertSyncOperationsConfined(winOp("C:\\host\\src\\sub\\a.tar"), winRoots)).not.toThrow();
+      expect(() => assertSyncOperationsConfined(winOp("C:/host/src/sub/a.tar"), winRoots)).not.toThrow();
+      expect(() => assertSyncOperationsConfined(winOp("c:\\HOST\\Src\\a.tar"), winRoots)).not.toThrow();
+      expect(() => assertSyncOperationsConfined(winOp("C:\\host\\src"), winRoots)).not.toThrow();
+    });
+
+    it("rejects a relative source", () => {
+      expect(() => assertSyncOperationsConfined(winOp("host\\src\\a.tar"), winRoots))
+        .toThrow(/not a confined absolute path/);
+      expect(() => assertSyncOperationsConfined(winOp("C:host\\src\\a.tar"), winRoots))
+        .toThrow(/not a confined absolute path/);
+    });
+
+    it("rejects a parent-traversal escape", () => {
+      expect(() => assertSyncOperationsConfined(winOp("C:\\host\\src\\..\\secrets\\a.tar"), winRoots))
+        .toThrow(/escapes its confinement root/);
+      expect(() => assertSyncOperationsConfined(winOp("C:\\host\\src\\..\\..\\..\\Windows"), winRoots))
+        .toThrow(/escapes its confinement root/);
+    });
+
+    it("rejects a path outside the root, on another drive, or a sibling with the root as a prefix", () => {
+      expect(() => assertSyncOperationsConfined(winOp("C:\\other\\a.tar"), winRoots))
+        .toThrow(/escapes its confinement root/);
+      expect(() => assertSyncOperationsConfined(winOp("D:\\host\\src\\a.tar"), winRoots))
+        .toThrow(/escapes its confinement root/);
+      expect(() => assertSyncOperationsConfined(winOp("C:\\host\\src-evil\\a.tar"), winRoots))
+        .toThrow(/escapes its confinement root/);
+    });
+
+    it("never matches a POSIX path against a Windows root, or the reverse", () => {
+      expect(() => assertSyncOperationsConfined(winOp("/host/src/a.tar"), winRoots))
+        .toThrow(/escapes its confinement root/);
+      expect(() => assertSyncOperationsConfined(winOp("C:\\host\\src\\a.tar"), {
+        sourceRoots: ["/host/src"], targetRoots: ["/remote/ws"],
+      })).toThrow(/escapes its confinement root/);
+    });
   });
 });

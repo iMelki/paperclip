@@ -498,27 +498,43 @@ export interface SandboxManagedRuntimeClient {
   syncOut?(operations: SandboxSyncOperation[]): Promise<SandboxSyncResult>;
 }
 
+// A host path is a drive-letter or UNC path on a Windows host; sandbox paths are POSIX.
+const WINDOWS_ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+
+function pathFlavorOf(value: string): typeof path.posix {
+  return WINDOWS_ABSOLUTE_PATH.test(value) ? path.win32 : path.posix;
+}
+
 /**
  * Host-side complete-mediation guard for native sync operations. The orchestrator
  * authors every `targetPath`, but the native transport crosses the host↔sandbox
  * trust boundary, so we canonicalize and confine each mapping's source and target
  * to an orchestrator-owned root before handing the operation to a provider.
- * Absolute escapes and `..` traversal are rejected fail-closed. Sandbox and host
- * paths on the server are POSIX.
+ * Absolute escapes and `..` traversal are rejected fail-closed. Sandbox paths
+ * are POSIX. A host path is POSIX on a POSIX host and a drive-letter or UNC
+ * path on a Windows host, so each path is checked with the path flavor it is
+ * written in, and a path is only compared with roots of the same flavor. A
+ * POSIX path never matches a Windows root, and the reverse.
  */
 export function assertSyncOperationsConfined(
   operations: SandboxSyncOperation[],
   roots: { sourceRoots: string[]; targetRoots: string[] },
 ): void {
   const confine = (candidate: string, allowed: string[], label: string): void => {
-    const normalized = path.posix.normalize(candidate);
-    if (!path.posix.isAbsolute(normalized) || normalized === ".." || normalized.includes("/../") || normalized.endsWith("/..")) {
+    const flavor = pathFlavorOf(candidate);
+    const normalized = flavor.normalize(candidate);
+    const hasParentSegment = normalized.split(/[\\/]/).includes("..");
+    if (!flavor.isAbsolute(normalized) || hasParentSegment) {
       throw new Error(`sync operation ${label} path is not a confined absolute path: ${candidate}`);
     }
+    // Windows paths are case-insensitive; compare them folded.
+    const fold = (value: string): string => (flavor === path.win32 ? value.toLowerCase() : value);
     const within = allowed.some((root) => {
-      const normalizedRoot = path.posix.normalize(root);
-      const prefix = normalizedRoot.endsWith("/") ? normalizedRoot : `${normalizedRoot}/`;
-      return normalized === normalizedRoot || normalized.startsWith(prefix);
+      if (pathFlavorOf(root) !== flavor) return false;
+      const normalizedRoot = fold(flavor.normalize(root));
+      const prefix = normalizedRoot.endsWith(flavor.sep) ? normalizedRoot : `${normalizedRoot}${flavor.sep}`;
+      const folded = fold(normalized);
+      return folded === normalizedRoot || folded.startsWith(prefix);
     });
     if (!within) {
       throw new Error(`sync operation ${label} path escapes its confinement root: ${candidate}`);
@@ -1367,7 +1383,8 @@ export async function prepareSandboxManagedRuntime(input: {
           const { localPath, projectId, ignoreResolution } = source;
           const label = `project-${projectId}`;
           try {
-            if (!path.posix.isAbsolute(localPath)) {
+            // A host checkout path is a drive-letter path on a Windows host.
+            if (!pathFlavorOf(localPath).isAbsolute(localPath)) {
               throw new Error(`additional source localPath is not an absolute path: ${localPath}`);
             }
             if (

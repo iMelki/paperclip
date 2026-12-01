@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { getActiveStepContext, measureStartupStep } from "./acpx-engine/startup-timing.js";
 import { prepareCommandManagedRuntime } from "./command-managed-runtime.js";
@@ -27,9 +27,19 @@ import type { Http2BridgeForwardRequest, Http2BridgeForwardResult } from "./http
 import type { CommandManagedDuplexChannel } from "./command-managed-runtime.js";
 import type { RuntimeSpanRunner } from "./acpx-engine/startup-timing.js";
 import type { RunProcessResult } from "./server-utils.js";
-import { resolveTestShellCommand } from "./test-shell.js";
+import { installNativeWindowsTarFirstOnPath, resolveTestShellCommand, toShellArgs } from "./test-shell.js";
 
 const execFile = promisify(execFileCallback);
+
+// On Windows, put the system bsdtar first on PATH for this file (see test-shell.ts): the
+// host-side archive steps pass native Windows paths, which GNU tar reads as a remote host.
+let restoreTarPath: (() => Promise<void>) | undefined;
+beforeAll(async () => {
+  restoreTarPath = await installNativeWindowsTarFirstOnPath();
+});
+afterAll(async () => {
+  await restoreTarPath?.();
+});
 
 describe("sandbox callback bridge", () => {
   const cleanupDirs: string[] = [];
@@ -51,7 +61,8 @@ describe("sandbox callback bridge", () => {
           ...input.env,
         };
         const command = resolveTestShellCommand(input.command);
-        const args = [...(input.args ?? [])];
+        // The local stand-in runs a POSIX sandbox's scripts on the host; see toShellArgs.
+        const args = toShellArgs(input.args ?? []);
         if (
           input.stdin != null &&
           (input.command === "sh" || input.command === "bash") &&
@@ -805,6 +816,15 @@ describe("sandbox callback bridge", () => {
     const directories = sandboxCallbackBridgeDirectories(queueDir);
     const bridgeToken = createSandboxCallbackBridgeToken();
     const seenRequestIds: string[] = [];
+    // The handler must still be running when stop's 10 ms drain expires and finish only afterwards. A fixed
+    // 250 ms sleep raced the stop call under load (Windows host: the event loop stalled past 250 ms, the handler
+    // won and the response was 200). Release the handler explicitly after stop returns; the long fallback only
+    // keeps a broken run from hanging.
+    let releaseHandler: () => void = () => {};
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+      setTimeout(resolve, 20_000).unref();
+    });
 
     const worker = await startSandboxCallbackBridgeWorker({
       client: createCommandManagedSandboxCallbackBridgeQueueClient({
@@ -816,7 +836,7 @@ describe("sandbox callback bridge", () => {
       authorizeRequest: async () => null,
       handleRequest: async (request) => {
         seenRequestIds.push(request.id);
-        await new Promise((resolve) => setTimeout(resolve, 250));
+        await handlerReleased;
         return {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -846,12 +866,14 @@ describe("sandbox callback bridge", () => {
       },
     });
 
-    for (let attempt = 0; attempt < 50 && seenRequestIds.length === 0; attempt += 1) {
+    // Up to 10 s for the request to reach the handler: on Windows it travels through real Git-shell processes.
+    for (let attempt = 0; attempt < 2_000 && seenRequestIds.length === 0; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
     expect(seenRequestIds).toHaveLength(1);
     await worker.stop({ drainTimeoutMs: 10 });
+    releaseHandler();
 
     const response = await responsePromise;
     expect(response.status).toBe(503);
@@ -859,7 +881,15 @@ describe("sandbox callback bridge", () => {
       error: "Bridge worker stopped before request could be handled.",
     });
 
+    // The released handler's late write runs through real shell processes and can take seconds on a loaded
+    // Windows host; wait (up to 10 s) for its write lock to clear before checking that nothing was recreated.
+    // A lock or response that never clears still fails the assertion below.
     await new Promise((resolve) => setTimeout(resolve, 300));
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const entries = await readdir(directories.responsesDir);
+      if (!entries.some((name) => name.endsWith(".paperclip-write.lock"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
 
     await expect(readdir(directories.responsesDir)).resolves.toEqual([]);
     await expect(
@@ -2687,8 +2717,10 @@ describe("sandbox callback bridge", () => {
     const worker = await startSandboxCallbackBridgeWorker({
       client: createFileSystemSandboxCallbackBridgeQueueClient(),
       queueDir,
-      iterationTimeoutMs: 200,
-      watchdogTimeoutMs: 1_000,
+      // 5x the original 200 ms / 1 s (same 1:5 ratio): a fast request must not time out, but on a saturated
+      // host one 200 ms iteration was itself too slow and reported a false timeout.
+      iterationTimeoutMs: 1_000,
+      watchdogTimeoutMs: 5_000,
       runtimeSpan,
       authorizeRequest: async () => null,
       handleRequest: async (request) => {
