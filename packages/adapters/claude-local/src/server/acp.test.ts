@@ -153,7 +153,9 @@ afterEach(async () => {
       .splice(0)
       .map((root) => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })),
   );
-});
+  // fs.rm backs off linearly (200 ms, 400 ms, ...), so ten retries can take about 11 s. On a
+  // loaded Windows host file handles close late and the default 10 s hook timeout fires first.
+}, process.platform === "win32" ? 30_000 : undefined);
 
 class FakeRuntime {
   ensureInputs: Array<{
