@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getSandboxDuplexGatewayCodecSource } from "./sandbox-callback-bridge.js";
+import { resolveTestScriptSpawn, resolveTestShellCommand, toShellArgs } from "./test-shell.js";
 
 import {
   __duplexReadinessTesting,
@@ -115,6 +116,11 @@ function createRecordingTraceContext(): {
   return { traceContext, spans };
 }
 
+// Each bridge launch spawns several Git shell and node processes on Windows, so the live
+// process-session exchanges take 3 to 6 seconds there and run into the 3 and 5 second budgets
+// below on a busy host. Scale only those budgets on Windows; no assertion changes.
+const WINDOWS_TIMEOUT_SCALE = process.platform === "win32" ? 3 : 1;
+
 describe("sandbox adapter execution targets", () => {
   const cleanupDirs: string[] = [];
 
@@ -148,12 +154,17 @@ describe("sandbox adapter execution targets", () => {
         onSpawn?: (meta: { pid: number; startedAt: string }) => Promise<void>;
       }) => {
         counter += 1;
-        const command = input.command === "bash" ? "/bin/bash" : input.command;
-        return runChildProcess(`sandbox-run-${counter}`, command, input.args ?? [], {
+        // "/bin/bash" does not exist on Windows; resolveTestShellCommand finds Git's shell there.
+        const command = input.command === "bash" ? resolveTestShellCommand("bash") : input.command;
+        return runChildProcess(`sandbox-run-${counter}`, command, toShellArgs(input.args ?? []), {
           cwd: input.cwd ?? process.cwd(),
           env: input.env ?? {},
           stdin: input.stdin,
-          timeoutSec: Math.max(1, Math.ceil((input.timeoutMs ?? 30_000) / 1000)),
+          // The production caller's per-call budget (for example 5 s to sync the remote script) assumes a real
+          // POSIX sandbox. This stand-in spawns Git shell and node processes on the Windows host, which take
+          // several seconds each under load, so scale the budget there. No test here expects this runner to
+          // time out, so no assertion changes.
+          timeoutSec: Math.max(1, Math.ceil(((input.timeoutMs ?? 30_000) * WINDOWS_TIMEOUT_SCALE) / 1000)),
           graceSec: 5,
           onLog: input.onLog ?? (async () => {}),
           onSpawn: input.onSpawn
@@ -214,7 +225,9 @@ describe("sandbox adapter execution targets", () => {
 
   async function runProxyWithInput(command: string, input: string): Promise<ProxyRunResult> {
     const startedAt = performance.now();
-    const child = spawn(command, [], { stdio: ["pipe", "pipe", "pipe"] });
+    // The proxy is a .mjs file with a shebang, which Windows cannot execute directly.
+    const proxy = resolveTestScriptSpawn(command);
+    const child = spawn(proxy.command, proxy.args, { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -230,7 +243,7 @@ describe("sandbox adapter execution targets", () => {
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
         reject(new Error("Timed out waiting for process session proxy."));
-      }, 5000);
+      }, 5000 * WINDOWS_TIMEOUT_SCALE);
       child.on("error", (error) => {
         clearTimeout(timeout);
         reject(error);
@@ -571,7 +584,7 @@ describe("sandbox adapter execution targets", () => {
       args: [childPath],
       cwd: rootDir,
       env: {},
-      timeoutSec: 5,
+      timeoutSec: 5 * WINDOWS_TIMEOUT_SCALE,
       onLog: async () => {},
     });
     expect(bridge).not.toBeNull();
@@ -1056,12 +1069,13 @@ describe("sandbox adapter execution targets", () => {
       args: [childPath],
       cwd: rootDir,
       env: {},
-      timeoutSec: 5,
+      timeoutSec: 5 * WINDOWS_TIMEOUT_SCALE,
       onLog: async () => {},
     });
     expect(bridge).not.toBeNull();
 
-    const child = spawn(bridge!.agentCommand, [], { stdio: ["pipe", "pipe", "pipe"] });
+    const proxy = resolveTestScriptSpawn(bridge!.agentCommand);
+    const child = spawn(proxy.command, proxy.args, { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let exited = false;
@@ -1077,7 +1091,7 @@ describe("sandbox adapter execution targets", () => {
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
         reject(new Error("Timed out waiting for streaming process session proxy."));
-      }, 5000);
+      }, 5000 * WINDOWS_TIMEOUT_SCALE);
       child.on("error", (error) => {
         clearTimeout(timeout);
         reject(error);
@@ -1094,7 +1108,7 @@ describe("sandbox adapter execution targets", () => {
       await waitForCondition(
         () => stdout.includes("delta:ping\n") && stderr.includes("trace:ping\n"),
         "Timed out waiting for live process session output.",
-        3000,
+        3000 * WINDOWS_TIMEOUT_SCALE,
       );
       expect(exited).toBe(false);
 
@@ -1142,7 +1156,7 @@ describe("sandbox adapter execution targets", () => {
         args: [childPath],
         cwd: rootDir,
         env: {},
-        timeoutSec: 5,
+        timeoutSec: 5 * WINDOWS_TIMEOUT_SCALE,
         onLog: async () => {},
         streamOutputViaSession: true,
       });
@@ -1196,7 +1210,7 @@ describe("sandbox adapter execution targets", () => {
         args: [childPath],
         cwd: rootDir,
         env: {},
-        timeoutSec: 5,
+        timeoutSec: 5 * WINDOWS_TIMEOUT_SCALE,
         onLog: async () => {},
         streamOutputViaSession: true,
         // Record each wrapper span name, then run the wrapped work.
@@ -1480,7 +1494,8 @@ describe("sandbox adapter execution targets", () => {
       });
       expect(bridge).not.toBeNull();
 
-      const child = spawn(bridge!.agentCommand, [], { stdio: ["pipe", "pipe", "pipe"] });
+      const proxy = resolveTestScriptSpawn(bridge!.agentCommand);
+      const child = spawn(proxy.command, proxy.args, { stdio: ["pipe", "pipe", "pipe"] });
       let stdout = "";
       let stderr = "";
       let exited = false;

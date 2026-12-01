@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AdapterExecutionContext, AdapterInvocationMeta } from "@paperclipai/adapter-utils";
 import { runChildProcess } from "@paperclipai/adapter-utils/server-utils";
+import { installNativeWindowsTarFirstOnPath, toShellArgs } from "@paperclipai/adapter-utils/test-shell";
 import {
   buildClaudeAcpConfig,
   createClaudeAcpExecutor,
@@ -13,6 +14,36 @@ import {
   resolveClaudeExecutionEngineForRun,
   testClaudeAcpEnvironment,
 } from "./acp.js";
+
+// On Windows, put the native bsdtar first on PATH for this file. Other platforms are unchanged.
+let restoreTarPath: (() => Promise<void>) | undefined;
+beforeAll(async () => {
+  restoreTarPath = await installNativeWindowsTarFirstOnPath();
+});
+afterAll(async () => {
+  await restoreTarPath?.();
+});
+
+// The bridge launch script embeds the whole launch environment as one base64 value in its
+// `sh -c` argument. A real sandbox shell takes an argument that long, but Git's shell on
+// Windows cuts a `-c` argument at roughly 8,000 characters and fails with "unexpected EOF"
+// (the product-side fix is tracked in #324). This stand-in models a POSIX sandbox, so on
+// Windows it hands an oversized payload to the wrapper through the process environment,
+// which the backgrounded `node` inherits, instead of through the command line.
+const GIT_SHELL_SAFE_ARG_CHARS = 4000;
+function moveLaunchPayloadToEnv(
+  args: string[],
+  env: Record<string, string>,
+): { args: string[]; env: Record<string, string> } {
+  if (process.platform !== "win32") return { args, env };
+  const script = args[1] ?? "";
+  const match = script.match(/PAPERCLIP_PROCESS_SESSION_COMMAND_B64='([^']+)' ?/);
+  if (!match || match[1]!.length <= GIT_SHELL_SAFE_ARG_CHARS) return { args, env };
+  return {
+    args: [args[0]!, script.replace(match[0], ""), ...args.slice(2)],
+    env: { ...env, PAPERCLIP_PROCESS_SESSION_COMMAND_B64: match[1]! },
+  };
+}
 
 // A local stand-in for a sandbox runner: runs the managed-runtime staging
 // scripts (mkdir/tar/find) as real child processes so the remote ACP lane can
@@ -31,9 +62,10 @@ function createLocalSandboxRunner() {
     }) => {
       counter += 1;
       const command = input.command === "bash" ? "/bin/bash" : input.command;
-      return await runChildProcess(`claude-acp-sandbox-run-${counter}`, command, input.args ?? [], {
+      const launch = moveLaunchPayloadToEnv(toShellArgs(input.args ?? []), input.env ?? {});
+      return await runChildProcess(`claude-acp-sandbox-run-${counter}`, command, launch.args, {
         cwd: input.cwd ?? process.cwd(),
-        env: input.env ?? {},
+        env: launch.env,
         stdin: input.stdin,
         timeoutSec: Math.max(1, Math.ceil((input.timeoutMs ?? 30_000) / 1000)),
         graceSec: 5,
@@ -93,7 +125,9 @@ afterEach(async () => {
       .splice(0)
       .map((root) => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })),
   );
-});
+  // fs.rm backs off linearly (200 ms, 400 ms, ...), so ten retries can take about 11 s. On a
+  // loaded Windows host file handles close late and the default 10 s hook timeout fires first.
+}, process.platform === "win32" ? 30_000 : undefined);
 
 class FakeRuntime {
   ensureInputs: Array<{
@@ -703,7 +737,10 @@ describe("claude_local ACP lane", () => {
     await expect(fs.readFile(path.join(localCwd, "from-sandbox.txt"), "utf8")).resolves.toBe("synced");
   });
 
-  it("test_claude_acp_teardown_restore_failure_sanitizes_the_run_log", async () => {
+  // Windows does not enforce chmod 0o500 on a directory (a read-only directory still accepts new
+  // files), so this test cannot force the EACCES it needs there. The sanitising code it covers is
+  // platform independent and the test runs on Linux and macOS.
+  it.skipIf(process.platform === "win32")("test_claude_acp_teardown_restore_failure_sanitizes_the_run_log", async () => {
     // Security regression for a workspace-restore write failure: the run log
     // is readable by any same-company actor, so the teardown must never write
     // the caught error's own message there — that message can carry the host

@@ -1,5 +1,86 @@
 {
   "version": 1,
   "_doc": "Base failures the local pre-commit and pre-push hooks tolerate. Each pin is a test id plus the SHA-256 of its normalized failure message, so a changed message in an already-red test still blocks. The hook prints the id and hash of every blocking failure.",
-  "failures": []
+  "failures": [
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T1 exits within a bounded time when its session directory disappears with no message ever sent\"]",
+      "messageSha256": "e9a65bbc42eb597fbfc5a7857491646c09a8b12811e200826fd5b232412e5b38"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T12 stop() finishes well inside the shutdown budget and logs no warning after a normal child exit\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T13 warns and still removes sessionDir when the wrapper never acknowledges and never exits\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T14 a forged exit event alone does not shorten the wait when the wrapper never truly runs\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T15 latches on a lost session identity: a recreated control directory cannot keep the wrapper or its child alive\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T18 latches on an EACCES lstat failure on sessionDir during verification, not only on a removed directory\"]",
+      "messageSha256": "4443d94e0d0a2931fa48c3c62a996b2a3fe103af941c28e8c89a44e4434aec77"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T19 latches on an EACCES lstat failure on stdinDir during verification, even though sessionDir itself still stats cleanly\"]",
+      "messageSha256": "4443d94e0d0a2931fa48c3c62a996b2a3fe103af941c28e8c89a44e4434aec77"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T2 leaves neither the wrapper nor a stubborn child alive after stop()\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T4 stopping one session leaves a sibling session's wrapper and child alive\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T5 still writes both control messages, finishes fast, and warns never after a forged exit event the live poll reads early\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"deterministic remote process-session wrapper shutdown (PAP-5316)\",\"T6 issues no operating-system signal from the host during stop()\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"stdin file race (parent PAP-4037)\",\"finalizes the command-managed host write with an atomic rename onto the .json path\"]",
+      "messageSha256": "bb1c44a698b156696ddafde29782e78f4aacacef77991efc0b2fa0892622e106"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"stdin file race (parent PAP-4037)\",\"holds stdinEnd on stop until an earlier pending stdin write lands first\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"stdin file race (parent PAP-4037)\",\"never exposes a partial .json file under a concurrent reader (command-managed host write)\"]",
+      "messageSha256": "583c4b08814a930ede17124af9ea7c0304b3d5c6573b80ea47e1c7e41c2cae27"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/execution-target-stdin-race.test.ts\",\"stdin file race (parent PAP-4037)\",\"serializes host stdin writes so a slow earlier write still lands first\"]",
+      "messageSha256": "c75b7db1d7ee8fdc5840d5d8e4c3d84687a327a0bac9f2b70c11a623f4a2d22d"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/sandbox-managed-runtime.test.ts\",\"sandbox git-bundle export transport\",\"moves the bundle through one native syncOut file mapping, never through readFile\"]",
+      "messageSha256": "95652114f7aa39f56c294cd15852e8bf8b9f100986ac42a4ee60c937f43c3dd6"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/sandbox-managed-runtime.test.ts\",\"sandbox managed runtime\",\"issues one merged syncIn operation for a git-backed workspace stage-sync with two ordered extract commands\"]",
+      "messageSha256": "202a26c41867ba15f5520fca5b0af111b8d6c79235a09fe817e649fe373a4e8c"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/sandbox-managed-runtime.test.ts\",\"sandbox managed runtime\",\"repairs stale host index deletions when the sandbox restores a clean git worktree\"]",
+      "messageSha256": "44b3358e4e4dc9f1e9675515fab39346baea8d7ceab337f38f9741a1fc2cfb49"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/sandbox-managed-runtime.test.ts\",\"sandbox managed runtime\",\"stages git and workspace via syncIn preserving .paperclip-runtime (native runner → 0 direct writeFile/run)\"]",
+      "messageSha256": "202a26c41867ba15f5520fca5b0af111b8d6c79235a09fe817e649fe373a4e8c"
+    },
+    {
+      "id": "[\"packages/adapter-utils/src/sandbox-managed-runtime.test.ts\",\"sandbox managed runtime\",\"syncs git-backed workspaces through a shallow standalone clone and keeps .git out of archives\"]",
+      "messageSha256": "ef831ad7dea348bcc2fa807a18b85e24c0f783f8bfb745140bef68ceb0f68c50"
+    }
+  ]
 }

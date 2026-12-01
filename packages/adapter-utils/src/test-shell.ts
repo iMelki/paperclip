@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 interface TestShellResolutionOptions {
@@ -107,4 +108,39 @@ export function resolveTestScriptSpawn(command: string): { command: string; args
     return { command: process.execPath, args: [command] };
   }
   return { command, args: [] };
+}
+
+// A real sandbox is POSIX, so its staging scripts quote POSIX paths only. A local stand-in
+// runner runs them on the host, where a Windows temp path ('C:\\...') breaks them: tar reads
+// "C:" as a remote host, and the Git shell's sha256sum prefixes its output with a backslash
+// when the file name contains one, which reads as an upload "sha mismatch". On Windows,
+// rewrite each single-quoted drive-letter path to the Git shell form ('/c/...'). Other
+// platforms get the arguments unchanged.
+export function toShellArgs(args: string[]): string[] {
+  if (process.platform !== "win32") return [...args];
+  return args.map((arg) =>
+    arg.replace(
+      /'([A-Za-z]):\\([^']*)'/g,
+      (_match, drive: string, rest: string) => `'/${drive.toLowerCase()}/${rest.replace(/\\/g, "/")}'`,
+    ),
+  );
+}
+
+// GNU tar (first on PATH in a Git for Windows shell, for example in a Git hook) reads "C:" in
+// a Windows path as a remote host and treats a tab-escape in a path as an escape. The host-side archive
+// steps pass native Windows paths, so on Windows put a copy of the system bsdtar first on PATH.
+// Call it from beforeAll and call the returned function from afterAll. Other platforms: no-op.
+export async function installNativeWindowsTarFirstOnPath(): Promise<() => Promise<void>> {
+  if (process.platform !== "win32") return async () => {};
+  const shimDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "paperclip-test-tar-"));
+  await fs.promises.copyFile(
+    path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"),
+    path.join(shimDir, "tar.exe"),
+  );
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${shimDir};${savedPath ?? ""}`;
+  return async () => {
+    if (savedPath !== undefined) process.env.PATH = savedPath;
+    await fs.promises.rm(shimDir, { recursive: true, force: true }).catch(() => undefined);
+  };
 }
