@@ -20,6 +20,7 @@ import {
   withShallowGitWorkspaceClone,
   WORKSPACE_GIT_SCAN_SATURATED_CODE,
 } from "./git-workspace-sync.js";
+import { isWindowsAbsolutePath } from "./shell-path.js";
 import { captureDirectorySnapshot, mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
@@ -498,11 +499,33 @@ export interface SandboxManagedRuntimeClient {
   syncOut?(operations: SandboxSyncOperation[]): Promise<SandboxSyncResult>;
 }
 
-// A host path is a drive-letter or UNC path on a Windows host; sandbox paths are POSIX.
-const WINDOWS_ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
+/**
+ * Path rules for a host path. Windows rules (drive-letter or UNC paths, either
+ * separator) apply only when the host is Windows; on any other host every path
+ * is POSIX and splits on "/" only. The platform is injectable so the
+ * cross-platform tests can exercise both rule sets on any CI host.
+ */
+function pathFlavorOf(value: string, hostPlatform: NodeJS.Platform): typeof path.posix {
+  return hostPlatform === "win32" && isWindowsAbsolutePath(value) ? path.win32 : path.posix;
+}
 
-function pathFlavorOf(value: string): typeof path.posix {
-  return WINDOWS_ABSOLUTE_PATH.test(value) ? path.win32 : path.posix;
+/** True when a caller-supplied host path is absolute under the host's own path rules. */
+export function isHostAbsolutePath(
+  value: string,
+  hostPlatform: NodeJS.Platform = process.platform,
+): boolean {
+  return pathFlavorOf(value, hostPlatform).isAbsolute(value);
+}
+
+// Windows device paths (the "?" and "." namespace prefixes) are not normalized
+// by Windows, so the lexical checks below cannot confine them. They are
+// rejected outright.
+const WINDOWS_DEVICE_PATH = /^[\\/]{2}[?.][\\/]/;
+
+// NTFS compares ASCII letters case-insensitively and keeps every other
+// character distinct (U+212A is not "k"), so fold A-Z only.
+function foldAsciiCase(value: string): string {
+  return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 /**
@@ -514,23 +537,32 @@ function pathFlavorOf(value: string): typeof path.posix {
  * are POSIX. A host path is POSIX on a POSIX host and a drive-letter or UNC
  * path on a Windows host, so each path is checked with the path flavor it is
  * written in, and a path is only compared with roots of the same flavor. A
- * POSIX path never matches a Windows root, and the reverse.
+ * POSIX path never matches a Windows root, and the reverse. `hostPlatform`
+ * defaults to `process.platform`; tests inject it.
  */
 export function assertSyncOperationsConfined(
   operations: SandboxSyncOperation[],
-  roots: { sourceRoots: string[]; targetRoots: string[] },
+  roots: { sourceRoots: string[]; targetRoots: string[]; hostPlatform?: NodeJS.Platform },
 ): void {
+  const hostPlatform = roots.hostPlatform ?? process.platform;
   const confine = (candidate: string, allowed: string[], label: string): void => {
-    const flavor = pathFlavorOf(candidate);
+    const flavor = pathFlavorOf(candidate, hostPlatform);
+    const isWindows = flavor === path.win32;
     const normalized = flavor.normalize(candidate);
-    const hasParentSegment = normalized.split(/[\\/]/).includes("..");
+    if (isWindows && WINDOWS_DEVICE_PATH.test(candidate)) {
+      throw new Error(`sync operation ${label} path is not a confined absolute path: ${candidate}`);
+    }
+    // POSIX paths split on "/" only. A Windows path is checked before it is
+    // normalized, because a UNC share root swallows extra "..", which would hide
+    // the traversal.
+    const hasParentSegment = (isWindows ? candidate.split(/[\\/]/) : normalized.split("/")).includes("..");
     if (!flavor.isAbsolute(normalized) || hasParentSegment) {
       throw new Error(`sync operation ${label} path is not a confined absolute path: ${candidate}`);
     }
-    // Windows paths are case-insensitive; compare them folded.
-    const fold = (value: string): string => (flavor === path.win32 ? value.toLowerCase() : value);
+    // Windows paths are case-insensitive for ASCII letters; compare them folded.
+    const fold = (value: string): string => (isWindows ? foldAsciiCase(value) : value);
     const within = allowed.some((root) => {
-      if (pathFlavorOf(root) !== flavor) return false;
+      if (pathFlavorOf(root, hostPlatform) !== flavor) return false;
       const normalizedRoot = fold(flavor.normalize(root));
       const prefix = normalizedRoot.endsWith(flavor.sep) ? normalizedRoot : `${normalizedRoot}${flavor.sep}`;
       const folded = fold(normalized);
@@ -1001,6 +1033,9 @@ export async function prepareSandboxManagedRuntime(input: {
    * Defaults to none, so a legacy/anchor-only call is behavior-identical.
    */
   additionalSources?: SandboxAdditionalSource[];
+  // Host platform whose path rules apply to host paths. Defaults to
+  // `process.platform`; tests inject it to cover the other rule set.
+  hostPlatform?: NodeJS.Platform;
   // Upload progress sink. Threaded for the byte-counting transport rewrite; the
   // child task wires it into writeFile/readFile.
   onProgress?: RuntimeProgressSink;
@@ -1154,6 +1189,7 @@ export async function prepareSandboxManagedRuntime(input: {
       assertSyncOperationsConfined(operations, {
         sourceRoots: params.sourceRoots,
         targetRoots: params.targetRoots,
+        hostPlatform: input.hostPlatform,
       });
       const upload = makeTransferProgress(
         input.onProgress,
@@ -1383,8 +1419,8 @@ export async function prepareSandboxManagedRuntime(input: {
           const { localPath, projectId, ignoreResolution } = source;
           const label = `project-${projectId}`;
           try {
-            // A host checkout path is a drive-letter path on a Windows host.
-            if (!pathFlavorOf(localPath).isAbsolute(localPath)) {
+            // A host checkout path is a drive-letter path on a Windows host only.
+            if (!isHostAbsolutePath(localPath, input.hostPlatform)) {
               throw new Error(`additional source localPath is not an absolute path: ${localPath}`);
             }
             if (
@@ -1559,6 +1595,7 @@ export async function prepareSandboxManagedRuntime(input: {
                       assertSyncOperationsConfined(operations, {
                         sourceRoots: [runtimeRootDir],
                         targetRoots: [tempDir],
+                        hostPlatform: input.hostPlatform,
                       });
                       const syncResult = await input.client.syncOut!(operations);
                       const transferredBytes = sumSyncResultBytes(syncResult);
@@ -1615,6 +1652,7 @@ export async function prepareSandboxManagedRuntime(input: {
                   assertSyncOperationsConfined(operations, {
                     sourceRoots: [workspaceRemoteDir],
                     targetRoots: [extractedDir],
+                    hostPlatform: input.hostPlatform,
                   });
                   await fs.mkdir(extractedDir, { recursive: true });
                   const workspaceRestore = makeTransferProgress(

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { AdapterExecutionContext, AdapterInvocationMeta } from "@paperclipai/adapter-utils";
 import { runChildProcess } from "@paperclipai/adapter-utils/server-utils";
+import { installNativeWindowsTarFirstOnPath, toShellArgs } from "@paperclipai/adapter-utils/test-shell";
 import {
   buildClaudeAcpConfig,
   createClaudeAcpExecutor,
@@ -14,43 +15,14 @@ import {
   testClaudeAcpEnvironment,
 } from "./acp.js";
 
-// GNU tar (first on PATH in a Git for Windows shell, for example in a Git hook) reads
-// "C:" in a Windows path as a remote host and treats "\t" in a path as an escape. The
-// host-side archive steps pass native Windows paths, so on Windows put a copy of the
-// system bsdtar first on PATH for this file. Other platforms are unchanged. The sandbox
-// shell scripts keep their own tar and use the converted ("/c/...") paths.
-let tarShimDir: string | undefined;
-let savedPath: string | undefined;
+// On Windows, put the native bsdtar first on PATH for this file. Other platforms are unchanged.
+let restoreTarPath: (() => Promise<void>) | undefined;
 beforeAll(async () => {
-  if (process.platform !== "win32") return;
-  tarShimDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-acp-tar-"));
-  await fs.copyFile(
-    path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"),
-    path.join(tarShimDir, "tar.exe"),
-  );
-  savedPath = process.env.PATH;
-  process.env.PATH = `${tarShimDir};${savedPath ?? ""}`;
+  restoreTarPath = await installNativeWindowsTarFirstOnPath();
 });
 afterAll(async () => {
-  if (process.platform !== "win32") return;
-  if (savedPath !== undefined) process.env.PATH = savedPath;
-  if (tarShimDir) await fs.rm(tarShimDir, { recursive: true, force: true }).catch(() => undefined);
+  await restoreTarPath?.();
 });
-
-// A real sandbox is POSIX, so the staging scripts quote POSIX paths. This local
-// stand-in runs them on the host, where a Windows temp path ('C:\...') is not a
-// path a POSIX shell's mkdir/tar/find understand. On Windows, rewrite each
-// single-quoted drive-letter path to the Git shell form ('/c/...'). Other
-// platforms get the scripts unchanged.
-function toShellArgs(args: string[]): string[] {
-  if (process.platform !== "win32") return args;
-  return args.map((arg) =>
-    arg.replace(
-      /'([A-Za-z]):\\([^']*)'/g,
-      (_match, drive: string, rest: string) => `'/${drive.toLowerCase()}/${rest.replace(/\\/g, "/")}'`,
-    ),
-  );
-}
 
 // The bridge launch script embeds the whole launch environment as one base64 value in its
 // `sh -c` argument. A real sandbox shell takes an argument that long, but Git's shell on

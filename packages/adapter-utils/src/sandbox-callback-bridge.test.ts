@@ -31,6 +31,9 @@ import { installNativeWindowsTarFirstOnPath, resolveTestShellCommand, toShellArg
 
 const execFile = promisify(execFileCallback);
 
+// Loaded Windows hosts need longer worker timeouts; other platforms keep the original values.
+const WINDOWS_TIMEOUT_SCALE = process.platform === "win32" ? 5 : 1;
+
 // On Windows, put the system bsdtar first on PATH for this file (see test-shell.ts): the
 // host-side archive steps pass native Windows paths, which GNU tar reads as a remote host.
 let restoreTarPath: (() => Promise<void>) | undefined;
@@ -821,6 +824,10 @@ describe("sandbox callback bridge", () => {
     // won and the response was 200). Release the handler explicitly after stop returns; the long fallback only
     // keeps a broken run from hanging.
     let releaseHandler: () => void = () => {};
+    let markHandlerReturned: () => void = () => {};
+    const handlerReturned = new Promise<void>((resolve) => {
+      markHandlerReturned = resolve;
+    });
     const handlerReleased = new Promise<void>((resolve) => {
       releaseHandler = resolve;
       setTimeout(resolve, 20_000).unref();
@@ -837,11 +844,13 @@ describe("sandbox callback bridge", () => {
       handleRequest: async (request) => {
         seenRequestIds.push(request.id);
         await handlerReleased;
-        return {
+        const result = {
           status: 200,
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ ok: true, id: request.id }),
         };
+        markHandlerReturned();
+        return result;
       },
     });
     cleanupFns.push(async () => {
@@ -881,13 +890,15 @@ describe("sandbox callback bridge", () => {
       error: "Bridge worker stopped before request could be handled.",
     });
 
-    // The released handler's late write runs through real shell processes and can take seconds on a loaded
-    // Windows host; wait (up to 10 s) for its write lock to clear before checking that nothing was recreated.
-    // A lock or response that never clears still fails the assertion below.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    for (let attempt = 0; attempt < 100; attempt += 1) {
+    // Wait for the released handler to return (its late write can only start after that) and for the worker to
+    // settle, then for the write lock to stay clear for a full second (up to 10 s in all) before checking that
+    // nothing was recreated. A lock or response that never clears still fails the assertion below.
+    await handlerReturned;
+    await worker.stop({ drainTimeoutMs: 10_000 });
+    let quietPolls = 0;
+    for (let attempt = 0; attempt < 100 && quietPolls < 10; attempt += 1) {
       const entries = await readdir(directories.responsesDir);
-      if (!entries.some((name) => name.endsWith(".paperclip-write.lock"))) break;
+      quietPolls = entries.some((name) => name.endsWith(".paperclip-write.lock")) ? 0 : quietPolls + 1;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
 
@@ -2717,10 +2728,10 @@ describe("sandbox callback bridge", () => {
     const worker = await startSandboxCallbackBridgeWorker({
       client: createFileSystemSandboxCallbackBridgeQueueClient(),
       queueDir,
-      // 5x the original 200 ms / 1 s (same 1:5 ratio): a fast request must not time out, but on a saturated
-      // host one 200 ms iteration was itself too slow and reported a false timeout.
-      iterationTimeoutMs: 1_000,
-      watchdogTimeoutMs: 5_000,
+      // On Windows, 5x the original 200 ms / 1 s (same 1:5 ratio): a fast request must not time out, but on a
+      // saturated host one 200 ms iteration was itself too slow and reported a false timeout.
+      iterationTimeoutMs: 200 * WINDOWS_TIMEOUT_SCALE,
+      watchdogTimeoutMs: 1_000 * WINDOWS_TIMEOUT_SCALE,
       runtimeSpan,
       authorizeRequest: async () => null,
       handleRequest: async (request) => {
