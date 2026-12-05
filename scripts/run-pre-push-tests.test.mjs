@@ -94,6 +94,42 @@ test("parses the real four-field pre-push protocol and rejects empty or malforme
   );
 });
 
+test("accepts a push whose local side is the full commit id equal to the line's local oid", () => {
+  assert.deepEqual(
+    parsePushUpdates(`${A} ${A} refs/heads/topic ${ZERO}\n`),
+    [{
+      localRef: A,
+      localOid: A,
+      remoteRef: "refs/heads/topic",
+      remoteOid: ZERO,
+      deletion: false,
+      creation: true,
+    }],
+  );
+  const sha256 = "d".repeat(64);
+  assert.equal(parsePushUpdates(`${sha256} ${sha256} refs/heads/topic ${A}\n`)[0].localRef, sha256);
+});
+
+test("still refuses a local ref that is a different, short or arbitrary string", () => {
+  // A full object id that is not the line's own local oid.
+  assert.throws(() => parsePushUpdates(`${B} ${A} refs/heads/topic ${ZERO}\n`), /invalid local ref/);
+  // An abbreviated id, even when it is a prefix of the local oid.
+  assert.throws(
+    () => parsePushUpdates(`${A.slice(0, 7)} ${A} refs/heads/topic ${ZERO}\n`),
+    /invalid local ref/,
+  );
+  // Arbitrary text and a path-like string that is not under refs/.
+  assert.throws(() => parsePushUpdates(`topic ${A} refs/heads/topic ${ZERO}\n`), /invalid local ref/);
+  assert.throws(() => parsePushUpdates(`heads/topic ${A} refs/heads/topic ${ZERO}\n`), /invalid local ref/);
+  // Same characters in a different case do not count as equal.
+  assert.throws(
+    () => parsePushUpdates(`${"A".repeat(40)} ${A} refs/heads/topic ${ZERO}\n`),
+    /invalid local ref/,
+  );
+  // The deletion line still needs the literal (delete) marker, not an id.
+  assert.throws(() => parsePushUpdates(`${ZERO} ${ZERO} refs/heads/old ${A}\n`), /invalid local ref/);
+});
+
 test("an existing topic ref uses authoritative dev as its exact test baseline", () => {
   const calls = [];
   const git = (_repoRoot, args) => {

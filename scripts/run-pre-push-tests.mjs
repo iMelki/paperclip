@@ -98,7 +98,11 @@ export function parsePushUpdates(input) {
     if (!remoteRef.startsWith("refs/")) {
       throw new PrePushIntegrityError(`pre-push update line ${index + 1} contains an invalid remote ref`);
     }
-    const validLocalRef = localRef === "HEAD" || localRef.startsWith("refs/");
+    // `git push origin <sha>:refs/heads/<branch>` makes Git report the full object id
+    // itself as the local ref. Accept that only when it is exactly this line's local oid;
+    // short ids and any other string are still refused.
+    const validLocalRef =
+      localRef === "HEAD" || localRef.startsWith("refs/") || (OID_PATTERN.test(localRef) && localRef === localOid);
     if (deletion ? localRef !== "(delete)" : !validLocalRef) {
       throw new PrePushIntegrityError(`pre-push update line ${index + 1} contains an invalid local ref`);
     }

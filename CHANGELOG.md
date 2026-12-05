@@ -25,6 +25,12 @@ All notable changes to this repository should be recorded here.
 
 ## Unreleased
 
+- **[Refs #334]** The pre-push test runner now accepts a push whose local side is a
+  commit id, for example `git push origin <sha>:refs/heads/<branch>`. Git reports that
+  full id as the local ref, and the runner used to refuse it as an "invalid local ref".
+  It is accepted only when it is the full object id and equals that line's local id;
+  short ids and any other text are still refused.
+
 - **[Refs #288]** `hermes_local` now binds what it launches. Operators must act on
   four changes:
   1. **An explicit model is required.** A run refuses to start when `model` is
