@@ -14,7 +14,7 @@ function trustedAdminScope(req: Request) {
   const boundCredential = (req.actor.source === "session" && typeof req.actor.sessionId === "string" && Boolean(req.actor.sessionId.trim()))
     || (req.actor.source === "board_key" && typeof req.actor.keyId === "string" && Boolean(req.actor.keyId.trim()));
   if (!boundCredential || actor.actorType !== "user" || typeof req.actor.userId !== "string" || !req.actor.userId.trim()
-    || req.actor.userId !== req.actor.userId.trim() || req.actor.userId.length > 256) {
+    || req.actor.userId !== req.actor.userId.trim() || req.actor.userId.length > 256 || actor.actorId !== req.actor.userId) {
     throw forbidden("A real authenticated user is required to release board-imported tasks");
   }
   const parsed = pathSchema.safeParse(req.params);
@@ -28,7 +28,8 @@ function trustedAdminScope(req: Request) {
     throw forbidden("Releasing board-imported tasks requires an active company owner or admin");
   }
   if (req.query && Object.keys(req.query).length) throw unprocessable("Release does not accept query parameters");
-  return { scope, context: { companyId: scope.companyId, actor: { type: "user" as const, userId: actor.actorId } } };
+  // The id checked above is the one the service authorizes and audits.
+  return { scope, context: { companyId: scope.companyId, actor: { type: "user" as const, userId: req.actor.userId } } };
 }
 
 /**

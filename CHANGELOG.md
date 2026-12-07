@@ -6,9 +6,11 @@
   with `{ "taskIds": [...], "dryRun": false }`. Each task is released in its own
   transaction: its origin becomes the stock `github-issue` origin with the
   canonical issue URL, and its board-import journal, board memberships and
-  committed import operations are retired into a `released:<taskId>` audit record
-  plus a `plugin.board_import.task_released` activity entry. The next repository
-  sync adopts the task by URL. Release is idempotent and refuses a task with an
+  committed import operations are retired (keys and values) into a
+  `released:<taskId>` audit record plus a `plugin.board_import.task_released`
+  activity entry. The next repository
+  sync adopts the task by URL. A repeated or concurrent release of the same task
+  reports `already_released`. Release refuses a task with an
   in-progress import operation, its own active hold, an active run, identity drift
   or another task that already tracks the same issue. Status, assignment, parent,
   project and holds are not changed. Tasks that are not released stay fenced off

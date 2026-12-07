@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { activityLog, companies, companyMemberships, createDb, issues, plugins, pluginState, projects } from "@paperclipai/db";
+import {
+  activityLog, agents, companies, companyMemberships, createDb, heartbeatRuns, issues, plugins, pluginState, projects,
+} from "@paperclipai/db";
 import {
   BOARD_IMPORT_NAMESPACE, boardImportDigest, boardImportOrigins, type BoardImportHostContext, type BoardImportIntent,
 } from "../services/plugin-imported-issues-contract.js";
@@ -89,6 +91,11 @@ describe("release of manual board-import tasks to repository sync", () => {
     expect(record.sourceUrl).toBe(released.input.task.sourceUrl);
     expect(record.previousOrigin.originKind).toBe(boardImportOrigins(setup.pluginKey).task);
     expect(record.retired.journal.taskId).toBe(released.id);
+    // Retired records are archived with their values, so they can be restored by hand.
+    expect(record.retired.memberships).toEqual([{ key: `membership:${released.input.membershipKey}`,
+      value: expect.objectContaining({ taskId: released.id, boardItemId: released.input.boardItemId }) }]);
+    expect(record.retired.operations).toEqual([{ key: `operation:${released.input.operationId}`,
+      value: expect.objectContaining({ state: "committed", operationId: released.input.operationId }) }]);
     const audit = await db.select().from(activityLog).where(and(eq(activityLog.companyId, setup.companyId),
       eq(activityLog.action, "plugin.board_import.task_released")));
     expect(audit.map(entry => entry.entityId)).toEqual([released.id]);
@@ -125,11 +132,13 @@ describe("release of manual board-import tasks to repository sync", () => {
   it("dry run reports what would happen and writes nothing", async () => {
     const setup = await seed(1);
     const [only] = setup.tasks;
-    const before = { row: await task(only.id), state: await state(setup.companyId) };
+    const activities = () => db.select().from(activityLog).where(eq(activityLog.companyId, setup.companyId));
+    const before = { row: await task(only.id), state: await state(setup.companyId), activity: await activities() };
     const result = await setup.release.release(setup.context, { taskIds: [only.id], dryRun: true });
     expect(result.results[0]).toMatchObject({ outcome: "would_release" });
     expect(await task(only.id)).toEqual(before.row);
     expect(await state(setup.companyId)).toEqual(before.state);
+    expect(await activities()).toEqual(before.activity);
     await expect(fence(setup, only.input.task.sourceUrl)).rejects.toMatchObject({ status: 409 });
   });
 
@@ -187,11 +196,64 @@ describe("release of manual board-import tasks to repository sync", () => {
       .rejects.toMatchObject({ status: 403 });
     expect((await task(only.id)).originKind).toBe(boardImportOrigins(setup.pluginKey).task);
   });
+
+  it("releases two tasks of one company concurrently without a spurious refusal", async () => {
+    const setup = await seed(2);
+    const [a, b] = await Promise.all(setup.tasks.map(item => setup.release.release(setup.context, { taskIds: [item.id] })));
+    expect([a.results[0].outcome, b.results[0].outcome]).toEqual(["released", "released"]);
+    expect(await setup.importer.getExcludedSources(setup.system)).toEqual({ companyId: setup.companyId, sourceUrls: [] });
+  });
+
+  it("reports a concurrent duplicate release of the same task as already_released, never as drift", async () => {
+    const setup = await seed(1);
+    const [only] = setup.tasks;
+    const runs = await Promise.all([1, 2, 3].map(() => setup.release.release(setup.context, { taskIds: [only.id] })));
+    expect(runs.map(run => run.results[0].outcome).sort()).toEqual(["already_released", "already_released", "released"]);
+  });
+
+  it("refuses a task with an active run", async () => {
+    const setup = await seed(1);
+    const [only] = setup.tasks;
+    const agentId = randomUUID(), runId = randomUUID();
+    await db.insert(agents).values({ id: agentId, companyId: setup.companyId, name: "Synthetic agent", role: "engineer",
+      status: "running", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId: setup.companyId, agentId, invocationSource: "assignment",
+      status: "running", contextSnapshot: {} });
+    await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, only.id));
+    const result = await setup.release.release(setup.context, { taskIds: [only.id] });
+    expect(result.results[0]).toMatchObject({ outcome: "refused", code: "task_run_active" });
+  });
+
+  it("refuses identity drift and a missing journal, and changes nothing", async () => {
+    const setup = await seed(2);
+    const [drifted, orphan] = setup.tasks;
+    await db.update(issues).set({ originFingerprint: "https://github.com/example/fixture/issues/999" })
+      .where(eq(issues.id, drifted.id));
+    await db.delete(pluginState).where(and(eq(pluginState.scopeId, setup.companyId),
+      eq(pluginState.stateKey, `task:${orphan.input.taskKey}`)));
+    const result = await setup.release.release(setup.context, { taskIds: [drifted.id, orphan.id] });
+    expect(result.results).toMatchObject([{ outcome: "refused", code: "task_identity_drift" },
+      { outcome: "refused", code: "journal_missing" }]);
+    for (const item of [drifted, orphan]) expect((await task(item.id)).originKind).toBe(boardImportOrigins(setup.pluginKey).task);
+  });
+
+  it("requires the installed board-import plugin", async () => {
+    const setup = await seed(1);
+    await db.update(plugins).set({ status: "disabled" }).where(eq(plugins.id, setup.pluginId));
+    await expect(setup.release.release(setup.context, { taskIds: [setup.tasks[0].id] })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("normalizes task id case in its results", async () => {
+    const setup = await seed(1);
+    const result = await setup.release.release(setup.context, { taskIds: [setup.tasks[0].id.toUpperCase()] });
+    expect(result.results[0]).toMatchObject({ taskId: setup.tasks[0].id, outcome: "released" });
+  });
 });
 
 describe("release input", () => {
   it.each([{}, { taskIds: [] }, { taskIds: ["not-a-uuid"] }, { taskIds: [randomUUID()], extra: true },
-    { taskIds: Array.from({ length: 101 }, () => randomUUID()) }, (() => { const id = randomUUID(); return { taskIds: [id, id] }; })()])(
+    { taskIds: Array.from({ length: 101 }, () => randomUUID()) }, (() => { const id = randomUUID(); return { taskIds: [id, id] }; })(),
+    (() => { const id = randomUUID(); return { taskIds: [id, id.toUpperCase()] }; })()])(
     "rejects malformed or unbounded input (%#)", value => {
       expect(() => parseBoardImportReleaseInput(value)).toThrow();
     });

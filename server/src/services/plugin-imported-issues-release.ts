@@ -1,4 +1,4 @@
-import { and, eq, like, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "@paperclipai/db";
 import { companyMemberships, issueTreeHolds, issues, plugins, pluginState } from "@paperclipai/db";
@@ -16,8 +16,9 @@ import {
  * A board-imported task is fenced off from repository sync by two records: its origin
  * (`plugin:<key>:github-board-manual`, origin id = GitHub issue node id) and its `task:*` journal in the host-owned
  * board-import namespace. Release rewrites the origin to the stock `plugin:<key>:github-issue` with the canonical
- * issue URL as origin id and the default fingerprint that stock-created rows carry, retires the journal (and the task's membership and committed operation records), and keeps
- * a `released:<taskId>` audit record plus an activity entry. Repository sync then adopts the task by URL.
+ * issue URL as origin id and the default fingerprint that stock-created rows carry. It retires the journal and the
+ * task's membership and committed operation records, archiving their keys AND values in a `released:<taskId>` audit
+ * record, and writes an activity entry. Repository sync then adopts the task by URL.
  *
  * Each task is released in its own transaction. Release never changes status, assignment, parent, project or hold:
  * it moves sync ownership only and does not authorize agent execution.
@@ -26,17 +27,19 @@ export const BOARD_IMPORT_RELEASE_MAX_TASKS = 100;
 const RECORD_SCAN_LIMIT = 1000;
 const releaseInputSchema = z.object({
   taskIds: z.array(z.string().uuid()).min(1).max(BOARD_IMPORT_RELEASE_MAX_TASKS)
-    .refine(ids => new Set(ids.map(id => id.toLowerCase())).size === ids.length, "Task ids must be unique"),
+    .transform(ids => ids.map(id => id.toLowerCase()))
+    .refine(ids => new Set(ids).size === ids.length, "Task ids must be unique"),
   dryRun: z.boolean().optional(),
 }).strict();
 export type BoardImportReleaseInput = z.infer<typeof releaseInputSchema>;
 
 type TaskJournal = { rootId: string; holdId: string; projectId: string; taskId: string; nodeId: string;
   sourceUrl: string; title: string };
+type RetiredRecord = { key: string; value: unknown };
 type ReleaseRecord = {
   version: 1; taskId: string; githubIssueNodeId: string; sourceUrl: string; releasedAt: string; releasedByUserId: string;
   previousOrigin: { originKind: string; originId: string; originFingerprint: string };
-  retired: { journalKey: string; journal: TaskJournal; membershipKeys: string[]; operationKeys: string[] };
+  retired: { journalKey: string; journal: TaskJournal; memberships: RetiredRecord[]; operations: RetiredRecord[] };
 };
 export type BoardImportReleaseOutcome =
   | { taskId: string; outcome: "released" | "would_release" | "already_released"; sourceUrl: string;
@@ -89,15 +92,6 @@ export function pluginImportedIssuesReleaseService(db: Db, identity: { pluginId:
     }
     return userId;
   }
-  async function journalCounts(executor: Db, companyId: string) {
-    const [native] = await executor.select({ count: sql<number>`count(*)::int` }).from(issues).where(and(
-      eq(issues.companyId, companyId), eq(issues.originKind, origins.task)));
-    const [journals] = await executor.select({ count: sql<number>`count(*)::int` }).from(pluginState).where(and(
-      eq(pluginState.pluginId, identity.pluginId), eq(pluginState.scopeKind, "company"),
-      eq(pluginState.scopeId, companyId), eq(pluginState.namespace, BOARD_IMPORT_NAMESPACE),
-      like(pluginState.stateKey, "task:%")));
-    return { native: native.count, journals: journals.count };
-  }
   async function alreadyReleased(executor: Db, companyId: string, issue: typeof issues.$inferSelect) {
     const record = await pluginStateStore(executor).get(identity.pluginId, "company", `released:${issue.id}`,
       scope(companyId)) as ReleaseRecord | null;
@@ -108,6 +102,14 @@ export function pluginImportedIssuesReleaseService(db: Db, identity: { pluginId:
     return { taskId: issue.id, outcome: "already_released" as const, sourceUrl: record.sourceUrl,
       originKind: issue.originKind, retiredMemberships: 0, retiredOperations: 0 };
   }
+
+  const readJournal = async (executor: Db, companyId: string, key: string) => {
+    const value = await pluginStateStore(executor).get(identity.pluginId, "company", key, scope(companyId));
+    return value && typeof value === "object" && !Array.isArray(value) ? value as TaskJournal : null;
+  };
+  const isSourceUrl = (value: unknown): value is string => {
+    try { validateBoardImportSourceUrl(value as string); return true; } catch { return false; }
+  };
 
   async function releaseInside(executor: Db, context: BoardImportHostContext, taskId: string, dryRun: boolean) {
     const userId = await authorize(executor, context);
@@ -121,16 +123,21 @@ export function pluginImportedIssuesReleaseService(db: Db, identity: { pluginId:
     }
     const node = validateBoardImportNode(first.originId);
     const journalKey = `task:${taskKey(companyId, node)}`;
-    const journal = await pluginStateStore(executor).get(identity.pluginId, "company", journalKey, scope(companyId)) as
-      TaskJournal | null;
-    if (!journal || typeof journal !== "object") throw conflict("Board-import journal missing; inspect before release",
-      { code: "journal_missing" });
-    validateBoardImportSourceUrl(journal.sourceUrl);
+    // The unlocked reads only name the locks. Everything that decides the outcome is re-read under them.
+    const peek = await readJournal(executor, companyId, journalKey);
+    const lockSource = isSourceUrl(peek?.sourceUrl) ? peek!.sourceUrl
+      : isSourceUrl(first.originFingerprint) ? first.originFingerprint : null;
     // Same lock order as the importer's commit (source, then task), then the row lock.
-    await lock(executor, `board-import:source:${companyId}:${journal.sourceUrl.toLowerCase()}`);
+    if (lockSource) await lock(executor, `board-import:source:${companyId}:${lockSource.toLowerCase()}`);
     await lock(executor, `board-import:task:${companyId}:${node}`);
     const issue = await byId().for("update").then(rows => rows[0] ?? null);
-    if (!issue || issue.originKind !== origins.task || issue.originId !== node || journal.taskId !== issue.id
+    if (!issue) throw notFound("Task not found in this company");
+    // A concurrent release of the same task committed while this one waited: report it, never as drift.
+    if (issue.originKind === stockOrigin) return alreadyReleased(executor, companyId, issue);
+    const journal = await readJournal(executor, companyId, journalKey);
+    if (!journal) throw conflict("Board-import journal missing; inspect before release", { code: "journal_missing" });
+    if (!lockSource || !isSourceUrl(journal.sourceUrl) || journal.sourceUrl !== lockSource
+      || issue.originKind !== origins.task || issue.originId !== node || journal.taskId !== issue.id
       || journal.nodeId !== node || issue.originFingerprint !== journal.sourceUrl) {
       throw conflict("Board-import task identity changed; preserved", { code: "task_identity_drift" });
     }
@@ -159,26 +166,38 @@ export function pluginImportedIssuesReleaseService(db: Db, identity: { pluginId:
       throw conflict("Another task already tracks this GitHub issue; resolve it first", { code: "stock_task_exists" });
     }
 
-    const before = await journalCounts(executor, companyId);
-    await executor.update(issues).set({ originKind: stockOrigin, originId: journal.sourceUrl, originFingerprint: "default",
-      updatedAt: new Date() }).where(eq(issues.id, issue.id));
-    const store = pluginStateStore(executor);
-    for (const key of [journalKey, ...memberships.map(row => row.stateKey), ...operations.map(row => row.stateKey)]) {
-      await store.delete(identity.pluginId, "company", key, scope(companyId));
+    // Each write must touch exactly the rows read under the locks, or the transaction rolls back.
+    const updated = await executor.update(issues).set({ originKind: stockOrigin, originId: journal.sourceUrl,
+      originFingerprint: "default", updatedAt: new Date() }).where(and(eq(issues.id, issue.id),
+      eq(issues.originKind, origins.task), eq(issues.originId, node))).returning({ id: issues.id });
+    const retiredKeys = [journalKey, ...memberships.map(row => row.stateKey), ...operations.map(row => row.stateKey)];
+    const deleted = await executor.delete(pluginState).where(and(
+      eq(pluginState.pluginId, identity.pluginId), eq(pluginState.scopeKind, "company"),
+      eq(pluginState.scopeId, companyId), eq(pluginState.namespace, BOARD_IMPORT_NAMESPACE),
+      inArray(pluginState.stateKey, retiredKeys),
+    )).returning({ stateKey: pluginState.stateKey });
+    if (updated.length !== 1 || deleted.length !== retiredKeys.length) {
+      throw conflict("Board-import records changed during release; nothing released", { code: "exclusion_inconsistent" });
     }
+    // Per-task post-condition: nothing that withStockCreationFence reads still excludes this source.
+    const source = journal.sourceUrl.toLowerCase();
+    const stillNative = await executor.select({ id: issues.id }).from(issues).where(and(
+      eq(issues.companyId, companyId), like(issues.originKind, "plugin:%:github-board-manual"),
+      sql`lower(${issues.originFingerprint}) = ${source}`)).limit(1);
+    const stillJournaled = await stateRows(executor, companyId, "task:",
+      sql`lower(${pluginState.valueJson}->>'sourceUrl') = ${source}`);
+    if (stillNative.length || stillJournaled.length) {
+      throw conflict("Another board-import record still excludes this GitHub issue; nothing released",
+        { code: "exclusion_inconsistent" });
+    }
+    const archive = (rows: Array<typeof pluginState.$inferSelect>): RetiredRecord[] =>
+      rows.map(row => ({ key: row.stateKey, value: row.valueJson })).sort((a, b) => a.key.localeCompare(b.key));
     const record: ReleaseRecord = { version: 1, taskId: issue.id, githubIssueNodeId: node, sourceUrl: journal.sourceUrl,
       releasedAt: new Date().toISOString(), releasedByUserId: userId,
       previousOrigin: { originKind: issue.originKind, originId: node, originFingerprint: issue.originFingerprint },
-      retired: { journalKey, journal, membershipKeys: memberships.map(row => row.stateKey).sort(),
-        operationKeys: operations.map(row => row.stateKey).sort() } };
-    await store.set(identity.pluginId, { scopeKind: "company", scopeId: companyId, namespace: BOARD_IMPORT_NAMESPACE,
-      stateKey: `released:${issue.id}`, value: record });
-    // getExcludedSources requires native rows and journals to match: both must drop by exactly one.
-    const after = await journalCounts(executor, companyId);
-    if (after.native !== before.native - 1 || after.journals !== before.journals - 1) {
-      throw conflict("Board-import exclusion evidence would become inconsistent; nothing released",
-        { code: "exclusion_inconsistent" });
-    }
+      retired: { journalKey, journal, memberships: archive(memberships), operations: archive(operations) } };
+    await pluginStateStore(executor).set(identity.pluginId, { scopeKind: "company", scopeId: companyId,
+      namespace: BOARD_IMPORT_NAMESPACE, stateKey: `released:${issue.id}`, value: record });
     await persistActivity(executor, { companyId, actorType: "user", actorId: userId,
       action: "plugin.board_import.task_released", entityType: "issue", entityId: issue.id,
       details: { pluginId: identity.pluginId, sourceUrl: journal.sourceUrl, previousOriginKind: issue.originKind,

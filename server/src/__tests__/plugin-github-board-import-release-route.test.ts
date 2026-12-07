@@ -1,6 +1,21 @@
 import express from "express";
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const calls = vi.hoisted(() => ({ identities: [] as unknown[], contexts: [] as unknown[], actorIdOverride: null as string | null }));
+vi.mock("../services/plugin-imported-issues-release.js", () => ({
+  pluginImportedIssuesReleaseService: (_db: unknown, identity: unknown) => {
+    calls.identities.push(identity);
+    return { release: async (context: unknown, value: unknown) => { calls.contexts.push(context); return { ok: true, value }; } };
+  },
+}));
+vi.mock("../routes/authz.js", async importOriginal => {
+  const original = await importOriginal<typeof import("../routes/authz.js")>();
+  return { ...original, getActorInfo: (req: Parameters<typeof original.getActorInfo>[0]) => {
+    const info = original.getActorInfo(req);
+    return calls.actorIdOverride ? { ...info, actorId: calls.actorIdOverride } : info;
+  } };
+});
 import { errorHandler } from "../middleware/index.js";
 import { registerGitHubBoardImportReleaseRoutes } from "../routes/plugin-github-board-import-release.js";
 
@@ -15,13 +30,14 @@ function appFor(companyIds: string[], role: string, source: "session" | "board_k
   app.use(express.json());
   app.use((req, _res, next) => {
     req.actor = {
-      type: "board", source, sessionId: source === "session" ? "session-1" : undefined, userId: "user-1", companyIds,
+      type: "board", source, sessionId: source === "session" ? "session-1" : undefined,
+      keyId: source === "board_key" ? "key-1" : undefined, userId: "user-1", companyIds,
       memberships: companyIds.map(companyId => ({ companyId, status: "active" as const, membershipRole: role })),
     } as never;
     next();
   });
   const router = express.Router();
-  // The fake database proves every refusal below happens before any service or database work.
+  // The service is mocked: refusals must happen before it is called.
   registerGitHubBoardImportReleaseRoutes(router, {} as never);
   app.use("/api", router);
   app.use(errorHandler);
@@ -29,6 +45,29 @@ function appFor(companyIds: string[], role: string, source: "session" | "board_k
 }
 
 describe("native board-import release route", () => {
+  beforeEach(() => { calls.identities.length = 0; calls.contexts.length = 0; calls.actorIdOverride = null; });
+
+  it.each(["session", "board_key"] as const)("passes the checked %s user to the service for an owner", async source => {
+    const response = await request(appFor([allowedCompanyId], "owner", source)).post(routeFor(allowedCompanyId)).send(body);
+    expect(response.status).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(calls.identities).toEqual([{ pluginId, pluginKey: "paperclip-github-plugin" }]);
+    expect(calls.contexts).toEqual([{ companyId: allowedCompanyId, actor: { type: "user", userId: "user-1" } }]);
+  });
+
+  it("refuses when the acting id differs from the checked user id, before the service runs", async () => {
+    calls.actorIdOverride = "someone-else";
+    const response = await request(appFor([allowedCompanyId], "admin")).post(routeFor(allowedCompanyId)).send(body);
+    expect(response.status).toBe(403);
+    expect(calls.contexts).toEqual([]);
+  });
+
+  it("rejects an invalid path id", async () => {
+    const response = await request(appFor([allowedCompanyId], "owner")).post(routeFor("not-a-uuid")).send(body);
+    expect([404, 422]).toContain(response.status);
+    expect(calls.contexts).toEqual([]);
+  });
+
   it("returns 404, not 403, when the caller cannot access the company", async () => {
     const response = await request(appFor([allowedCompanyId], "owner")).post(routeFor(otherCompanyId)).send(body);
     expect(response.status).toBe(404);
