@@ -25,6 +25,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { Router } from "express";
 import { registerGitHubProjectScheduleGrantRoutes } from "./plugin-github-project-schedule-grants.js";
+import { registerGitHubBoardImportReleaseRoutes } from "./plugin-github-board-import-release.js";
 import type { Request, Response } from "express";
 import { and, desc, eq, gte } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
@@ -556,6 +557,7 @@ export function pluginRoutes(
 ) {
   const router = Router();
   registerGitHubProjectScheduleGrantRoutes(router, db);
+  registerGitHubBoardImportReleaseRoutes(router, db);
   const registry = pluginRegistryService(db);
   const lifecycle = pluginLifecycleManager(db, {
     loader,
