@@ -6158,6 +6158,21 @@ const githubBoardScheduleGrantParams = z.object({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/github-board/release-tasks",
+  tags: ["plugins"],
+  summary: "Release manual board-import tasks to stock GitHub repository sync (company owner or admin)",
+  request: {
+    params: z.object({ pluginId: z.string().uuid(), companyId: z.string().uuid() }),
+    body: jsonBody(z.object({
+      taskIds: z.array(z.string().uuid()).min(1).max(100).describe("Unique task ids; each is released in its own transaction."),
+      dryRun: z.boolean().optional().describe("Run every check and roll back; reports would_release."),
+    }).strict()),
+  },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant",
   tags: ["plugins"],
