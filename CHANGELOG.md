@@ -41,6 +41,16 @@ All notable changes to this repository should be recorded here.
 
 ## Unreleased
 
+- **Docs** `docs/deploy/tailscale-private-access.md` now covers publishing a
+  loopback-bound instance with Tailscale Serve on a private tailnet. Serve on
+  that private tailnet is supported. Funnel and other public-internet exposure
+  are not. It warns that allowing a `*.ts.net` name on a `local_trusted`
+  instance gives every tailnet device instance-admin control with no login,
+  and gives the safe setup:
+  `authenticated/private` with `bind=loopback`, the Serve hostname in
+  `allowedHostnames`, sign-up disabled after the board claim, and the
+  `tailscale serve --https=<port> off` rollback. No code change.
+
 - **[Refs #334]** The pre-push test runner now accepts a push whose local side is a
   commit id, for example `git push origin <sha>:refs/heads/<branch>`. Git reports that
   full id as the local ref, and the runner used to refuse it as an "invalid local ref".
