@@ -2,7 +2,8 @@
 
 - The model pickers now offer the models that the local Codex, Claude Code, and
   Grok clients save on the Paperclip host. No API key is necessary. Models that
-  Codex or Grok hide are left out. The built-in Claude, Gemini, and Grok lists
+  Codex or Grok hide are left out, except each adapter's default model, which
+  stays and is marked. The built-in Claude, Gemini, and Grok lists
   have the current model ids. The new-task and task-property pickers accept a
   typed model name, and built-in agent setup no longer rejects a model that is
   not in the list. A task can now set its own model for Gemini and Grok agents.

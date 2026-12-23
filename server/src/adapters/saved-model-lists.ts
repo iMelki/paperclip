@@ -219,11 +219,20 @@ export async function readSavedClaudeModels(): Promise<SavedModelList | null> {
 /**
  * Put the saved models first, keep the rest of `base`, and drop hidden ids.
  * A label that `base` already has wins, so built-in names stay stable.
+ * The adapter's default model stays even when the client hides it, because
+ * agents can already use it. Its label says so.
  */
-export function mergeSavedModels(saved: SavedModelList | null, base: AdapterModel[]): AdapterModel[] {
+export function mergeSavedModels(
+  saved: SavedModelList | null,
+  base: AdapterModel[],
+  defaultModelId?: string,
+): AdapterModel[] {
   if (!saved) return base;
   const baseLabels = new Map(base.map((model) => [model.id, model.label]));
   const hidden = new Set(saved.hiddenIds);
+  if (defaultModelId && hidden.delete(defaultModelId) && baseLabels.has(defaultModelId)) {
+    baseLabels.set(defaultModelId, `${baseLabels.get(defaultModelId)} (default, hidden by the client)`);
+  }
   const seen = new Set<string>();
   const merged: AdapterModel[] = [];
   for (const model of [...saved.listed, ...base]) {

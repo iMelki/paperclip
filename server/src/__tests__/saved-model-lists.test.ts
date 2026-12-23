@@ -4,8 +4,11 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { models as claudeBuiltInModels } from "@paperclipai/adapter-claude-local";
 import { resetClaudeModelsCacheForTests } from "@paperclipai/adapter-claude-local/server";
-import { models as codexBuiltInModels } from "@paperclipai/adapter-codex-local";
-import { models as grokBuiltInModels } from "@paperclipai/adapter-grok-local";
+import {
+  DEFAULT_CODEX_LOCAL_MODEL,
+  models as codexBuiltInModels,
+} from "@paperclipai/adapter-codex-local";
+import { DEFAULT_GROK_LOCAL_MODEL, models as grokBuiltInModels } from "@paperclipai/adapter-grok-local";
 import { listAdapterModels, refreshAdapterModels } from "../adapters/index.js";
 import { resetCodexModelsCacheForTests } from "../adapters/codex-models.js";
 import { resetSavedModelListWarningsForTests } from "../adapters/saved-model-lists.js";
@@ -98,6 +101,29 @@ describe("saved client model lists", () => {
     expect(models).toContain("gpt-new-a");
     expect(models).not.toContain("gpt-secret");
     expect(models).not.toContain(hiddenBuiltIn);
+  });
+
+  it("keeps the Codex default model when the client hides it, and says so", async () => {
+    await writeFile(
+      codexFile(),
+      codexCache("2026-12-02T00:00:00Z", [["gpt-new-a", "list"], [DEFAULT_CODEX_LOCAL_MODEL, "hide"]]),
+    );
+
+    const models = await listAdapterModels("codex_local");
+
+    expect(models.filter((model) => model.id === DEFAULT_CODEX_LOCAL_MODEL)).toEqual([
+      { id: DEFAULT_CODEX_LOCAL_MODEL, label: `${DEFAULT_CODEX_LOCAL_MODEL} (default, hidden by the client)` },
+    ]);
+    expect(models[0]?.id).toBe("gpt-new-a");
+  });
+
+  it("keeps the Grok default model when the client hides it", async () => {
+    await writeFile(path.join(root, "grok", "models_cache.json"), {
+      fetched_at: "2026-12-02T00:00:00Z",
+      models: { [DEFAULT_GROK_LOCAL_MODEL]: { info: { id: DEFAULT_GROK_LOCAL_MODEL, hidden: true } } },
+    });
+
+    expect(ids(await listAdapterModels("grok_local"))).toContain(DEFAULT_GROK_LOCAL_MODEL);
   });
 
   it("returns only model ids and labels", async () => {

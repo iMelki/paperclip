@@ -88,6 +88,7 @@ import {
 import {
   agentConfigurationDoc as grokAgentConfigurationDoc,
   models as grokModels,
+  DEFAULT_GROK_LOCAL_MODEL,
 } from "@paperclipai/adapter-grok-local";
 import {
   execute as kimiExecute,
@@ -243,7 +244,7 @@ async function withSavedClaudeModels(base: { id: string; label: string }[]) {
 }
 
 async function listGrokModels() {
-  return mergeSavedModels(await readSavedGrokModels(), grokModels);
+  return mergeSavedModels(await readSavedGrokModels(), grokModels, DEFAULT_GROK_LOCAL_MODEL);
 }
 
 const claudeLocalAdapter: ServerAdapterModule = {

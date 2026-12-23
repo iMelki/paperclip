@@ -1,6 +1,9 @@
 import type { AdapterModelContext } from "@paperclipai/adapter-utils";
 import type { AdapterModel } from "./types.js";
-import { models as codexFallbackModels } from "@paperclipai/adapter-codex-local";
+import {
+  DEFAULT_CODEX_LOCAL_MODEL,
+  models as codexFallbackModels,
+} from "@paperclipai/adapter-codex-local";
 import { readConfigFile } from "../config-file.js";
 import { mergeSavedModels, readSavedCodexModels } from "./saved-model-lists.js";
 
@@ -114,7 +117,7 @@ async function loadApiCodexModels(options?: { forceRefresh?: boolean }): Promise
 
 export async function listCodexModels(context?: AdapterModelContext): Promise<AdapterModel[]> {
   const [saved, base] = await Promise.all([readSavedCodexModels(context?.companyId), loadApiCodexModels()]);
-  return mergeSavedModels(saved, base);
+  return mergeSavedModels(saved, base, DEFAULT_CODEX_LOCAL_MODEL);
 }
 
 export async function refreshCodexModels(context?: AdapterModelContext): Promise<AdapterModel[]> {
@@ -122,7 +125,7 @@ export async function refreshCodexModels(context?: AdapterModelContext): Promise
     readSavedCodexModels(context?.companyId),
     loadApiCodexModels({ forceRefresh: true }),
   ]);
-  return mergeSavedModels(saved, base);
+  return mergeSavedModels(saved, base, DEFAULT_CODEX_LOCAL_MODEL);
 }
 
 export function resetCodexModelsCacheForTests() {

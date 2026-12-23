@@ -59,7 +59,7 @@ keep the toggle in config but omit the runtime override.
 The model picker reads the list that the Codex client saves in `models_cache.json`.
 It reads the host Codex home (`CODEX_HOME` or `~/.codex`) and the company's managed
 home. It shows the models with `visibility: "list"` and leaves out the models with
-`visibility: "hide"`. The built-in list stays as the fallback when no file is
+`visibility: "hide"`, except the Paperclip default model, which stays and is marked. The built-in list stays as the fallback when no file is
 usable. A model in the list can still need a newer Codex client than the one that
 runs the agent. You can also type a model name that is not in the list.
 
