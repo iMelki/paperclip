@@ -429,24 +429,17 @@ describeEmbeddedPostgres("built-in agents", () => {
     });
   });
 
-  it("rejects unknown built-in adapter models before saving setup", async () => {
+  it("saves a typed model name that is not in the adapter model list", async () => {
     const companyId = await seedCompany();
 
-    await expect(builtInAgentService(db).ensure(companyId, "summarizer", {
+    await builtInAgentService(db).ensure(companyId, "summarizer", {
       adapterType: "claude_local",
-      adapterConfig: { model: "claude-haiku-4-6" },
-    })).rejects.toMatchObject({
-      status: 422,
-      details: {
-        code: "built_in_agent_model_unknown",
-        key: "summarizer",
-        adapterType: "claude_local",
-        model: "claude-haiku-4-6",
-      },
+      adapterConfig: { model: "claude-model-typed-by-hand" },
     });
 
     const rows = await db.select().from(agents).where(eq(agents.companyId, companyId));
-    expect(rows).toHaveLength(0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.adapterConfig).toMatchObject({ model: "claude-model-typed-by-hand" });
   });
 
   it("recovers an orphaned marked row instead of creating a duplicate", async () => {

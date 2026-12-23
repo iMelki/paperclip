@@ -1,6 +1,11 @@
+import type { AdapterModelContext } from "@paperclipai/adapter-utils";
 import type { AdapterModel } from "./types.js";
-import { models as codexFallbackModels } from "@paperclipai/adapter-codex-local";
+import {
+  DEFAULT_CODEX_LOCAL_MODEL,
+  models as codexFallbackModels,
+} from "@paperclipai/adapter-codex-local";
 import { readConfigFile } from "../config-file.js";
+import { mergeSavedModels, readSavedCodexModels } from "./saved-model-lists.js";
 
 const OPENAI_MODELS_ENDPOINT = "https://api.openai.com/v1/models";
 const OPENAI_MODELS_TIMEOUT_MS = 5000;
@@ -80,7 +85,7 @@ async function fetchOpenAiModels(apiKey: string): Promise<AdapterModel[]> {
   }
 }
 
-async function loadCodexModels(options?: { forceRefresh?: boolean }): Promise<AdapterModel[]> {
+async function loadApiCodexModels(options?: { forceRefresh?: boolean }): Promise<AdapterModel[]> {
   const forceRefresh = options?.forceRefresh === true;
   const apiKey = resolveOpenAiApiKey();
   const fallback = dedupeModels(codexFallbackModels);
@@ -110,12 +115,17 @@ async function loadCodexModels(options?: { forceRefresh?: boolean }): Promise<Ad
   return fallback;
 }
 
-export async function listCodexModels(): Promise<AdapterModel[]> {
-  return loadCodexModels();
+export async function listCodexModels(context?: AdapterModelContext): Promise<AdapterModel[]> {
+  const [saved, base] = await Promise.all([readSavedCodexModels(context?.companyId), loadApiCodexModels()]);
+  return mergeSavedModels(saved, base, DEFAULT_CODEX_LOCAL_MODEL);
 }
 
-export async function refreshCodexModels(): Promise<AdapterModel[]> {
-  return loadCodexModels({ forceRefresh: true });
+export async function refreshCodexModels(context?: AdapterModelContext): Promise<AdapterModel[]> {
+  const [saved, base] = await Promise.all([
+    readSavedCodexModels(context?.companyId),
+    loadApiCodexModels({ forceRefresh: true }),
+  ]);
+  return mergeSavedModels(saved, base, DEFAULT_CODEX_LOCAL_MODEL);
 }
 
 export function resetCodexModelsCacheForTests() {

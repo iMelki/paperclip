@@ -171,6 +171,7 @@ import { Badge } from "@/components/ui/badge";
 import {
   buildAssigneeAdapterOverrides,
   ISSUE_OVERRIDE_ADAPTER_TYPES,
+  supportsIssueThinkingEffort,
   type IssueModelLane,
 } from "../lib/issue-assignee-overrides";
 
@@ -945,6 +946,8 @@ export function NewIssueDialog() {
 
   useEffect(() => {
     if (!supportsAssigneeOverrides) {
+      // Until the agent list arrives, the type of a restored assignee is unknown.
+      if (!agents) return;
       setAssigneeOptionsOpen(false);
       setAssigneeModelLane("primary");
       setAssigneeModelOverride("");
@@ -966,6 +969,7 @@ export function NewIssueDialog() {
       setAssigneeThinkingEffort("");
     }
   }, [
+    agents,
     supportsAssigneeOverrides,
     assigneeAdapterType,
     assigneeThinkingEffort,
@@ -1219,6 +1223,10 @@ export function NewIssueDialog() {
         ? "Codex options"
         : assigneeAdapterType === "opencode_local"
           ? "OpenCode options"
+        : assigneeAdapterType === "gemini_local"
+          ? "Gemini options"
+        : assigneeAdapterType === "grok_local"
+          ? "Grok options"
         : "Agent options";
   const thinkingEffortOptions =
     assigneeAdapterType === "codex_local"
@@ -1515,6 +1523,11 @@ export function NewIssueDialog() {
                     trackRecentAssignee(nextAssignee.assigneeAgentId);
                   }
                   setAssigneeValue(value);
+                  // A task model belongs to one agent type.
+                  const nextAgent = agents?.find((agent) => agent.id === nextAssignee.assigneeAgentId);
+                  if ((nextAgent?.adapterType ?? null) !== assigneeAdapterType) {
+                    setAssigneeModelOverride("");
+                  }
                   const hasAssignee = Boolean(nextAssignee.assigneeAgentId || nextAssignee.assigneeUserId);
                   if (hasAssignee && status === "backlog") {
                     setStatus("todo");
@@ -1977,6 +1990,7 @@ export function NewIssueDialog() {
                   <div className="space-y-1.5">
                     <div className="text-xs text-muted-foreground">Model</div>
                     <InlineEntitySelector
+                      creatable
                       value={assigneeModelOverride}
                       options={modelOverrideOptions}
                       placeholder="Default model"
@@ -1988,7 +2002,7 @@ export function NewIssueDialog() {
                     />
                   </div>
                 )}
-                {assigneeModelLane === "custom" && (
+                {assigneeModelLane === "custom" && supportsIssueThinkingEffort(assigneeAdapterType) && (
                   <div className="space-y-1.5">
                     <div className="text-xs text-muted-foreground">Thinking effort</div>
                     <div className="flex items-center gap-1.5 flex-wrap">

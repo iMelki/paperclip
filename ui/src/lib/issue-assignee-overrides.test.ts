@@ -94,4 +94,16 @@ describe("buildAssigneeAdapterOverrides", () => {
       adapterConfig: { variant: "max" },
     });
   });
+
+  it.each(["gemini_local", "grok_local"])("sends a per-task model for %s without a thinking effort", (adapterType) => {
+    expect(
+      buildAssigneeAdapterOverrides({
+        adapterType,
+        lane: "custom",
+        modelOverride: "typed-model",
+        thinkingEffortOverride: "high",
+        chrome: true,
+      }),
+    ).toEqual({ adapterConfig: { model: "typed-model" } });
+  });
 });

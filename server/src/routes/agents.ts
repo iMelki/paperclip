@@ -2497,8 +2497,8 @@ export function agentRoutes(
       return;
     }
     const models = refresh
-      ? await refreshAdapterModels(type)
-      : await listAdapterModels(type);
+      ? await refreshAdapterModels(type, { companyId })
+      : await listAdapterModels(type, { companyId });
     res.json(models);
   });
 

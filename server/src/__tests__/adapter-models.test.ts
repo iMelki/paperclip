@@ -18,6 +18,10 @@ vi.mock("acpx/runtime", () => ({
 
 describe("adapter model listing", () => {
   beforeEach(() => {
+    // Keep the saved client lists on this host out of these assertions.
+    for (const key of ["CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR"]) {
+      vi.stubEnv(key, "/nonexistent-paperclip-test-home");
+    }
     delete process.env.OPENAI_API_KEY;
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.ANTHROPIC_BASE_URL;
@@ -30,6 +34,10 @@ describe("adapter model listing", () => {
     setCursorModelsRunnerForTests(null);
     resetOpenCodeModelsCacheForTests();
     vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("returns an empty list for unknown adapters", async () => {

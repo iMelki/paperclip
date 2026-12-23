@@ -220,4 +220,139 @@ describe("InlineEntitySelector", () => {
       root.unmount();
     });
   });
+
+  async function openAndType(props: {
+    creatable?: boolean;
+    value?: string;
+    typed?: string;
+    optionIds?: string[];
+    options?: Array<{ id: string; label: string }>;
+    onChange: (id: string) => void;
+  }) {
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <InlineEntitySelector
+          value={props.value ?? ""}
+          creatable={props.creatable}
+          options={props.options ?? (props.optionIds ?? ["model-one"]).map((id) => ({ id, label: id }))}
+          placeholder="Default model"
+          noneLabel="Default model"
+          searchPlaceholder="Search models..."
+          emptyMessage="No models found."
+          onChange={props.onChange}
+        />,
+      );
+    });
+    const trigger = container.querySelector("button") as HTMLButtonElement;
+    act(() => {
+      trigger.focus();
+    });
+    const input = document.querySelector('input[placeholder="Search models..."]') as HTMLInputElement;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setValue.call(input, props.typed ?? "typed-model-x");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return { root, trigger, input };
+  }
+
+  it("chooses a typed value with Enter when creatable", async () => {
+    const onChange = vi.fn();
+    const { root, input } = await openAndType({ creatable: true, onChange });
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+
+    expect(onChange).toHaveBeenCalledWith("typed-model-x");
+    act(() => root.unmount());
+  });
+
+  it("shows a typed value that is not in the options when creatable", async () => {
+    const { root, trigger } = await openAndType({ creatable: true, value: "saved-typed-model", onChange: vi.fn() });
+
+    expect(trigger.textContent).toContain("saved-typed-model");
+    act(() => root.unmount());
+  });
+
+  it("does not offer a typed value unless creatable", async () => {
+    const onChange = vi.fn();
+    const { root } = await openAndType({ onChange });
+
+    expect(document.body.textContent).toContain("No models found.");
+    expect(document.body.textContent).not.toContain('Use "typed-model-x"');
+    act(() => root.unmount());
+  });
+
+  it.each([
+    ["a partial name stays as typed", "gpt-6", ["gpt-6.3-astra", "gpt-6-sol"], "gpt-6"],
+    ["an exact name beats earlier partial matches", "gpt-5", ["gpt-5.4", "gpt-5.4-mini", "gpt-5"], "gpt-5"],
+    ["an exact name ignores case", "GPT-5", ["gpt-5.4", "gpt-5"], "gpt-5"],
+  ])("on Enter, %s", async (_label, typed, optionIds, expected) => {
+    const onChange = vi.fn();
+    const { root, input } = await openAndType({ creatable: true, typed, optionIds, onChange });
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+
+    expect(onChange).toHaveBeenCalledWith(expected);
+    act(() => root.unmount());
+  });
+
+  // A chosen model whose name contains the typed text must not keep the highlight.
+  it.each([
+    ["Enter", "listed", ["claude-opus-5-5", "claude-opus-5"]],
+    ["Tab", "listed", ["claude-opus-5-5", "claude-opus-5"]],
+    ["Enter", "unlisted", ["claude-opus-5-5"]],
+    ["Tab", "unlisted", ["claude-opus-5-5"]],
+  ])("on %s, takes the typed %s name over the chosen model", async (key, _kind, optionIds) => {
+    const onChange = vi.fn();
+    const { root, input } = await openAndType({
+      creatable: true,
+      value: "claude-opus-5-5",
+      typed: "claude-opus-5",
+      optionIds,
+      onChange,
+    });
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+
+    expect(onChange).toHaveBeenCalledWith("claude-opus-5");
+    act(() => root.unmount());
+  });
+
+  it("keeps the chosen option highlighted while searching unless creatable", async () => {
+    const onChange = vi.fn();
+    const { root, input } = await openAndType({
+      value: "model-b",
+      typed: "model",
+      optionIds: ["model-a", "model-b"],
+      onChange,
+    });
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+
+    expect(onChange).toHaveBeenCalledWith("model-b");
+    act(() => root.unmount());
+  });
+
+  it("finds a listed model by its id when creatable", async () => {
+    const onChange = vi.fn();
+    const { root } = await openAndType({
+      creatable: true,
+      typed: "claude-new-9",
+      options: [{ id: "claude-new-9", label: "Claude New 9" }],
+      onChange,
+    });
+
+    expect(document.body.textContent).toContain("Claude New 9");
+    expect(document.body.textContent).not.toContain('Use "claude-new-9"');
+    act(() => root.unmount());
+  });
 });

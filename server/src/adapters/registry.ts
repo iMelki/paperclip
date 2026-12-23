@@ -9,13 +9,14 @@ import {
   buildSandboxNpmInstallCommand,
   getAdapterSessionManagement,
 } from "@paperclipai/adapter-utils";
-import type { AdapterLoginCapability } from "@paperclipai/adapter-utils";
+import type { AdapterLoginCapability, AdapterModelContext } from "@paperclipai/adapter-utils";
 import {
   execute as claudeExecute,
   listClaudeSkills,
   syncClaudeSkills,
   listClaudeModels,
   refreshClaudeModels,
+  isBedrockModelId,
   testEnvironment as claudeTestEnvironment,
   sessionCodec as claudeSessionCodec,
   getQuotaWindows as claudeGetQuotaWindows,
@@ -87,6 +88,7 @@ import {
 import {
   agentConfigurationDoc as grokAgentConfigurationDoc,
   models as grokModels,
+  DEFAULT_GROK_LOCAL_MODEL,
 } from "@paperclipai/adapter-grok-local";
 import {
   execute as kimiExecute,
@@ -125,6 +127,7 @@ import {
   models as openclawGatewayModels,
 } from "@paperclipai/adapter-openclaw-gateway";
 import { listCodexModels, refreshCodexModels } from "./codex-models.js";
+import { mergeSavedModels, readSavedClaudeModels, readSavedGrokModels } from "./saved-model-lists.js";
 import { listCursorModels } from "./cursor-models.js";
 import {
   execute as piExecute,
@@ -234,6 +237,16 @@ const codexLoginCapability: AdapterLoginCapability = {
   },
 };
 
+/** Bedrock ids are a separate namespace, so the saved catalog does not apply to them. */
+async function withSavedClaudeModels(base: { id: string; label: string }[]) {
+  if (base.some((model) => isBedrockModelId(model.id))) return base;
+  return mergeSavedModels(await readSavedClaudeModels(), base);
+}
+
+async function listGrokModels() {
+  return mergeSavedModels(await readSavedGrokModels(), grokModels, DEFAULT_GROK_LOCAL_MODEL);
+}
+
 const claudeLocalAdapter: ServerAdapterModule = {
   type: "claude_local",
   execute: stampClaudeAgentIdHeader(claudeExecute),
@@ -252,8 +265,8 @@ const claudeLocalAdapter: ServerAdapterModule = {
   sessionManagement: getAdapterSessionManagement("claude_local") ?? undefined,
   models: claudeModels,
   modelProfiles: claudeModelProfiles,
-  listModels: listClaudeModels,
-  refreshModels: refreshClaudeModels,
+  listModels: async () => withSavedClaudeModels(await listClaudeModels()),
+  refreshModels: async () => withSavedClaudeModels(await refreshClaudeModels()),
   supportsLocalAgentJwt: true,
   supportsInstructionsBundle: true,
   instructionsPathKey: "instructionsFilePath",
@@ -456,6 +469,7 @@ const grokLocalAdapter: ServerAdapterModule = {
   sessionCodec: grokSessionCodec,
   sessionManagement: getAdapterSessionManagement("grok_local") ?? undefined,
   models: grokModels,
+  listModels: listGrokModels,
   supportsLocalAgentJwt: true,
   supportsInstructionsBundle: true,
   instructionsPathKey: "instructionsFilePath",
@@ -737,29 +751,40 @@ function getDeclaredAdapterModels(): ReturnType<typeof parseAdapterModelsEnv> {
   return value;
 }
 
-export async function listAdapterModels(type: string): Promise<{ id: string; label: string }[]> {
-  const declaredModels = getDeclaredAdapterModels();
-  if (declaredModels && declaredModels[type]?.length) {
-    return declaredModels[type].map((m) => ({ id: m.id, label: m.label ?? m.id }));
-  }
+function declaredAdapterModelsFor(type: string): { id: string; label: string }[] | null {
+  const declared = getDeclaredAdapterModels()?.[type];
+  return declared?.length ? declared.map((m) => ({ id: m.id, label: m.label ?? m.id })) : null;
+}
+
+export async function listAdapterModels(
+  type: string,
+  context?: AdapterModelContext,
+): Promise<{ id: string; label: string }[]> {
+  const declared = declaredAdapterModelsFor(type);
+  if (declared) return declared;
   const adapter = findActiveServerAdapter(type);
   if (!adapter) return [];
   if (adapter.listModels) {
-    const discovered = await adapter.listModels();
+    const discovered = await adapter.listModels(context);
     if (discovered.length > 0) return discovered;
   }
   return adapter.models ?? [];
 }
 
-export async function refreshAdapterModels(type: string): Promise<{ id: string; label: string }[]> {
+export async function refreshAdapterModels(
+  type: string,
+  context?: AdapterModelContext,
+): Promise<{ id: string; label: string }[]> {
+  const declared = declaredAdapterModelsFor(type);
+  if (declared) return declared;
   const adapter = findActiveServerAdapter(type);
   if (!adapter) return [];
   if (adapter.refreshModels) {
-    const refreshed = await adapter.refreshModels();
+    const refreshed = await adapter.refreshModels(context);
     if (refreshed.length > 0) return refreshed;
   }
   if (adapter.listModels) {
-    const discovered = await adapter.listModels();
+    const discovered = await adapter.listModels(context);
     if (discovered.length > 0) return discovered;
   }
   return adapter.models ?? [];

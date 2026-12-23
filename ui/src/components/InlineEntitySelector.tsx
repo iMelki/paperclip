@@ -31,6 +31,8 @@ interface InlineEntitySelectorProps {
   disabled?: boolean;
   /** Optional test id forwarded to the trigger button. */
   triggerTestId?: string;
+  /** Let the user choose the typed text when no option has that id. */
+  creatable?: boolean;
 }
 
 const EMPTY_RECENT_OPTION_IDS: string[] = [];
@@ -54,6 +56,7 @@ export const InlineEntitySelector = forwardRef<HTMLButtonElement, InlineEntitySe
       openOnFocus = true,
       disabled = false,
       triggerTestId,
+      creatable = false,
     },
     ref,
   ) {
@@ -65,21 +68,33 @@ export const InlineEntitySelector = forwardRef<HTMLButtonElement, InlineEntitySe
     const shouldPreventCloseAutoFocusRef = useRef(false);
     const isPointerDownRef = useRef(false);
 
+    // A typed value is not in `options`, so add it to keep it visible and selected.
+    const knownOptions = useMemo<InlineEntityOption[]>(() => {
+      if (!creatable || !value || options.some((option) => option.id === value)) return options;
+      return [{ id: value, label: value }, ...options];
+    }, [creatable, options, value]);
+
     const allOptions = useMemo<InlineEntityOption[]>(() => {
-      const baseOptions = [{ id: "", label: noneLabel, searchText: noneLabel }, ...options];
+      const baseOptions = [{ id: "", label: noneLabel, searchText: noneLabel }, ...knownOptions];
       return orderItemsBySelectedAndRecent(baseOptions, value, recentOptionIds);
-    }, [noneLabel, options, recentOptionIds, value]);
+    }, [knownOptions, noneLabel, recentOptionIds, value]);
 
     const filteredOptions = useMemo(() => {
-      const term = query.trim().toLowerCase();
+      const typed = query.trim();
+      const term = typed.toLowerCase();
       if (!term) return allOptions;
-      return allOptions.filter((option) => {
-        const haystack = `${option.label} ${option.searchText ?? ""}`.toLowerCase();
+      const matches = allOptions.filter((option) => {
+        const haystack = `${option.label} ${option.searchText ?? ""} ${creatable ? option.id : ""}`.toLowerCase();
         return haystack.includes(term);
       });
-    }, [allOptions, query]);
+      if (!creatable) return matches;
+      // Enter picks the first row, so that row must be exactly what the user typed.
+      const exact = matches.find((option) => option.id.toLowerCase() === term);
+      if (exact) return [exact, ...matches.filter((option) => option !== exact)];
+      return [{ id: typed, label: `Use "${typed}"` }, ...matches];
+    }, [allOptions, creatable, query]);
 
-    const currentOption = options.find((option) => option.id === value) ?? null;
+    const currentOption = knownOptions.find((option) => option.id === value) ?? null;
 
     const setHighlightedIndexValue = useCallback((next: number | ((current: number) => number)) => {
       const resolved = typeof next === "function" ? next(highlightedIndexRef.current) : next;
@@ -89,9 +104,12 @@ export const InlineEntitySelector = forwardRef<HTMLButtonElement, InlineEntitySe
 
     useEffect(() => {
       if (!open) return;
-      const selectedIndex = filteredOptions.findIndex((option) => option.id === value);
+      // While searching, a creatable picker keeps row 0, which holds the typed name.
+      const selectedIndex = creatable && query.trim()
+        ? 0
+        : filteredOptions.findIndex((option) => option.id === value);
       setHighlightedIndexValue(selectedIndex >= 0 ? selectedIndex : 0);
-    }, [filteredOptions, open, setHighlightedIndexValue, value]);
+    }, [creatable, filteredOptions, open, query, setHighlightedIndexValue, value]);
 
     const commitSelection = (index: number, moveNext: boolean) => {
       const option = filteredOptions[index] ?? filteredOptions[0];

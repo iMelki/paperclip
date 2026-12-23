@@ -194,6 +194,8 @@ describe("gemini execute", () => {
       expect(capture.argv).toContain("--prompt");
       expect(capture.argv).toContain("--approval-mode");
       expect(capture.argv).toContain("yolo");
+      // A per-task model reaches the run as `config.model`.
+      expect(capture.argv[capture.argv.indexOf("--model") + 1]).toBe("gemini-2.5-pro");
       const promptFlagIndex = capture.argv.indexOf("--prompt");
       const promptArg = promptFlagIndex >= 0 ? capture.argv[promptFlagIndex + 1] : "";
       expect(promptArg).toContain("Follow the paperclip heartbeat.");

@@ -209,7 +209,32 @@ describe("adapter model refresh route", () => {
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(res.body).toEqual([{ id: "fresh-model", label: "fresh-model" }]);
     expect(refreshModels).toHaveBeenCalledTimes(1);
+    expect(refreshModels).toHaveBeenCalledWith({ companyId: "company-1" });
     expect(listModels).not.toHaveBeenCalled();
+  });
+
+  it("passes the company to listModels", async () => {
+    const listModels = vi.fn(async () => [{ id: "company-model", label: "company-model" }]);
+    const { registerServerAdapter } = await import("../adapters/index.js");
+    registerServerAdapter({
+      type: refreshableAdapterType,
+      execute: async () => ({ exitCode: 0, signal: null, timedOut: false }),
+      testEnvironment: async () => ({
+        adapterType: refreshableAdapterType,
+        status: "pass",
+        checks: [],
+        testedAt: new Date(0).toISOString(),
+      }),
+      listModels,
+    });
+
+    const app = await createApp();
+    const res = await requestApp(app, (baseUrl) =>
+      request(baseUrl).get(`/api/companies/company-1/adapters/${refreshableAdapterType}/models`),
+    );
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(listModels).toHaveBeenCalledWith({ companyId: "company-1" });
   });
 
   it("skips OpenCode model discovery for non-local environments", async () => {

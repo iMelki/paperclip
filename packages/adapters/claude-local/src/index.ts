@@ -5,8 +5,16 @@ export const label = "Claude Code";
 
 export const SANDBOX_INSTALL_COMMAND = "npm install -g @anthropic-ai/claude-code";
 
+// Current ids: https://platform.claude.com/docs/en/models/overview
 export const models = [
   { id: "claude-opus-4-8", label: "Claude Opus 4.8" },
+  { id: "claude-opus-5-6", label: "Claude Opus 5.6" },
+  { id: "claude-fable-5-2", label: "Claude Fable 5.2" },
+  { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+  { id: "claude-fable-5-1", label: "Claude Fable 5.1" },
   { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
   { id: "claude-fable-5", label: "Claude Fable 5" },
   { id: "claude-mythos-5", label: "Claude Mythos 5" },

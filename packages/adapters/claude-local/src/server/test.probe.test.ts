@@ -564,7 +564,8 @@ describe("claude CLI local hello probe hardening", () => {
 
   beforeEach(async () => {
     tempDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-cli-localprobe-"));
-    claudePath = path.join(tempDir, "claude");
+    // Windows finds a command only by an extension in PATHEXT.
+    claudePath = path.join(tempDir, process.platform === "win32" ? "claude.CMD" : "claude");
     await writeFile(claudePath, "#!/bin/sh\nexit 0\n");
     await chmod(claudePath, 0o755);
     savedPath = process.env.PATH;
