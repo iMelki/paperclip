@@ -1995,9 +1995,11 @@ describe("IssueProperties", () => {
   });
 
   it.each([
-    ["clears", "Gemini Engineer", { assigneeAdapterOverrides: null }],
-    ["keeps", "Claude Reviewer", {}],
-  ])("%s the task model when the assignee changes to %s", async (_verb, nextName, overridePatch) => {
+    ["clears", "Gemini Engineer", { model: "claude-opus-5" }, { assigneeAdapterOverrides: null }],
+    ["keeps", "Claude Reviewer", { model: "claude-opus-5" }, {}],
+    ["clears", "Gemini Engineer", { effort: "high", chrome: true }, { assigneeAdapterOverrides: null }],
+    ["keeps", "Claude Reviewer", { effort: "high", chrome: true }, {}],
+  ])("%s the task overrides when the assignee changes to %s (%j)", async (_verb, nextName, adapterConfig, overridePatch) => {
     const onUpdate = vi.fn();
     mockAgentsApi.list.mockResolvedValue(
       [
@@ -2017,7 +2019,7 @@ describe("IssueProperties", () => {
     const root = renderProperties(container, {
       issue: createIssue({
         assigneeAgentId: "agent-1",
-        assigneeAdapterOverrides: { adapterConfig: { model: "claude-opus-5" } },
+        assigneeAdapterOverrides: { adapterConfig },
       }),
       childIssues: [],
       onUpdate,

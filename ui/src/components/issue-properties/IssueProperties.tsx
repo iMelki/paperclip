@@ -826,10 +826,14 @@ export function IssueProperties({
   };
   const applyAssignee = (next: { assigneeAgentId: string | null; assigneeUserId: string | null }, track?: () => void) => {
     track?.();
-    // A task model belongs to one agent type, so drop it when the type changes.
+    // A task's model, thinking effort, and Chrome flag belong to one agent type, so drop them when the type changes.
     const nextType = agents?.find((agent) => agent.id === next.assigneeAgentId)?.adapterType ?? null;
-    if (assigneeAdapterType && nextType !== assigneeAdapterType && assigneeOverrideAdapterConfig.model) {
-      const { model: _model, ...adapterConfig } = assigneeOverrideAdapterConfig;
+    const typeKeys = ["model", "modelReasoningEffort", "reasoningEffort", "effort", "variant", "chrome"];
+    if (assigneeAdapterType && nextType !== assigneeAdapterType
+      && typeKeys.some((key) => key in assigneeOverrideAdapterConfig)) {
+      const adapterConfig = Object.fromEntries(
+        Object.entries(assigneeOverrideAdapterConfig).filter(([key]) => !typeKeys.includes(key)),
+      );
       onUpdate({ ...next, assigneeAdapterOverrides: buildAssigneeOverrideWithConfig(adapterConfig) });
     } else {
       onUpdate(next);
