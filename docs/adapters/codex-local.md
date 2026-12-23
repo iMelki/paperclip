@@ -54,6 +54,15 @@ Paperclip applies that to GPT-6 (`astra`, `sol`, and `luna`), GPT-6.1 Sol
 manually configured model IDs. Known unsupported built-in models
 keep the toggle in config but omit the runtime override.
 
+## Model list
+
+The model picker reads the list that the Codex client saves in `models_cache.json`.
+It reads the host Codex home (`CODEX_HOME` or `~/.codex`) and the company's managed
+home. It shows the models with `visibility: "list"` and leaves out the models with
+`visibility: "hide"`. The built-in list stays as the fallback when no file is
+usable. A model in the list can still need a newer Codex client than the one that
+runs the agent. You can also type a model name that is not in the list.
+
 ## Managed `CODEX_HOME`
 
 When Paperclip is running inside a managed worktree instance (`PAPERCLIP_IN_WORKTREE=true`), the adapter instead uses a worktree-isolated `CODEX_HOME` under the Paperclip instance so Codex skills, sessions, logs, and other runtime state do not leak across checkouts. It seeds that isolated home from the user's main Codex home for shared auth/config continuity.

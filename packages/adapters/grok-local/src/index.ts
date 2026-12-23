@@ -3,8 +3,12 @@ export const label = "Grok Build";
 
 export const DEFAULT_GROK_LOCAL_MODEL = "grok-build";
 
+// Current ids: https://docs.x.ai/docs/models
 export const models = [
   { id: DEFAULT_GROK_LOCAL_MODEL, label: DEFAULT_GROK_LOCAL_MODEL },
+  { id: "grok-4.7", label: "grok-4.7" },
+  { id: "grok-4.6", label: "grok-4.6" },
+  { id: "grok-4.5", label: "grok-4.5" },
 ];
 
 export const agentConfigurationDoc = `# grok_local agent configuration

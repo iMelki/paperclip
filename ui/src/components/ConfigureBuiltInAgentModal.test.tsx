@@ -189,7 +189,7 @@ describe("ConfigureBuiltInAgentModal (PAP-12978)", () => {
     });
   });
 
-  it("shows a visible error and blocks provisioning for an unknown model", async () => {
+  it("provisions a model that is not in the list", async () => {
     adapterModelsMock.mockResolvedValue([
       { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" },
     ]);
@@ -202,12 +202,18 @@ describe("ConfigureBuiltInAgentModal (PAP-12978)", () => {
     }));
     await flushReact();
 
-    expect(document.body.querySelector('[role="alert"]')?.textContent)
-      .toContain("claude-haiku-4-6");
-    expect(document.body.querySelector('[role="alert"]')?.textContent)
-      .toContain("not available");
-    expect(findButton("Configure")?.disabled).toBe(true);
-    expect(provisionMock).not.toHaveBeenCalled();
+    const submit = findButton("Configure")!;
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+    expect(submit.disabled).toBe(false);
+    flushSync(() => {
+      submit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flushReact();
+
+    expect(provisionMock).toHaveBeenCalledWith("c1", "briefs", {
+      adapterType: "claude_local",
+      adapterConfig: { model: "claude-haiku-4-6" },
+    });
   });
 
   it("sends the budget with provisioning so approval-gated setup preserves it", async () => {

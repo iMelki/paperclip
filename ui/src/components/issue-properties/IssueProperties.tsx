@@ -26,7 +26,11 @@ import { useCompany } from "../../context/CompanyContext";
 import { useSidebar } from "../../context/SidebarContext";
 import { queryKeys } from "../../lib/queryKeys";
 import { buildCompanyUserInlineOptions, buildCompanyUserLabelMap, buildCompanyUserProfileMap, isAgentTaskTarget } from "../../lib/company-members";
-import { ISSUE_OVERRIDE_ADAPTER_TYPES, type IssueModelLane } from "../../lib/issue-assignee-overrides";
+import {
+  ISSUE_OVERRIDE_ADAPTER_TYPES,
+  supportsIssueThinkingEffort,
+  type IssueModelLane,
+} from "../../lib/issue-assignee-overrides";
 import { useProjectOrder } from "../../hooks/useProjectOrder";
 import {
   getRecentAssigneeIds,
@@ -725,6 +729,7 @@ export function IssueProperties({
           <div className="space-y-1.5">
             <div className="text-xs text-muted-foreground">Model</div>
             <InlineEntitySelector
+              creatable
               value={assigneeOverrideModel}
               options={modelOverrideOptions}
               placeholder="Default model"
@@ -735,23 +740,25 @@ export function IssueProperties({
               onChange={(model) => updateAssigneeOverrideConfig({ model: model || undefined })}
             />
           </div>
-          <div className="space-y-1.5">
-            <div className="text-xs text-muted-foreground">Thinking effort</div>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {thinkingEffortOptionsFor(assigneeAdapterType).map((option) => (
-                <button
-                  key={option.value || "default"}
-                  className={cn(
-                    "px-2 py-1 rounded-md text-xs border border-border hover:bg-accent/50 transition-colors",
-                    assigneeOverrideThinkingEffort === option.value && "bg-accent",
-                  )}
-                  onClick={() => updateAssigneeOverrideThinkingEffort(option.value)}
-                >
-                  {option.label}
-                </button>
-              ))}
+          {supportsIssueThinkingEffort(assigneeAdapterType) ? (
+            <div className="space-y-1.5">
+              <div className="text-xs text-muted-foreground">Thinking effort</div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {thinkingEffortOptionsFor(assigneeAdapterType).map((option) => (
+                  <button
+                    key={option.value || "default"}
+                    className={cn(
+                      "px-2 py-1 rounded-md text-xs border border-border hover:bg-accent/50 transition-colors",
+                      assigneeOverrideThinkingEffort === option.value && "bg-accent",
+                    )}
+                    onClick={() => updateAssigneeOverrideThinkingEffort(option.value)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          ) : null}
           {assigneeAdapterType === "claude_local" ? (
             <div className="flex items-center justify-between rounded-md border border-border px-2 py-1.5">
               <div className="text-xs text-muted-foreground">Enable Chrome (--chrome)</div>

@@ -187,12 +187,22 @@ vi.mock("./InlineEntitySelector", async () => {
         value: string;
         placeholder?: string;
         renderTriggerValue?: (option: { id: string; label: string } | null) => ReactNode;
+        creatable?: boolean;
+        onChange?: (id: string) => void;
       }
-    >(function InlineEntitySelectorMock({ value, placeholder, renderTriggerValue }, ref) {
+    >(function InlineEntitySelectorMock({ value, placeholder, renderTriggerValue, creatable, onChange }, ref) {
       return (
-        <button ref={ref} type="button">
-          {(renderTriggerValue?.(value ? { id: value, label: value } : null) ?? value) || placeholder}
-        </button>
+        <>
+          <button ref={ref} type="button">
+            {(renderTriggerValue?.(value ? { id: value, label: value } : null) ?? value) || placeholder}
+          </button>
+          {/* Stands in for typing a name; the real selector has its own tests. */}
+          {creatable ? (
+            <button type="button" data-testid="type-a-model" onClick={() => onChange?.("typed-task-model")}>
+              type a model
+            </button>
+          ) : null}
+        </>
       );
     }),
   };
@@ -1087,6 +1097,47 @@ describe("NewIssueDialog", () => {
       }));
     });
     expect(modeChip()?.getAttribute("data-issue-work-mode-chip")).toBe("planning");
+
+    act(() => root.unmount());
+  });
+
+  it("submits a typed task model for a Gemini assignee", async () => {
+    mockAgentsApi.list.mockResolvedValue([
+      {
+        id: "agent-1",
+        name: "Gemini Engineer",
+        role: "engineer",
+        title: null,
+        status: "active",
+        adapterType: "gemini_local",
+        icon: null,
+      },
+    ]);
+    dialogState.newIssueDefaults = { title: "Typed model task", assigneeAgentId: "agent-1" };
+
+    const { root } = renderDialog(container);
+    const findButton = (label: string) =>
+      Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === label);
+    const click = async (label: string) => {
+      await waitForAssertion(() => expect(findButton(label)).not.toBeUndefined());
+      await act(async () => {
+        findButton(label)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flush();
+    };
+
+    await click("Gemini options");
+    await click("Custom");
+    expect(container.textContent).not.toContain("Thinking effort");
+    await click("type a model");
+    await click("Create Task");
+
+    expect(mockIssuesApi.create).toHaveBeenCalledWith(
+      "company-1",
+      expect.objectContaining({
+        assigneeAdapterOverrides: { adapterConfig: { model: "typed-task-model" } },
+      }),
+    );
 
     act(() => root.unmount());
   });

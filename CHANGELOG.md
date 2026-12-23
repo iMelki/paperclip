@@ -1,5 +1,13 @@
 # Changelog
 
+- The model pickers now offer the models that the local Codex, Claude Code, and
+  Grok clients save on the Paperclip host. No API key is necessary. Models that
+  Codex or Grok hide are left out. The built-in Claude, Gemini, and Grok lists
+  have the current model ids. The new-task and task-property pickers accept a
+  typed model name, and built-in agent setup no longer rejects a model that is
+  not in the list. A task can now set its own model for Gemini and Grok agents.
+  `PAPERCLIP_ADAPTER_MODELS` also applies to "Refresh models".
+
 - A company owner or admin can now release tasks that a manual GitHub Project
   board import created to stock repository sync:
   `POST /api/plugins/{pluginId}/companies/{companyId}/github-board/release-tasks`

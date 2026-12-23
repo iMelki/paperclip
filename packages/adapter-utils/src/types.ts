@@ -212,6 +212,11 @@ export interface AdapterModel {
   label: string;
 }
 
+/** Optional scope for model listing. An adapter can ignore it. */
+export interface AdapterModelContext {
+  companyId?: string;
+}
+
 export type AdapterModelProfileKey = "cheap";
 
 export interface AdapterModelProfileDefinition {
@@ -435,7 +440,7 @@ export interface ServerAdapterModule {
   sessionManagement?: import("./session-compaction.js").AdapterSessionManagement;
   supportsLocalAgentJwt?: boolean;
   models?: AdapterModel[];
-  listModels?: () => Promise<AdapterModel[]>;
+  listModels?: (context?: AdapterModelContext) => Promise<AdapterModel[]>;
   modelProfiles?: AdapterModelProfileDefinition[];
   listModelProfiles?: () => Promise<AdapterModelProfileDefinition[]>;
   /**
@@ -444,7 +449,7 @@ export interface ServerAdapterModule {
    * so the UI can fetch newly released models without waiting for cache expiry
    * or a Paperclip code update.
    */
-  refreshModels?: () => Promise<AdapterModel[]>;
+  refreshModels?: (context?: AdapterModelContext) => Promise<AdapterModel[]>;
   agentConfigurationDoc?: string;
   /**
    * Optional lifecycle hook when an agent is approved/hired (join-request or hire_agent approval).

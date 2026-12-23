@@ -23,6 +23,7 @@ export type {
   AdapterSkillContext,
   AdapterSessionCodec,
   AdapterModel,
+  AdapterModelContext,
   AdapterModelProfileKey,
   AdapterModelProfileDefinition,
   HireApprovedPayload,

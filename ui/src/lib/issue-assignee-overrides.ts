@@ -1,8 +1,15 @@
 export const ISSUE_OVERRIDE_ADAPTER_TYPES = new Set([
   "claude_local",
   "codex_local",
+  "gemini_local",
+  "grok_local",
   "opencode_local",
 ]);
+
+/** Adapters that read a per-task thinking effort. Gemini and Grok get the model only. */
+export function supportsIssueThinkingEffort(adapterType: string | null | undefined) {
+  return adapterType === "claude_local" || adapterType === "codex_local" || adapterType === "opencode_local";
+}
 
 export type IssueModelLane = "primary" | "cheap" | "custom";
 

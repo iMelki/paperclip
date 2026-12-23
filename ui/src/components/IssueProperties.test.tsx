@@ -1950,6 +1950,50 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
+  it("saves a typed task model for a Grok assignee and offers no thinking effort", async () => {
+    const onUpdate = vi.fn();
+    mockAgentsApi.list.mockResolvedValue([
+      {
+        id: "agent-1",
+        name: "Grok Engineer",
+        role: "engineer",
+        title: null,
+        status: "active",
+        adapterType: "grok_local",
+        icon: null,
+      },
+    ]);
+    mockAgentsApi.adapterModels.mockResolvedValue([{ id: "grok-4.7", label: "Grok 4.7" }]);
+
+    const root = renderProperties(container, {
+      issue: createIssue({ assigneeAgentId: "agent-1", assigneeAdapterOverrides: { adapterConfig: {} } }),
+      childIssues: [],
+      onUpdate,
+    });
+
+    let input: HTMLInputElement | null = null;
+    await waitForAssertion(() => {
+      input = container.querySelector('input[placeholder="Search models..."]');
+      expect(input).not.toBeNull();
+    });
+    expect(container.textContent).not.toContain("Thinking effort");
+
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(input, "grok-9-typed");
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+
+    expect(onUpdate).toHaveBeenCalledWith({
+      assigneeAdapterOverrides: { adapterConfig: { model: "grok-9-typed" } },
+    });
+
+    act(() => root.unmount());
+  });
+
   it("clears existing assignee adapter overrides from the properties pane", async () => {
     const onUpdate = vi.fn();
     mockAgentsApi.list.mockResolvedValue([

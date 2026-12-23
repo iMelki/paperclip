@@ -41,9 +41,12 @@ describe("server adapter registry", () => {
     unregisterServerAdapter("hermes_gateway");
     unregisterServerAdapter("claude_local");
     setOverridePaused("claude_local", false);
+    // Keep the saved Claude catalog on this host out of these assertions.
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "/nonexistent-paperclip-test-home");
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     unregisterServerAdapter("external_test");
     unregisterServerAdapter("hermes_local");
     unregisterServerAdapter("hermes_gateway");

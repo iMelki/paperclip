@@ -9,7 +9,13 @@ import type { Agent, Environment, UserSecretDefinition } from "@paperclipai/shar
 import { getEnvironmentCapabilities } from "@paperclipai/shared";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ToastProvider } from "../context/ToastContext";
-import { AgentConfigForm, AdapterLoginPanel, ModelDropdown, type AdapterLoginDescriptor } from "./AgentConfigForm";
+import {
+  AgentConfigForm,
+  AdapterLoginPanel,
+  ModelDropdown,
+  supportsAdapterModelRefresh,
+  type AdapterLoginDescriptor,
+} from "./AgentConfigForm";
 import { defaultCreateValues } from "./agent-config-defaults";
 import { buildNewAgentHirePayload } from "../lib/new-agent-hire-payload";
 import { ApiError } from "../api/client";
@@ -2969,5 +2975,11 @@ describe("ModelDropdown model order", () => {
     await act(async () => { manual!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange).toHaveBeenCalledWith("operator-custom-next");
+  });
+});
+
+describe("supportsAdapterModelRefresh", () => {
+  it("offers Refresh models for Grok", () => {
+    expect(supportsAdapterModelRefresh("grok_local")).toBe(true);
   });
 });
