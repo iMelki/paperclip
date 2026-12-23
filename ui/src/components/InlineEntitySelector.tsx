@@ -84,7 +84,7 @@ export const InlineEntitySelector = forwardRef<HTMLButtonElement, InlineEntitySe
       const term = typed.toLowerCase();
       if (!term) return allOptions;
       const matches = allOptions.filter((option) => {
-        const haystack = `${option.label} ${option.searchText ?? ""}`.toLowerCase();
+        const haystack = `${option.label} ${option.searchText ?? ""} ${creatable ? option.id : ""}`.toLowerCase();
         return haystack.includes(term);
       });
       if (!creatable) return matches;
@@ -104,9 +104,12 @@ export const InlineEntitySelector = forwardRef<HTMLButtonElement, InlineEntitySe
 
     useEffect(() => {
       if (!open) return;
-      const selectedIndex = filteredOptions.findIndex((option) => option.id === value);
+      // While searching, a creatable picker keeps row 0, which holds the typed name.
+      const selectedIndex = creatable && query.trim()
+        ? 0
+        : filteredOptions.findIndex((option) => option.id === value);
       setHighlightedIndexValue(selectedIndex >= 0 ? selectedIndex : 0);
-    }, [filteredOptions, open, setHighlightedIndexValue, value]);
+    }, [creatable, filteredOptions, open, query, setHighlightedIndexValue, value]);
 
     const commitSelection = (index: number, moveNext: boolean) => {
       const option = filteredOptions[index] ?? filteredOptions[0];

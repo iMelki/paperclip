@@ -1994,6 +1994,51 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
+  it.each([
+    ["clears", "Gemini Engineer", { assigneeAdapterOverrides: null }],
+    ["keeps", "Claude Reviewer", {}],
+  ])("%s the task model when the assignee changes to %s", async (_verb, nextName, overridePatch) => {
+    const onUpdate = vi.fn();
+    mockAgentsApi.list.mockResolvedValue(
+      [
+        ["agent-1", "Claude Engineer", "claude_local"],
+        ["agent-2", "Gemini Engineer", "gemini_local"],
+        ["agent-3", "Claude Reviewer", "claude_local"],
+      ].map(([id, name, adapterType]) => ({
+        id,
+        name,
+        role: "engineer",
+        title: null,
+        status: "active",
+        adapterType,
+        icon: null,
+      })),
+    );
+    const root = renderProperties(container, {
+      issue: createIssue({
+        assigneeAgentId: "agent-1",
+        assigneeAdapterOverrides: { adapterConfig: { model: "claude-opus-5" } },
+      }),
+      childIssues: [],
+      onUpdate,
+    });
+    await flush();
+
+    await act(async () => {
+      findRowTrigger(container, "Assignee")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const findOption = () =>
+      Array.from(document.body.querySelectorAll("button")).find((button) => button.textContent?.includes(nextName));
+    await waitForAssertion(() => expect(findOption()).not.toBeUndefined());
+    await act(async () => {
+      findOption()!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const nextId = nextName === "Gemini Engineer" ? "agent-2" : "agent-3";
+    expect(onUpdate).toHaveBeenCalledWith({ assigneeAgentId: nextId, assigneeUserId: null, ...overridePatch });
+    act(() => root.unmount());
+  });
+
   it("clears existing assignee adapter overrides from the properties pane", async () => {
     const onUpdate = vi.fn();
     mockAgentsApi.list.mockResolvedValue([

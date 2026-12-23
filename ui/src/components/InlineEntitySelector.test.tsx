@@ -226,6 +226,7 @@ describe("InlineEntitySelector", () => {
     value?: string;
     typed?: string;
     optionIds?: string[];
+    options?: Array<{ id: string; label: string }>;
     onChange: (id: string) => void;
   }) {
     const root = createRoot(container);
@@ -234,7 +235,7 @@ describe("InlineEntitySelector", () => {
         <InlineEntitySelector
           value={props.value ?? ""}
           creatable={props.creatable}
-          options={(props.optionIds ?? ["model-one"]).map((id) => ({ id, label: id }))}
+          options={props.options ?? (props.optionIds ?? ["model-one"]).map((id) => ({ id, label: id }))}
           placeholder="Default model"
           noneLabel="Default model"
           searchPlaceholder="Search models..."
@@ -297,6 +298,61 @@ describe("InlineEntitySelector", () => {
     });
 
     expect(onChange).toHaveBeenCalledWith(expected);
+    act(() => root.unmount());
+  });
+
+  // A chosen model whose name contains the typed text must not keep the highlight.
+  it.each([
+    ["Enter", "listed", ["claude-opus-5-5", "claude-opus-5"]],
+    ["Tab", "listed", ["claude-opus-5-5", "claude-opus-5"]],
+    ["Enter", "unlisted", ["claude-opus-5-5"]],
+    ["Tab", "unlisted", ["claude-opus-5-5"]],
+  ])("on %s, takes the typed %s name over the chosen model", async (key, _kind, optionIds) => {
+    const onChange = vi.fn();
+    const { root, input } = await openAndType({
+      creatable: true,
+      value: "claude-opus-5-5",
+      typed: "claude-opus-5",
+      optionIds,
+      onChange,
+    });
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+
+    expect(onChange).toHaveBeenCalledWith("claude-opus-5");
+    act(() => root.unmount());
+  });
+
+  it("keeps the chosen option highlighted while searching unless creatable", async () => {
+    const onChange = vi.fn();
+    const { root, input } = await openAndType({
+      value: "model-b",
+      typed: "model",
+      optionIds: ["model-a", "model-b"],
+      onChange,
+    });
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+
+    expect(onChange).toHaveBeenCalledWith("model-b");
+    act(() => root.unmount());
+  });
+
+  it("finds a listed model by its id when creatable", async () => {
+    const onChange = vi.fn();
+    const { root } = await openAndType({
+      creatable: true,
+      typed: "claude-new-9",
+      options: [{ id: "claude-new-9", label: "Claude New 9" }],
+      onChange,
+    });
+
+    expect(document.body.textContent).toContain("Claude New 9");
+    expect(document.body.textContent).not.toContain('Use "claude-new-9"');
     act(() => root.unmount());
   });
 });

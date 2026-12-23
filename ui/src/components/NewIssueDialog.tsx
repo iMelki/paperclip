@@ -946,6 +946,8 @@ export function NewIssueDialog() {
 
   useEffect(() => {
     if (!supportsAssigneeOverrides) {
+      // Until the agent list arrives, the type of a restored assignee is unknown.
+      if (!agents) return;
       setAssigneeOptionsOpen(false);
       setAssigneeModelLane("primary");
       setAssigneeModelOverride("");
@@ -967,6 +969,7 @@ export function NewIssueDialog() {
       setAssigneeThinkingEffort("");
     }
   }, [
+    agents,
     supportsAssigneeOverrides,
     assigneeAdapterType,
     assigneeThinkingEffort,
@@ -1520,6 +1523,11 @@ export function NewIssueDialog() {
                     trackRecentAssignee(nextAssignee.assigneeAgentId);
                   }
                   setAssigneeValue(value);
+                  // A task model belongs to one agent type.
+                  const nextAgent = agents?.find((agent) => agent.id === nextAssignee.assigneeAgentId);
+                  if ((nextAgent?.adapterType ?? null) !== assigneeAdapterType) {
+                    setAssigneeModelOverride("");
+                  }
                   const hasAssignee = Boolean(nextAssignee.assigneeAgentId || nextAssignee.assigneeUserId);
                   if (hasAssignee && status === "backlog") {
                     setStatus("todo");

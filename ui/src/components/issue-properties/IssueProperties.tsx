@@ -826,7 +826,14 @@ export function IssueProperties({
   };
   const applyAssignee = (next: { assigneeAgentId: string | null; assigneeUserId: string | null }, track?: () => void) => {
     track?.();
-    onUpdate(next);
+    // A task model belongs to one agent type, so drop it when the type changes.
+    const nextType = agents?.find((agent) => agent.id === next.assigneeAgentId)?.adapterType ?? null;
+    if (assigneeAdapterType && nextType !== assigneeAdapterType && assigneeOverrideAdapterConfig.model) {
+      const { model: _model, ...adapterConfig } = assigneeOverrideAdapterConfig;
+      onUpdate({ ...next, assigneeAdapterOverrides: buildAssigneeOverrideWithConfig(adapterConfig) });
+    } else {
+      onUpdate(next);
+    }
     closeAssigneePicker();
   };
   /** Apply a selection immediately, or stage it for confirmation while a run is live. */
