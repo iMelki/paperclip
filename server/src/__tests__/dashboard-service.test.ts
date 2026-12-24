@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, costEvents, createDb, heartbeatRuns } from "@paperclipai/db";
 import {
@@ -6,8 +7,12 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { captureClientQueries, explainGenericPlan, explainGenericPlanTree, flattenRawPlan } from "./helpers/query-plan.js";
+import { budgetService } from "../services/budgets.ts";
 import { dashboardService, getUtcMonthStart } from "../services/dashboard.ts";
+import { selectDashboardRunIds } from "../services/dashboard-run-selection.ts";
 
+import { approvals, budgetIncidents, budgetPolicies, issues, projects } from "@paperclipai/db";
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
@@ -49,13 +54,226 @@ describeEmbeddedPostgres("dashboard service", () => {
 
   afterEach(async () => {
     await db.delete(costEvents);
+    await db.delete(budgetIncidents);
+    await db.delete(budgetPolicies);
+    await db.delete(costEvents);
+    await db.delete(approvals);
     await db.delete(heartbeatRuns);
+    await db.delete(issues);
+    await db.delete(projects);
     await db.delete(agents);
     await db.delete(companies);
   });
 
   afterAll(async () => {
     await tempDb?.cleanup();
+  });
+
+  it("selects distinct task cards before limiting and keeps taskless runs separate", async () => {
+    const companyId = randomUUID();
+    const otherCompanyId = randomUUID();
+    const agentId = randomUUID();
+    const otherAgentId = randomUUID();
+    const repeatedIssueId = randomUUID();
+    const otherIssueId = randomUUID();
+    const activeRunId = randomUUID();
+    const otherTaskRunId = randomUUID();
+    const tasklessRunId = randomUUID();
+
+    await db.insert(companies).values([
+      { id: companyId, name: "Dashboard cards", issuePrefix: "CARDS" },
+      { id: otherCompanyId, name: "Other company", issuePrefix: "OTHER" },
+    ]);
+    await db.insert(agents).values([
+      { id: agentId, companyId, name: "Builder", role: "engineer", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+      { id: otherAgentId, companyId: otherCompanyId, name: "Other", role: "engineer", adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, permissions: {} },
+    ]);
+    await db.insert(heartbeatRuns).values([
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: randomUUID(), companyId, agentId, status: "succeeded",
+        contextSnapshot: { issueId: repeatedIssueId },
+        createdAt: new Date(`2026-04-10T10:0${index}:00.000Z`),
+      })),
+      { id: activeRunId, companyId, agentId, status: "running", contextSnapshot: { issueId: repeatedIssueId }, createdAt: new Date("2026-04-10T08:00:00.000Z") },
+      { id: otherTaskRunId, companyId, agentId, status: "succeeded", contextSnapshot: { issueId: otherIssueId }, createdAt: new Date("2026-04-10T09:04:00.000Z") },
+      { id: tasklessRunId, companyId, agentId, status: "succeeded", createdAt: new Date("2026-04-10T09:03:00.000Z") },
+      { id: randomUUID(), companyId: otherCompanyId, agentId: otherAgentId, status: "running", contextSnapshot: { issueId: otherIssueId }, createdAt: new Date("2026-04-10T11:00:00.000Z") },
+    ]);
+
+    expect(await selectDashboardRunIds(db, companyId, 3)).toEqual([
+      activeRunId, otherTaskRunId, tasklessRunId,
+    ]);
+  });
+
+  it("collapses task cards on native issue id before context issue or task id", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const nativeIssueId = randomUUID();
+    const staleContextIssueId = randomUUID();
+    const taskId = randomUUID();
+    const otherIssueId = randomUUID();
+    const activeNativeRunId = randomUUID();
+    const newerNativeRunId = randomUUID();
+    const newerTaskRunId = randomUUID();
+    const olderTaskRunId = randomUUID();
+    const otherIssueRunId = randomUUID();
+
+    await db.insert(companies).values({ id: companyId, name: "Native cards", issuePrefix: "NAT" });
+    await db.insert(agents).values({
+      id: agentId, companyId, name: "Builder", role: "engineer", adapterType: "codex_local",
+      adapterConfig: {}, runtimeConfig: {}, permissions: {},
+    });
+    await db.insert(heartbeatRuns).values([
+      {
+        id: activeNativeRunId, companyId, agentId, status: "running", nativeIssueId,
+        contextSnapshot: { taskId: randomUUID() },
+        createdAt: new Date("2026-04-10T08:00:00.000Z"),
+      },
+      {
+        // Sorts ahead of the distinct issue. Without nativeIssueId this occupies a slot.
+        id: newerNativeRunId, companyId, agentId, status: "succeeded", nativeIssueId,
+        contextSnapshot: { issueId: staleContextIssueId },
+        createdAt: new Date("2026-04-10T09:40:00.000Z"),
+      },
+      {
+        // Sorts ahead of the older run for the same task. Without taskId both are kept.
+        id: newerTaskRunId, companyId, agentId, status: "succeeded",
+        contextSnapshot: { taskId },
+        createdAt: new Date("2026-04-10T09:35:00.000Z"),
+      },
+      {
+        id: olderTaskRunId, companyId, agentId, status: "succeeded",
+        contextSnapshot: { taskId },
+        createdAt: new Date("2026-04-10T09:20:00.000Z"),
+      },
+      {
+        id: otherIssueRunId, companyId, agentId, status: "succeeded",
+        contextSnapshot: { issueId: otherIssueId },
+        createdAt: new Date("2026-04-10T09:10:00.000Z"),
+      },
+    ]);
+
+    expect(await selectDashboardRunIds(db, companyId, 3)).toEqual([
+      activeNativeRunId, newerTaskRunId, otherIssueRunId,
+    ]);
+  });
+
+  it("collapses task cards on the bound issue id before context ids", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const boundIssueId = randomUUID();
+    const otherIssueId = randomUUID();
+    const boundRunId = randomUUID();
+    const contextRunId = randomUUID();
+    const otherIssueRunId = randomUUID();
+
+    await db.insert(companies).values({ id: companyId, name: "Bound cards", issuePrefix: "BND" });
+    await db.insert(agents).values({
+      id: agentId, companyId, name: "Builder", role: "engineer", adapterType: "codex_local",
+      adapterConfig: {}, runtimeConfig: {}, permissions: {},
+    });
+    await db.insert(issues).values({ id: boundIssueId, companyId, title: "Bound task" });
+    await db.insert(heartbeatRuns).values([
+      {
+        // Bound to the issue, with a stale context id. Without issueId this occupies two slots.
+        id: boundRunId, companyId, agentId, status: "succeeded", scopeKind: "issue", issueId: boundIssueId,
+        contextSnapshot: { issueId: randomUUID() },
+        createdAt: new Date("2026-04-10T09:40:00.000Z"),
+      },
+      {
+        id: contextRunId, companyId, agentId, status: "succeeded",
+        contextSnapshot: { issueId: boundIssueId },
+        createdAt: new Date("2026-04-10T09:30:00.000Z"),
+      },
+      {
+        id: otherIssueRunId, companyId, agentId, status: "succeeded",
+        contextSnapshot: { issueId: otherIssueId },
+        createdAt: new Date("2026-04-10T09:10:00.000Z"),
+      },
+    ]);
+
+    expect(await selectDashboardRunIds(db, companyId, 2)).toEqual([boundRunId, otherIssueRunId]);
+  });
+
+  it("short-circuits recent history in 1 CTE query when active runs satisfy limit and falls back cleanly on dense repeats under force_generic_plan", async () => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const repeatedIssueId = randomUUID();
+    const olderIssueOne = randomUUID();
+    const olderIssueTwo = randomUUID();
+    const activeIds = [randomUUID(), randomUUID(), randomUUID()];
+
+    await db.insert(companies).values({ id: companyId, name: "Fast dashboard selection", issuePrefix: "FDS" });
+    await db.insert(agents).values({
+      id: agentId, companyId, name: "Builder", role: "engineer", adapterType: "codex_local",
+      adapterConfig: {}, runtimeConfig: {}, permissions: {},
+    });
+
+    const t0 = new Date("2026-04-10T06:00:00.000Z").getTime();
+    let newestRepeatedId = "";
+    const olderOneRunId = randomUUID();
+    const olderTwoRunId = randomUUID();
+    await db.insert(heartbeatRuns).values([
+      {
+        id: olderTwoRunId,
+        companyId,
+        agentId,
+        status: "succeeded",
+        nativeIssueId: olderIssueTwo,
+        createdAt: new Date(t0),
+      },
+      {
+        id: olderOneRunId,
+        companyId,
+        agentId,
+        status: "succeeded",
+        nativeIssueId: olderIssueOne,
+        createdAt: new Date(t0 + 1_000),
+      },
+      ...Array.from({ length: 130 }, (_, idx) => {
+        const id = randomUUID();
+        if (idx === 129) newestRepeatedId = id;
+        return {
+          id,
+          companyId,
+          agentId,
+          status: "succeeded",
+          nativeIssueId: repeatedIssueId,
+          contextSnapshot: { issueId: repeatedIssueId, largeField: "x".repeat(512) },
+          createdAt: new Date(t0 + 2_000 + idx * 1_000),
+        };
+      }),
+      ...activeIds.map((id, idx) => ({
+        id,
+        companyId,
+        agentId,
+        status: idx === 0 ? "running" : "queued",
+        nativeIssueId: randomUUID(),
+        createdAt: new Date(t0 + 200_000 + idx * 1_000),
+      })),
+    ]);
+    await db.execute(sql`analyze heartbeat_runs;`);
+
+    const activeSatisfied = await captureClientQueries(db, () => selectDashboardRunIds(db, companyId, 3));
+    expect(activeSatisfied.result).toEqual([activeIds[2], activeIds[1], activeIds[0]]);
+    expect(activeSatisfied.queries).toHaveLength(1);
+    expect(activeSatisfied.queries[0]!.query).toContain("'queued', 'running'");
+
+    const genericNodes = await explainGenericPlan(db, activeSatisfied.queries[0]!);
+    // The recent-history branch short-circuits (0 loops) when active runs already reach `limit`.
+    expect(genericNodes.some((node) => node.loops === 0)).toBe(true);
+
+    // When limit=6 exceeds the 3 active tasks and the initial adaptive window (100) only sees 1 repeated task,
+    // fallback widens to MAX_CANDIDATES_PER_POOL (1000) to find the older distinct tasks.
+    const fallbackResult = await selectDashboardRunIds(db, companyId, 6);
+    expect(fallbackResult).toEqual([
+      activeIds[2],
+      activeIds[1],
+      activeIds[0],
+      newestRepeatedId,
+      olderOneRunId,
+      olderTwoRunId,
+    ]);
   });
 
   it("aggregates the full 14-day run activity window without recent-run truncation", async () => {
@@ -224,7 +442,31 @@ describeEmbeddedPostgres("dashboard service", () => {
       { ...base, id: trueFailure, status: "failed", errorCode: "provider_quota" },
     ]);
 
-    const summary = await dashboardService(db).summary(companyId);
+    const planDb = createDb(tempDb!.connectionString, { maxConnections: 1 });
+    let summary!: Awaited<ReturnType<ReturnType<typeof dashboardService>["summary"]>>;
+    try {
+      const captured = await captureClientQueries(planDb, () => dashboardService(planDb).summary(companyId));
+      summary = captured.result;
+
+      const companyQuery = captured.queries.find((entry) => entry.query.includes('from "companies"'));
+      expect(companyQuery?.query).toContain('"budget_monthly_cents"');
+      expect(companyQuery?.query).not.toContain('"issue_prefix"');
+
+      const runActivityQuery = captured.queries.find((entry) => entry.query.includes("recovered_runs"));
+      expect(runActivityQuery).toBeDefined();
+
+      const planTree = await explainGenericPlanTree(planDb, runActivityQuery!);
+      const recursiveUnion = flattenRawPlan(planTree).find((node) => node["Node Type"] === "Recursive Union");
+      expect(recursiveUnion).toBeDefined();
+
+      const scannedCtes = flattenRawPlan(recursiveUnion!)
+        .filter((node) => node["Node Type"] === "CTE Scan")
+        .map((node) => String(node["CTE Name"] ?? ""));
+      expect(scannedCtes).toContain("retry_edges");
+      expect(scannedCtes).not.toContain("window_runs");
+    } finally {
+      await planDb.$client.end();
+    }
     const bucket = summary.runActivity.find((b) => b.date === utcDateKey(day));
 
     expect(bucket).toMatchObject({

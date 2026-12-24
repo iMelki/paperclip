@@ -1,6 +1,13 @@
-import { asc, desc, eq, isNull, ne, sql, and } from "drizzle-orm";
+import { notifyPluginAvailability } from "./delivery-work-notifications.js";
+import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
+import { isDeepStrictEqual } from "node:util";
+import { writePluginJobChange } from "./plugin-job-work-notifications.js";
+import { asc, desc, eq, inArray, isNull, ne, sql, and } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
+  activityLog,
+  companySkills,
+  pluginManagedResources,
   plugins,
   pluginConfig,
   pluginCompanySettings,
@@ -44,6 +51,15 @@ function pluginMutationCondition(id: string, expected?: PluginMutationSnapshot) 
     ? and(eq(plugins.id, id), eq(plugins.status, expected.status), eq(plugins.manifestJson, expected.manifest))
     : eq(plugins.id, id);
 }
+import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
+import { invalidateMcpBrokerIdentityCache } from "./mcp-broker-plugin.js";
+import { getRegisteredPluginWorkerManager } from "./plugin-worker-registry.js";
+import { TERMINAL_WORKSPACE_PLUGIN_HINT } from "./terminal-workspace-work.js";
+import { announcePluginManifestChange } from "./plugin-manifest-revision.js";
+
+function sameBundledPluginRegistration(existing: typeof plugins.$inferSelect, packageName: string, manifest: PaperclipPluginManifestV1): boolean {
+  return existing.pluginKey === manifest.id && existing.packageName === packageName && existing.version === manifest.version && isDeepStrictEqual(existing.manifestJson, manifest);
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -81,8 +97,8 @@ export function pluginRegistryService(db: Db) {
   // Internal helpers
   // -----------------------------------------------------------------------
 
-  async function getById(id: string) {
-    return db
+  async function getById(id: string, database: Db = db) {
+    return database
       .select()
       .from(plugins)
       .where(eq(plugins.id, id))
@@ -95,6 +111,33 @@ export function pluginRegistryService(db: Db) {
       .from(plugins)
       .where(eq(plugins.pluginKey, pluginKey))
       .then((rows) => rows[0] ?? null);
+  }
+
+  async function writeWorkspaceProviderChange<T>(reconsiderWorkspaces: boolean, write: (database: Db) => Promise<T>): Promise<T> {
+    return db.transaction(async tx => {
+      await notifyExternalObjectRefresh(tx);
+      await notifyPluginAvailability(tx);
+      if (reconsiderWorkspaces) await notifyDeliveryWork(tx, DELIVERY_QUEUES.terminalWorkspaces, TERMINAL_WORKSPACE_PLUGIN_HINT);
+      return write(tx as unknown as Db);
+    });
+  }
+
+  // Only an explicit manifest change or uninstall withdraws a managed
+  // skill. Keep its version and binding for pinned runs and reinstalls.
+  async function reconcileSkillDeclarations(database: Pick<Db, "select" | "update">, pluginId: string, manifest?: PaperclipPluginManifestV1) {
+    const keys = manifest?.skills?.map(skill => skill.skillKey) ?? [];
+    const declared = keys.length ? inArray(pluginManagedResources.resourceKey, keys) : sql`false`;
+    await database.update(companySkills).set({
+      metadata: sql`case when ${declared} then ${companySkills.metadata} - 'skillSourceState'
+        else coalesce(${companySkills.metadata}, '{}'::jsonb) || '{"skillSourceState":"removed"}'::jsonb end`,
+      updatedAt: new Date(),
+    }).from(pluginManagedResources).where(and(
+      eq(pluginManagedResources.pluginId, pluginId),
+      eq(pluginManagedResources.companyId, companySkills.companyId),
+      eq(pluginManagedResources.resourceKind, "skill"),
+      eq(pluginManagedResources.resourceId, companySkills.id),
+      sql`(${declared}) = coalesce(${companySkills.metadata}->>'skillSourceState' = 'removed', false)`,
+    ));
   }
 
   async function nextInstallOrder(): Promise<number> {
@@ -112,11 +155,13 @@ export function pluginRegistryService(db: Db) {
     // ----- Read -----------------------------------------------------------
 
     /** List all registered plugins ordered by install order. */
-    list: () =>
-      db
-        .select()
-        .from(plugins)
-        .orderBy(asc(plugins.installOrder)),
+    list: (filter?: { sandboxProviderDriverKey: string }) => {
+      const query = db.select().from(plugins);
+      const driverKey = filter?.sandboxProviderDriverKey;
+      return (driverKey === undefined ? query : query.where(sql`${plugins.manifestJson} @> ${JSON.stringify({
+        environmentDrivers: [{ driverKey, kind: "sandbox_provider" }],
+      })}::jsonb`)).orderBy(asc(plugins.installOrder));
+    },
 
     /**
      * List installed plugins (excludes soft-deleted/uninstalled).
@@ -152,37 +197,33 @@ export function pluginRegistryService(db: Db) {
      * manifest from the package.  This method persists the plugin row and
      * assigns the next install order.
      */
-    install: async (input: InstallPlugin, manifest: PaperclipPluginManifestV1) => {
+    install: async (input: InstallPlugin, manifest: PaperclipPluginManifestV1, options: { idempotent?: boolean } = {}) => {
       const existing = await getByKey(manifest.id);
       if (existing) {
         if (existing.status !== "uninstalled") {
+          if (options.idempotent && sameBundledPluginRegistration(existing, input.packageName, manifest)) return existing;
           throw conflict(`Plugin already installed: ${manifest.id}`);
         }
 
         // Reinstall after soft-delete: reactivate the existing row so plugin-scoped
         // data and references remain stable across uninstall/reinstall cycles.
-        return db
-          .update(plugins)
-          .set({
+        return db.transaction(async tx => {
+          const [row] = await tx.update(plugins).set({
             packageName: input.packageName,
-            packagePath: input.packagePath ?? null,
-            version: manifest.version,
-            apiVersion: manifest.apiVersion,
-            categories: manifest.categories,
-            manifestJson: manifest,
-            status: "installed" as PluginStatus,
-            lastError: null,
-            updatedAt: new Date(),
-          })
-          .where(eq(plugins.id, existing.id))
-          .returning()
-          .then((rows) => rows[0] ?? null);
+            packagePath: options.idempotent ? existing.packagePath : input.packagePath ?? null,
+            version: manifest.version, apiVersion: manifest.apiVersion, categories: manifest.categories,
+            manifestJson: manifest, status: "installed", lastError: null, updatedAt: new Date(),
+          }).where(eq(plugins.id, existing.id)).returning();
+          await reconcileSkillDeclarations(tx, existing.id, manifest);
+          return row ?? null;
+        })
+          .finally(announcePluginManifestChange);
       }
 
       const installOrder = await nextInstallOrder();
 
       try {
-        const rows = await db
+        const insertion = db
           .insert(plugins)
           .values({
             pluginKey: manifest.id,
@@ -194,9 +235,15 @@ export function pluginRegistryService(db: Db) {
             status: "installed" as PluginStatus,
             installOrder,
             packagePath: input.packagePath ?? null,
-          })
-          .returning();
-        return rows[0];
+          });
+        const rows = await (options.idempotent
+          ? insertion.onConflictDoNothing({ target: plugins.pluginKey })
+          : insertion).returning();
+        announcePluginManifestChange();
+        if (rows[0]) return rows[0];
+        const concurrent = await getByKey(manifest.id);
+        if (concurrent && concurrent.status !== "uninstalled" && sameBundledPluginRegistration(concurrent, input.packageName, manifest)) return concurrent;
+        throw conflict(`Plugin registration differs from the current image: ${manifest.id}`);
       } catch (error) {
         if (isPluginKeyConflict(error)) {
           throw conflict(`Plugin already installed: ${manifest.id}`);
@@ -216,6 +263,7 @@ export function pluginRegistryService(db: Db) {
       data: {
         packageName?: string;
         packagePath?: string | null;
+        status?: "upgrade_pending";
         version?: string;
         manifest?: PaperclipPluginManifestV1;
       },
@@ -229,6 +277,10 @@ export function pluginRegistryService(db: Db) {
       };
       if (data.packageName !== undefined) setClause.packageName = data.packageName;
       if (data.packagePath !== undefined) setClause.packagePath = data.packagePath;
+      if (data.status !== undefined) {
+        setClause.status = data.status;
+        setClause.lastError = null;
+      }
       if (data.version !== undefined) setClause.version = data.version;
       if (data.manifest !== undefined) {
         setClause.manifestJson = data.manifest;
@@ -236,15 +288,14 @@ export function pluginRegistryService(db: Db) {
         setClause.categories = data.manifest.categories;
       }
 
-      return db
-        .update(plugins)
-        .set(setClause)
-        .where(pluginMutationCondition(id, expected))
-        .returning()
-        .then((rows) => {
-          if (expected && rows.length === 0) throw conflict("Plugin activation hold changed; reload and review again.");
-          return rows[0] ?? null;
-        });
+      const workspaceProviderChanged = data.manifest !== undefined
+        && !isDeepStrictEqual(plugin.manifestJson.workspaceProvider, data.manifest.workspaceProvider);
+      return writeWorkspaceProviderChange(workspaceProviderChanged, async database => {
+        const [row] = await database.update(plugins).set(setClause).where(pluginMutationCondition(id, expected)).returning();
+        if (expected && !row) throw conflict("Plugin activation hold changed; reload and review again.");
+        if (data.manifest) await reconcileSkillDeclarations(database, id, data.manifest);
+        return row ?? null;
+      }).finally(announcePluginManifestChange);
     },
 
     // ----- Status ---------------------------------------------------------
@@ -254,7 +305,9 @@ export function pluginRegistryService(db: Db) {
       const plugin = await getById(id);
       if (!plugin) throw notFound("Plugin not found");
 
-      return db
+      const workspaceProviderActivated = Boolean(plugin.manifestJson.workspaceProvider)
+        && plugin.status !== "ready" && input.status === "ready";
+      return writeWorkspaceProviderChange(workspaceProviderActivated, database => database
         .update(plugins)
         .set({
           status: input.status,
@@ -266,7 +319,43 @@ export function pluginRegistryService(db: Db) {
         .then((rows) => {
           if (expected && rows.length === 0) throw conflict("Plugin activation hold changed; reload and review again.");
           return rows[0] ?? null;
-        });
+        }));
+    },
+
+    /**
+     * Update status and error only while the row still has the expected status
+     * (and, when given, an error with the expected prefix). Returns null when a
+     * concurrent change such as a disable or an uninstall won.
+     */
+    updateStatusIf: async (id: string, expected: { status: string; lastErrorPrefix?: string }, input: UpdatePluginStatus) => {
+      const plugin = await getById(id);
+      if (!plugin || plugin.status !== expected.status) return null;
+      const workspaceProviderActivated = Boolean(plugin.manifestJson.workspaceProvider)
+        && plugin.status !== "ready" && input.status === "ready";
+      return writeWorkspaceProviderChange(workspaceProviderActivated, database => database
+        .update(plugins)
+        .set({ status: input.status, lastError: input.lastError ?? null, updatedAt: new Date() })
+        .where(and(eq(plugins.id, id), eq(plugins.status, expected.status as typeof plugin.status),
+          expected.lastErrorPrefix === undefined ? undefined
+            : sql`starts_with(${plugins.lastError}, ${expected.lastErrorPrefix})`))
+        .returning()
+        .then((rows) => rows[0] ?? null));
+    },
+
+    wasOperatorDisabled: async (pluginId: string): Promise<boolean> => {
+      const [disabled] = await db
+        .select({ id: activityLog.id })
+        .from(activityLog)
+        .where(
+          and(
+            eq(activityLog.entityType, "plugin"),
+            eq(activityLog.entityId, pluginId),
+            eq(activityLog.action, "plugin.disabled"),
+            inArray(activityLog.actorType, ["user", "system"]),
+          ),
+        )
+        .limit(1);
+      return Boolean(disabled);
     },
 
     // ----- Uninstall / Remove --------------------------------------------
@@ -282,25 +371,30 @@ export function pluginRegistryService(db: Db) {
       const plugin = await getById(id);
       if (!plugin) throw notFound("Plugin not found");
 
-      if (removeData) {
-        // Hard delete – plugin_config cascades via FK onDelete
+      return writePluginJobChange(db, async db => {
+        await notifyExternalObjectRefresh(db);
+        await db.select({ id: plugins.id }).from(plugins).where(eq(plugins.id, id)).for("update");
+        await reconcileSkillDeclarations(db, id);
+        if (removeData) {
+          // Hard delete – plugin_config cascades via FK onDelete
+          return db
+            .delete(plugins)
+            .where(eq(plugins.id, id))
+            .returning()
+            .then((rows) => rows[0] ?? null);
+        }
+
+        // Soft delete – mark as uninstalled
         return db
-          .delete(plugins)
+          .update(plugins)
+          .set({
+            status: "uninstalled" as PluginStatus,
+            updatedAt: new Date(),
+          })
           .where(eq(plugins.id, id))
           .returning()
           .then((rows) => rows[0] ?? null);
-      }
-
-      // Soft delete – mark as uninstalled
-      return db
-        .update(plugins)
-        .set({
-          status: "uninstalled" as PluginStatus,
-          updatedAt: new Date(),
-        })
-        .where(eq(plugins.id, id))
-        .returning()
-        .then((rows) => rows[0] ?? null);
+      }).finally(announcePluginManifestChange);
     },
 
     // ----- Config ---------------------------------------------------------
@@ -341,37 +435,43 @@ export function pluginRegistryService(db: Db) {
      * otherwise a new row is inserted.
      */
     upsertConfig: async (pluginId: string, companyId: string, input: UpsertPluginConfig) => {
-      const plugin = await getById(pluginId);
-      if (!plugin) throw notFound("Plugin not found");
+      return db.transaction(async tx => {
+        const db = tx as unknown as Db;
+        await notifyDeliveryWork(db, DELIVERY_QUEUES.pluginLifecycle);
+        await notifyPluginAvailability(db);
+        await notifyExternalObjectRefresh(db, companyId);
+        const plugin = await getById(pluginId, db);
+        if (!plugin) throw notFound("Plugin not found");
 
-      const existing = await db
-        .select()
-        .from(pluginConfig)
-        .where(and(eq(pluginConfig.pluginId, pluginId), eq(pluginConfig.companyId, companyId)))
-        .then((rows) => rows[0] ?? null);
-
-      if (existing) {
-        return db
-          .update(pluginConfig)
-          .set({
-            configJson: input.configJson,
-            lastError: null,
-            updatedAt: new Date(),
-          })
+        const existing = await db
+          .select()
+          .from(pluginConfig)
           .where(and(eq(pluginConfig.pluginId, pluginId), eq(pluginConfig.companyId, companyId)))
+          .then((rows) => rows[0] ?? null);
+
+        if (existing) {
+          return db
+            .update(pluginConfig)
+            .set({
+              configJson: input.configJson,
+              lastError: null,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(pluginConfig.pluginId, pluginId), eq(pluginConfig.companyId, companyId)))
+            .returning()
+            .then((rows) => rows[0]);
+        }
+
+        return db
+          .insert(pluginConfig)
+          .values({
+            pluginId,
+            companyId,
+            configJson: input.configJson,
+          })
           .returning()
           .then((rows) => rows[0]);
-      }
-
-      return db
-        .insert(pluginConfig)
-        .values({
-          pluginId,
-          companyId,
-          configJson: input.configJson,
-        })
-        .returning()
-        .then((rows) => rows[0]);
+      });
     },
 
     /**
@@ -379,38 +479,44 @@ export function pluginRegistryService(db: Db) {
      * If no config row exists yet one is created with the supplied values.
      */
     patchConfig: async (pluginId: string, companyId: string, input: PatchPluginConfig) => {
-      const plugin = await getById(pluginId);
-      if (!plugin) throw notFound("Plugin not found");
+      return db.transaction(async tx => {
+        const db = tx as unknown as Db;
+        await notifyDeliveryWork(db, DELIVERY_QUEUES.pluginLifecycle);
+        await notifyPluginAvailability(db);
+        await notifyExternalObjectRefresh(db, companyId);
+        const plugin = await getById(pluginId, db);
+        if (!plugin) throw notFound("Plugin not found");
 
-      const existing = await db
-        .select()
-        .from(pluginConfig)
-        .where(and(eq(pluginConfig.pluginId, pluginId), eq(pluginConfig.companyId, companyId)))
-        .then((rows) => rows[0] ?? null);
-
-      if (existing) {
-        const merged = { ...existing.configJson, ...input.configJson };
-        return db
-          .update(pluginConfig)
-          .set({
-            configJson: merged,
-            lastError: null,
-            updatedAt: new Date(),
-          })
+        const existing = await db
+          .select()
+          .from(pluginConfig)
           .where(and(eq(pluginConfig.pluginId, pluginId), eq(pluginConfig.companyId, companyId)))
+          .then((rows) => rows[0] ?? null);
+
+        if (existing) {
+          const merged = { ...existing.configJson, ...input.configJson };
+          return db
+            .update(pluginConfig)
+            .set({
+              configJson: merged,
+              lastError: null,
+              updatedAt: new Date(),
+            })
+            .where(and(eq(pluginConfig.pluginId, pluginId), eq(pluginConfig.companyId, companyId)))
+            .returning()
+            .then((rows) => rows[0]);
+        }
+
+        return db
+          .insert(pluginConfig)
+          .values({
+            pluginId,
+            companyId,
+            configJson: input.configJson,
+          })
           .returning()
           .then((rows) => rows[0]);
-      }
-
-      return db
-        .insert(pluginConfig)
-        .values({
-          pluginId,
-          companyId,
-          configJson: input.configJson,
-        })
-        .returning()
-        .then((rows) => rows[0]);
+      });
     },
 
     /**
@@ -464,27 +570,19 @@ export function pluginRegistryService(db: Db) {
       companyId: string,
       input: { enabled?: boolean; settingsJson: Record<string, unknown>; lastError?: string | null },
     ): Promise<PluginCompanySettings> => {
-      const plugin = await getById(pluginId);
-      if (!plugin) throw notFound("Plugin not found");
-
+      // Host-owned settings (trusted-loopback rules etc.) are never writable by the plugin path.
       const pluginAuthoredSettings = { ...input.settingsJson };
       delete pluginAuthoredSettings[PAPERCLIP_HOST_SETTINGS_KEY];
+      let mcpBrokerEnabledChanged = false;
+      const result = await db.transaction(async tx => {
+        const txDb = tx as unknown as Db;
+        await notifyDeliveryWork(txDb, DELIVERY_QUEUES.pluginLifecycle);
+        await notifyPluginAvailability(txDb);
+        await notifyExternalObjectRefresh(txDb, companyId);
+        const plugin = await getById(pluginId, txDb);
+        if (!plugin) throw notFound("Plugin not found");
 
-      return db.transaction(async (tx) => {
-        await tx
-          .insert(pluginCompanySettings)
-          .values({
-            pluginId,
-            companyId,
-            enabled: input.enabled ?? true,
-            settingsJson: pluginAuthoredSettings,
-            lastError: input.lastError ?? null,
-          })
-          .onConflictDoNothing({
-            target: [pluginCompanySettings.pluginId, pluginCompanySettings.companyId],
-          });
-
-        const existing = await tx
+        const existing = await txDb
           .select()
           .from(pluginCompanySettings)
           .where(and(
@@ -493,28 +591,55 @@ export function pluginRegistryService(db: Db) {
           ))
           .for("update")
           .then((rows) => rows[0] ?? null);
-        if (!existing) throw notFound("Plugin company settings not found");
 
-        const liveHostSettings = existing.settingsJson[PAPERCLIP_HOST_SETTINGS_KEY];
-        const nextSettings = liveHostSettings === undefined
-          ? pluginAuthoredSettings
-          : {
-              ...pluginAuthoredSettings,
-              [PAPERCLIP_HOST_SETTINGS_KEY]: liveHostSettings,
-            };
+        const wasEnabled = existing?.enabled ?? true;
+        const nextEnabled = input.enabled ?? existing?.enabled ?? true;
 
-        return tx
-          .update(pluginCompanySettings)
-          .set({
-            enabled: input.enabled ?? existing.enabled,
-            settingsJson: nextSettings,
+        if (plugin.manifestJson.workspaceProvider && existing?.enabled === false && input.enabled === true) {
+          await notifyDeliveryWork(txDb, DELIVERY_QUEUES.terminalWorkspaces, TERMINAL_WORKSPACE_PLUGIN_HINT);
+        }
+        if (plugin.manifestJson.capabilities?.includes("mcp.broker.provide") && wasEnabled !== nextEnabled) {
+          mcpBrokerEnabledChanged = true;
+          await notifyDeliveryWork(txDb, DELIVERY_QUEUES.mcpRevocationIndex, companyId);
+        }
+
+        if (existing) {
+          const liveHostSettings = existing.settingsJson[PAPERCLIP_HOST_SETTINGS_KEY];
+          const nextSettings = liveHostSettings === undefined
+            ? pluginAuthoredSettings
+            : { ...pluginAuthoredSettings, [PAPERCLIP_HOST_SETTINGS_KEY]: liveHostSettings };
+          return txDb
+            .update(pluginCompanySettings)
+            .set({
+              enabled: nextEnabled,
+              settingsJson: nextSettings,
+              lastError: input.lastError ?? null,
+              updatedAt: new Date(),
+            })
+            .where(eq(pluginCompanySettings.id, existing.id))
+            .returning()
+            .then((rows) => rows[0]) as Promise<PluginCompanySettings>;
+        }
+
+        return txDb
+          .insert(pluginCompanySettings)
+          .values({
+            pluginId,
+            companyId,
+            enabled: nextEnabled,
+            settingsJson: pluginAuthoredSettings,
             lastError: input.lastError ?? null,
-            updatedAt: new Date(),
           })
-          .where(eq(pluginCompanySettings.id, existing.id))
           .returning()
           .then((rows) => rows[0]) as Promise<PluginCompanySettings>;
       });
+      if (mcpBrokerEnabledChanged) {
+        const workerManager = getRegisteredPluginWorkerManager(db);
+        if (workerManager) {
+          invalidateMcpBrokerIdentityCache(workerManager, pluginId);
+        }
+      }
+      return result;
     },
 
     /**
@@ -579,6 +704,8 @@ export function pluginRegistryService(db: Db) {
       const conditions = [eq(pluginEntities.pluginId, pluginId)];
       if (query?.entityType) conditions.push(eq(pluginEntities.entityType, query.entityType));
       if (query?.externalId) conditions.push(eq(pluginEntities.externalId, query.externalId));
+      if (query?.scopeKind) conditions.push(eq(pluginEntities.scopeKind, query.scopeKind));
+      if (query?.scopeId) conditions.push(eq(pluginEntities.scopeId, query.scopeId));
 
       return db
         .select()
@@ -640,49 +767,31 @@ export function pluginRegistryService(db: Db) {
       pluginId: string,
       input: Omit<typeof pluginEntities.$inferInsert, "id" | "pluginId" | "createdAt" | "updatedAt">,
     ) => {
-      // Drizzle doesn't support pg-specific onConflictDoUpdate easily in the insert() call
-      // with complex where clauses, so we do it manually.
-      // Match the per-tenant uniqueness of `plugin_entities_external_idx`
+      // Atomic upsert against `plugin_entities_external_idx`
       // (companyId, pluginId, entityType, externalId) with NULLS NOT DISTINCT
-      // semantics: two companies (and instance-scope NULLs across each other)
-      // may share the same (pluginId, entityType, externalId) tuple, so the
-      // lookup MUST scope by companyId — `isNull` for instance-scope, `eq`
-      // otherwise — to avoid returning and overwriting another tenant's row.
-      const companyIdPredicate =
-        input.companyId == null
-          ? isNull(pluginEntities.companyId)
-          : eq(pluginEntities.companyId, input.companyId);
-      const existing = await db
-        .select()
-        .from(pluginEntities)
-        .where(
-          and(
-            companyIdPredicate,
-            eq(pluginEntities.pluginId, pluginId),
-            eq(pluginEntities.entityType, input.entityType),
-            eq(pluginEntities.externalId, input.externalId ?? ""),
-          ),
-        )
-        .then((rows) => rows[0] ?? null);
-
-      if (existing) {
-        return db
-          .update(pluginEntities)
-          .set({
-            ...input,
-            updatedAt: new Date(),
-          })
-          .where(eq(pluginEntities.id, existing.id))
-          .returning()
-          .then((rows) => rows[0]);
-      }
-
+      // semantics. Two companies (and instance-scope NULLs) remain isolated by
+      // companyId, while concurrent upserts for the same key never race on
+      // SELECT-then-INSERT and fail with 23505.
+      const now = new Date();
       return db
         .insert(pluginEntities)
         .values({
           ...input,
           pluginId,
-        } as any)
+          updatedAt: now,
+        } as typeof pluginEntities.$inferInsert)
+        .onConflictDoUpdate({
+          target: [
+            pluginEntities.companyId,
+            pluginEntities.pluginId,
+            pluginEntities.entityType,
+            pluginEntities.externalId,
+          ],
+          set: {
+            ...input,
+            updatedAt: now,
+          },
+        })
         .returning()
         .then((rows) => rows[0]);
     },
@@ -743,35 +852,27 @@ export function pluginRegistryService(db: Db) {
       jobKey: string,
       input: { schedule: string; status?: PluginJobStatus },
     ) => {
-      const existing = await db
-        .select()
-        .from(pluginJobs)
-        .where(and(eq(pluginJobs.pluginId, pluginId), eq(pluginJobs.jobKey, jobKey)))
-        .then((rows) => rows[0] ?? null);
-
-      if (existing) {
+      return writePluginJobChange(db, async db => {
         return db
-          .update(pluginJobs)
-          .set({
+          .insert(pluginJobs)
+          .values({
+            pluginId,
+            jobKey,
             schedule: input.schedule,
-            status: input.status ?? existing.status,
-            updatedAt: new Date(),
+            status: input.status ?? "active",
           })
-          .where(eq(pluginJobs.id, existing.id))
+          .onConflictDoUpdate({
+            target: [pluginJobs.pluginId, pluginJobs.jobKey],
+            set: {
+              schedule: input.schedule,
+              nextRunAt: sql`case when ${pluginJobs.schedule} = ${input.schedule} then ${pluginJobs.nextRunAt} else null end`,
+              status: input.status ? input.status : sql`${pluginJobs.status}`,
+              updatedAt: new Date(),
+            },
+          })
           .returning()
           .then((rows) => rows[0]);
-      }
-
-      return db
-        .insert(pluginJobs)
-        .values({
-          pluginId,
-          jobKey,
-          schedule: input.schedule,
-          status: input.status ?? "active",
-        })
-        .returning()
-        .then((rows) => rows[0]);
+      });
     },
 
     /**
@@ -794,17 +895,19 @@ export function pluginRegistryService(db: Db) {
       trigger: PluginJobRunTrigger,
       companyId: string | null,
     ) => {
-      return db
-        .insert(pluginJobRuns)
-        .values({
-          pluginId,
-          jobId,
-          companyId,
-          trigger,
-          status: "pending",
-        })
-        .returning()
-        .then((rows) => rows[0]);
+      return writePluginJobChange(db, async db => {
+        return db
+          .insert(pluginJobRuns)
+          .values({
+            pluginId,
+            jobId,
+            companyId,
+            trigger,
+            status: "pending",
+          })
+          .returning()
+          .then((rows) => rows[0]);
+      });
     },
 
     /**
@@ -825,12 +928,14 @@ export function pluginRegistryService(db: Db) {
         finishedAt?: Date;
       },
     ) => {
-      return db
-        .update(pluginJobRuns)
-        .set(input)
-        .where(eq(pluginJobRuns.id, runId))
-        .returning()
-        .then((rows) => rows[0] ?? null);
+      return writePluginJobChange(db, async db => {
+        return db
+          .update(pluginJobRuns)
+          .set(input)
+          .where(eq(pluginJobRuns.id, runId))
+          .returning()
+          .then((rows) => rows[0] ?? null);
+      });
     },
 
     // ----- Webhooks -------------------------------------------------------

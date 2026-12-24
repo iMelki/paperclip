@@ -1,63 +1,30 @@
 // @vitest-environment jsdom
-
-import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { CONNECTABLE_APP_DEFINITIONS } from "@paperclipai/shared";
+import { DEFAULT_OWNERSHIP_AVAILABILITY, getConnectableAppDefinition } from "@paperclipai/shared";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { queryKeys } from "@/lib/queryKeys";
+import { aiConnectionsApi } from "@/api/ai-connections";
+import { environmentsApi } from "@/api/environments";
+import { healthApi } from "@/api/health";
+import { toolsApi } from "@/api/tools";
+import { instanceSettingsApi } from "@/api/instanceSettings";
 import { AppsConnect } from "./AppsConnect";
 
-const listGalleryMock = vi.hoisted(() => vi.fn());
-const listApplicationsMock = vi.hoisted(() => vi.fn());
-const listConnectionsMock = vi.hoisted(() => vi.fn());
-const connectAppMock = vi.hoisted(() => vi.fn());
-const startOAuthMock = vi.hoisted(() => vi.fn());
-const finishAppMock = vi.hoisted(() => vi.fn());
-const putConnectionInstallsMock = vi.hoisted(() => vi.fn());
-const listAgentsMock = vi.hoisted(() => vi.fn());
-const mockNavigate = vi.hoisted(() => vi.fn());
-const navigateTopLevelMock = vi.hoisted(() => vi.fn());
-const mockSearch = vi.hoisted(() => ({ value: "" }));
-const mockParams = vi.hoisted(() => ({ appKey: undefined as string | undefined }));
-
-const ZAPIER = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "zapier")!;
-const NOTION = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "notion")!;
-const GOOGLE_SHEETS = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "google-sheets")!;
-
-vi.mock("@/api/tools", () => ({
-  toolsApi: {
-    listGallery: (companyId: string) => listGalleryMock(companyId),
-    listApplications: (companyId: string) => listApplicationsMock(companyId),
-    listConnections: (companyId: string) => listConnectionsMock(companyId),
-    connectApp: (companyId: string, input: unknown) => connectAppMock(companyId, input),
-    startOAuth: (connectionId: string) => startOAuthMock(connectionId),
-    finishApp: (companyId: string, connectionId: string, input: unknown) =>
-      finishAppMock(companyId, connectionId, input),
-    putConnectionInstalls: (connectionId: string, installs: unknown) =>
-      putConnectionInstallsMock(connectionId, installs),
-  },
-}));
-
-vi.mock("@/api/agents", () => ({
-  agentsApi: { list: (companyId: string) => listAgentsMock(companyId) },
-}));
-
-vi.mock("@/lib/browserNavigation", () => ({
-  navigateTopLevel: (target: string) => navigateTopLevelMock(target),
+const mocks = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  searchParams: new URLSearchParams(),
+  params: {} as { appKey?: string },
 }));
 
 vi.mock("@/lib/router", () => ({
-  useNavigate: () => mockNavigate,
-  useParams: () => mockParams,
-  useSearchParams: () => [new URLSearchParams(mockSearch.value), vi.fn()],
+  useNavigate: () => mocks.navigate,
+  useParams: () => mocks.params,
+  useSearchParams: () => [mocks.searchParams, vi.fn()] as const,
 }));
 
 vi.mock("@/context/CompanyContext", () => ({
-  useCompany: () => ({
-    selectedCompanyId: "company-1",
-    selectedCompany: { id: "company-1", name: "Paperclip" },
-  }),
+  useCompany: () => ({ selectedCompanyId: "company-1" }),
 }));
 
 vi.mock("@/context/BreadcrumbContext", () => ({
@@ -68,955 +35,525 @@ vi.mock("@/context/ToastContext", () => ({
   useToast: () => ({ pushToast: vi.fn() }),
 }));
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+vi.mock("@/api/ai-connections", () => ({
+  aiConnectionsApi: {
+    list: vi.fn().mockResolvedValue({ connections: [], canManageConnections: true }),
+    loginSetup: vi.fn(),
+    startLocalLogin: vi.fn().mockResolvedValue({
+      attemptId: "attempt-1",
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=antigravity-state",
+    }),
+    checkLocalLogin: vi.fn().mockResolvedValue({
+      status: "sign_in_required",
+      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=antigravity-state",
+    }),
+    cancelLocalLogin: vi.fn().mockResolvedValue({ ok: true }),
+  },
+}));
 
-async function flushReact() {
-  await act(async () => {
-    await Promise.resolve();
-    await new Promise((resolve) => window.setTimeout(resolve, 0));
+vi.mock("@/api/agents", () => ({
+  agentsApi: {
+    list: vi.fn().mockResolvedValue([]),
+    getAdapterAuthSignal: vi.fn().mockResolvedValue({ status: "missing" }),
+  },
+}));
+
+vi.mock("@/api/environments", () => ({
+  environmentsApi: {
+    list: vi.fn().mockResolvedValue([]),
+    capabilities: vi.fn().mockResolvedValue({ environments: {} }),
+  },
+}));
+
+vi.mock("@/api/instanceSettings", () => ({
+  instanceSettingsApi: {
+    get: vi.fn().mockResolvedValue({}),
+    getExperimental: vi.fn().mockResolvedValue({}),
+    getGeneral: vi.fn().mockResolvedValue({ executionMode: "standard" }),
+  },
+}));
+
+vi.mock("@/api/health", () => ({
+  healthApi: {
+    get: vi.fn().mockResolvedValue({
+      status: "ok",
+      deploymentMode: "authenticated",
+      deploymentExposure: "public",
+      localAiLoginSupported: false,
+      hostedGoogleAiLoginSupported: true,
+    }),
+  },
+}));
+
+vi.mock("@/api/agentSetupProgress", () => ({
+  agentSetupProgressApi: {
+    start: vi.fn().mockRejectedValue(new Error("handoff disabled in unit test")),
+    get: vi.fn(),
+    consumeGitHubApp: vi.fn(),
+  },
+}));
+
+vi.mock("@/api/tools", () => ({
+  toolsApi: {
+    listGallery: vi.fn().mockResolvedValue({ apps: [] }),
+    listApplications: vi.fn().mockResolvedValue({ applications: [] }),
+    listConnections: vi.fn().mockResolvedValue({ connections: [] }),
+    connectApp: vi.fn(),
+    startOAuth: vi.fn(),
+  },
+}));
+
+vi.mock("@/components/new-agent/useSavedProviderKeys", () => ({
+  useSavedProviderKeys: () => ({
+    options: [],
+    subscriptions: [],
+    loading: false,
+    storedLogin: { data: undefined, isPending: false, isError: false },
+  }),
+}));
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(instanceSettingsApi.getExperimental).mockResolvedValue({} as never);
+  mocks.params = {};
+  mocks.searchParams = new URLSearchParams();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  flushSync(() => root.unmount());
+  host.remove();
+});
+
+function renderAppsConnect() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  flushSync(() => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <AppsConnect />
+      </QueryClientProvider>,
+    );
   });
 }
 
-function setInputValue(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype,
-    "value",
-  )?.set;
-  setter?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLTextAreaElement.prototype,
-    "value",
-  )?.set;
-  setter?.call(textarea, value);
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-function buttonByText(text: string): HTMLButtonElement | undefined {
-  return Array.from(document.body.querySelectorAll("button")).find(
-    (b) => b.textContent?.trim() === text,
-  ) as HTMLButtonElement | undefined;
-}
-
-function buttonContaining(text: string): HTMLButtonElement | undefined {
-  return Array.from(document.body.querySelectorAll("button")).find(
-    (b) => b.textContent?.includes(text),
-  ) as HTMLButtonElement | undefined;
-}
-
-async function gotoLinkFrame(container: HTMLDivElement, url: string) {
-  const linkInput = Array.from(
-    container.querySelectorAll<HTMLInputElement>("input"),
-  ).find((i) => i.getAttribute("placeholder")?.startsWith("https://"));
-  expect(linkInput).toBeTruthy();
-  await act(async () => setInputValue(linkInput!, url));
-  await flushReact();
-  await act(async () => {
-    buttonByText("Continue")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  });
-  await flushReact();
-}
-
-describe("AppsConnect — Connect with a link (M4 frame)", () => {
-  let container: HTMLDivElement;
-  const roots = new Set<Root>();
-  const clients = new Set<QueryClient>();
-  const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+describe("AppsConnect OpenAI Cancel", () => {
+  const cancelButtons = () => Array.from(host.querySelectorAll("button"))
+    .filter((button) => button.textContent?.trim() === "Cancel");
+  const apiKeySwitch = () => host.querySelector<HTMLButtonElement>('button[aria-label="Use API key instead"]');
 
   beforeEach(() => {
-    // jsdom has no layout/scroll implementation; keep this browser API observable.
-    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
-    mockSearch.value = "";
-    mockParams.appKey = undefined;
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    listGalleryMock.mockResolvedValue({
-      apps: [
-        ZAPIER,
-      ],
+    vi.mocked(toolsApi.listGallery).mockResolvedValueOnce({
+      apps: [getConnectableAppDefinition("openai")!],
+      capabilities: { canCreateOrganizationGrant: true, canSetCompanyInstall: true },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "openai" });
+  });
+
+  it.each([
+    { state: "preparing", prompt: {} },
+    { state: "code ready", prompt: { authorizationUrl: "https://example.test/device", code: "TEST-0000" } },
+  ])("keeps one Cancel below the subscription controls when sign-in is $state", async ({ state, prompt }) => {
+    vi.mocked(healthApi.get).mockResolvedValueOnce({
+      status: "ok",
+      deploymentMode: "local_trusted",
+      localAiLoginSupported: true,
     });
-    listApplicationsMock.mockResolvedValue({ applications: [] });
-    listConnectionsMock.mockResolvedValue({ connections: [] });
-    startOAuthMock.mockResolvedValue({
-      connectionId: "conn-notion",
-      provider: "notion",
-      authorizationUrl: "https://mcp.notion.com/authorize?state=resumed",
+    vi.mocked(environmentsApi.list).mockResolvedValueOnce([{
+      id: "local-env",
+      name: "Local",
+      description: null,
+      driver: "local",
+      status: "active",
+      config: {},
+      envVars: {},
+      metadata: { defaultForInstance: true },
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    }]);
+    vi.mocked(aiConnectionsApi.startLocalLogin).mockResolvedValueOnce({
+      sessionId: "openai-attempt",
       expiresAt: "2099-01-01T00:00:00.000Z",
     });
-    finishAppMock.mockResolvedValue({});
-    putConnectionInstallsMock.mockResolvedValue({ connectionId: "conn-1", installs: [] });
-    connectAppMock.mockResolvedValue({
-      connectionId: "conn-1",
-      application: { id: "app-1", name: "example.com" },
-      actions: { readOnly: [], canMakeChanges: [] },
-      catalog: [],
-      suggestedDefaults: {},
+    vi.mocked(aiConnectionsApi.checkLocalLogin).mockResolvedValueOnce({ status: "sign_in_required", ...prompt });
+    renderAppsConnect();
+
+    await vi.waitFor(() => {
+      expect(aiConnectionsApi.checkLocalLogin).toHaveBeenCalledWith("company-1", expect.objectContaining({
+        provider: "openai",
+        localSessionId: "openai-attempt",
+      }));
+      if (state === "preparing") {
+        expect(host.querySelector('[role="status"][aria-label="Preparing the sign-in"]')).not.toBeNull();
+      } else {
+        expect(host.querySelector('a[href="https://example.test/device"]')?.textContent).toContain("Sign in");
+        expect(host.textContent).toContain(prompt.code);
+      }
     });
-    listAgentsMock.mockResolvedValue([
-      { id: "agent-1", name: "Ada", title: "CTO", status: "active", icon: "Bot" },
-      { id: "agent-2", name: "Grace", title: "Engineer", status: "active", icon: "Code" },
-    ]);
+    expect(cancelButtons()).toHaveLength(1);
+    const [cancel] = cancelButtons();
+    expect(cancel.disabled).toBe(false);
+    expect(apiKeySwitch()!.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    flushSync(() => cancel.click());
+    expect(mocks.navigate).toHaveBeenCalledWith("/apps");
+    expect(aiConnectionsApi.cancelLocalLogin).not.toHaveBeenCalled();
   });
 
-  afterEach(async () => {
-    await act(async () => { for (const root of roots) root.unmount(); });
-    for (const client of clients) client.clear();
-    roots.clear(); clients.clear();
-    if (originalScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
-    else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-    document.body.removeChild(container);
-    document.body.innerHTML = "";
-    vi.clearAllMocks();
-  });
+  it("moves the single Cancel between the form and header when the method changes", async () => {
+    renderAppsConnect();
+    await vi.waitFor(() => expect(apiKeySwitch()).not.toBeNull());
+    expect(cancelButtons()).toHaveLength(1);
+    expect(apiKeySwitch()!.compareDocumentPosition(cancelButtons()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-  async function render(queryClient?: QueryClient) {
-    const root = createRoot(container);
-    const client = queryClient ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    roots.add(root); clients.add(client);
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={client}>
-          <AppsConnect />
-        </QueryClientProvider>,
+    flushSync(() => apiKeySwitch()!.click());
+    const subscriptionSwitch = host.querySelector<HTMLButtonElement>('button[aria-label="Use subscription instead"]')!;
+    expect(cancelButtons()).toHaveLength(1);
+    expect(cancelButtons()[0].compareDocumentPosition(subscriptionSwitch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    flushSync(() => subscriptionSwitch.click());
+    expect(cancelButtons()).toHaveLength(1);
+    expect(apiKeySwitch()!.compareDocumentPosition(cancelButtons()[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});
+
+describe("AppsConnect Antigravity routing and branding", () => {
+  it.each(["google", "google-ai"])("redirects legacy source=%s links to source=antigravity while preserving query params", async (legacySource) => {
+    mocks.searchParams = new URLSearchParams({ source: legacySource, reconnect: "conn-123" });
+    renderAppsConnect();
+    await vi.waitFor(() => {
+      expect(mocks.navigate).toHaveBeenCalledWith(
+        "/apps/connect?source=antigravity&reconnect=conn-123",
+        { replace: true },
       );
     });
-    await flushReact();
-    await flushReact();
-    return root;
-  }
-
-  it("an unrecognized URL routes to a frame with the URL, defaulted Name, and a Yes/No toggle", async () => {
-    await render();
-    await gotoLinkFrame(container, "https://www.example.com/actions");
-
-    expect(container.textContent).toContain("Connect with a link");
-    expect(container.textContent).toContain("https://www.example.com/actions");
-    expect(container.textContent).toContain("Does it need a key?");
-    expect(buttonByText("No")).toBeTruthy();
-    expect(buttonByText("Yes")).toBeTruthy();
-
-    // Name is auto-filled from the host with www. stripped.
-    const nameInput = Array.from(container.querySelectorAll<HTMLInputElement>("input")).find(
-      (i) => i.getAttribute("placeholder") === "My app",
-    );
-    expect(nameInput?.value).toBe("example.com");
   });
 
-  it("opens the selected app directly on its setup route", async () => {
-    mockParams.appKey = "zapier";
-    await render();
+  it("renders Antigravity on the shared model connect page with its sign-in inside the card", async () => {
+    vi.mocked(toolsApi.listGallery).mockResolvedValueOnce({
+      apps: [getConnectableAppDefinition("antigravity")!],
+      capabilities: { canCreateOrganizationGrant: true, canSetCompanyInstall: true },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "antigravity" });
+    renderAppsConnect();
 
-    expect(container.textContent).toContain("Connect Zapier");
-    expect(container.textContent).not.toContain("Pick the app you want your agents to use.");
+    await vi.waitFor(() => {
+      expect(host.querySelector("h1")?.textContent).toBe("Connect Antigravity");
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector('input[aria-label="Antigravity authorization code or callback URL"]')).not.toBeNull();
+    });
+    const buttons = () => Array.from(host.querySelectorAll("button")).map((button) => button.textContent?.trim());
+    const links = () => Array.from(host.querySelectorAll("a")).map((link) => link.textContent?.trim());
+    expect(host.querySelector('img[src="/brands/apps/antigravity.svg"]')).not.toBeNull();
+    expect(host.textContent).toContain("Connection name");
+    expect(links()).toContain("Sign in");
+    expect(buttons()).not.toContain("Sign in to Antigravity");
+    expect(buttons()).not.toContain("Back");
+    expect(host.textContent).not.toContain("Connect Google");
   });
 
-  it("auto-starts the allowlisted Notion source deep link and opens provider sign-in", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    connectAppMock.mockResolvedValueOnce({
-      connectionId: "conn-notion",
-      application: { id: "app-notion", name: "Notion" },
-      connection: { id: "conn-notion" },
-      actions: { readOnly: [], canMakeChanges: [] },
-      catalog: [],
-      suggestedDefaults: {},
-      auth: { kind: "oauth", startUrl: "https://mcp.notion.com/authorize?state=opaque" },
-    });
-
-    await render();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(connectAppMock).toHaveBeenCalledWith("company-1", {
-      galleryKey: "notion",
-      name: "Notion",
-      credentialValues: {},
-      configValues: undefined,
-      applicationId: undefined,
-    });
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://mcp.notion.com/authorize?state=opaque",
-    );
-  });
-
-  it("shows an in-flight state while Paperclip prepares Notion sign-in", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    connectAppMock.mockReturnValueOnce(new Promise(() => {}));
-
-    await render();
-
-    expect(container.textContent).toContain("Connect Notion");
-    expect(container.textContent).toContain("Preparing secure sign-in");
-    expect(container.textContent).toContain("Preparing…");
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("resumes an existing Notion OAuth connection instead of creating another draft", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    listApplicationsMock.mockResolvedValueOnce({
-      applications: [{
-        id: "app-notion",
-        status: "draft",
-        metadata: { sourceTemplateKey: "notion" },
-      }],
-    });
-    listConnectionsMock.mockResolvedValueOnce({
-      connections: [{
-        id: "conn-existing",
-        applicationId: "app-notion",
-        authKind: "oauth",
-        status: "draft",
-        config: { sourceTemplateKey: "notion" },
-        transportConfig: {},
-      }],
-    });
-    startOAuthMock.mockResolvedValueOnce({
-      connectionId: "conn-existing",
-      provider: "notion",
-      authorizationUrl: "https://mcp.notion.com/authorize?state=existing",
-      expiresAt: "2099-01-01T00:00:00.000Z",
-    });
-
-    await render();
-
-    expect(connectAppMock).not.toHaveBeenCalled();
-    expect(startOAuthMock).toHaveBeenCalledWith("conn-existing");
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://mcp.notion.com/authorize?state=existing",
-    );
-  });
-
-  it("creates a fresh Notion OAuth connection when the provider landing requests another", async () => {
-    mockSearch.value = "source=notion&applicationId=app-notion&new=1";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    listApplicationsMock.mockResolvedValueOnce({
-      applications: [{
-        id: "app-notion",
-        status: "active",
-        metadata: { sourceTemplateKey: "notion" },
-      }],
-    });
-    listConnectionsMock.mockResolvedValueOnce({
-      connections: [{
-        id: "conn-existing",
-        applicationId: "app-notion",
-        authKind: "oauth",
-        status: "active",
-        config: { sourceTemplateKey: "notion" },
-        transportConfig: {},
-      }, {
-        id: "conn-other-draft",
-        applicationId: "app-other",
-        authKind: "oauth",
-        status: "draft",
-        config: { sourceTemplateKey: "notion" },
-        transportConfig: {},
-      }],
-    });
-    connectAppMock.mockResolvedValueOnce({
-      connectionId: "conn-new",
-      application: { id: "app-notion", name: "Notion" },
-      connection: { id: "conn-new" },
-      actions: { readOnly: [], canMakeChanges: [] },
-      catalog: [],
-      suggestedDefaults: {},
-      auth: { kind: "oauth", startUrl: "https://mcp.notion.com/authorize?state=new" },
-    });
-
-    await render();
-
-    expect(startOAuthMock).not.toHaveBeenCalledWith("conn-existing");
-    expect(connectAppMock).toHaveBeenCalledWith("company-1", {
-      galleryKey: "notion",
-      name: "Notion",
-      credentialValues: {},
-      configValues: undefined,
-      applicationId: "app-notion",
-    });
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://mcp.notion.com/authorize?state=new",
-    );
-  });
-
-  it("waits for fresh connection data before creating a Notion OAuth draft", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData(queryKeys.tools.applications("company-1"), { applications: [] });
-    queryClient.setQueryData(queryKeys.tools.connections("company-1"), { connections: [] });
-
-    let resolveApplications!: (value: unknown) => void;
-    let resolveConnections!: (value: unknown) => void;
-    listApplicationsMock.mockReturnValueOnce(new Promise((resolve) => {
-      resolveApplications = resolve;
-    }));
-    listConnectionsMock.mockReturnValueOnce(new Promise((resolve) => {
-      resolveConnections = resolve;
-    }));
-
-    await render(queryClient);
-
-    expect(connectAppMock).not.toHaveBeenCalled();
-    expect(startOAuthMock).not.toHaveBeenCalled();
-
-    resolveApplications({
-      applications: [{
-        id: "app-notion",
-        status: "draft",
-        metadata: { sourceTemplateKey: "notion" },
-      }],
-    });
-    resolveConnections({
-      connections: [{
-        id: "conn-refreshed",
-        applicationId: "app-notion",
-        authKind: "oauth",
-        status: "draft",
-        config: { sourceTemplateKey: "notion" },
-        transportConfig: {},
-      }],
-    });
-    await flushReact();
-    await flushReact();
-
-    expect(connectAppMock).not.toHaveBeenCalled();
-    expect(startOAuthMock).toHaveBeenCalledWith("conn-refreshed");
-  });
-
-  it("resumes Notion OAuth after a failed connection lookup is retried", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    listApplicationsMock
-      .mockRejectedValueOnce(new Error("Lookup unavailable"))
-      .mockResolvedValueOnce({
-        applications: [{
-          id: "app-notion",
-          status: "draft",
-          metadata: { sourceTemplateKey: "notion" },
-        }],
-      });
-    listConnectionsMock
-      .mockResolvedValueOnce({ connections: [] })
-      .mockResolvedValueOnce({
-        connections: [{
-          id: "conn-after-retry",
-          applicationId: "app-notion",
-          authKind: "oauth",
-          status: "draft",
-          config: { sourceTemplateKey: "notion" },
-          transportConfig: {},
-        }],
-      });
-
-    await render();
-
-    expect(container.textContent).toContain("couldn’t check for an existing connection");
-    await act(async () => {
-      buttonByText("Try again")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await flushReact();
-
-    expect(connectAppMock).not.toHaveBeenCalled();
-    expect(startOAuthMock).toHaveBeenCalledWith("conn-after-retry");
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://mcp.notion.com/authorize?state=resumed",
-    );
-  });
-
-  it("restores the Notion lookup error when retrying still fails", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    listApplicationsMock.mockRejectedValue(new Error("Lookup unavailable"));
-
-    await render();
-
-    await act(async () => {
-      buttonByText("Try again")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await flushReact();
-
-    expect(container.textContent).toContain("couldn’t check for an existing connection");
-    expect(buttonByText("Try again")).toBeTruthy();
-    expect(connectAppMock).not.toHaveBeenCalled();
-    expect(startOAuthMock).not.toHaveBeenCalled();
-  });
-
-  it("retries OAuth on the prepared connection without creating another draft", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    connectAppMock.mockResolvedValueOnce({
-      connectionId: "conn-prepared",
-      application: { id: "app-notion", name: "Notion" },
-      connection: { id: "conn-prepared" },
-      actions: { readOnly: [], canMakeChanges: [] },
-      catalog: [],
-      suggestedDefaults: {},
-      auth: { kind: "oauth", startUrl: null },
-    });
-    startOAuthMock
-      .mockRejectedValueOnce(new Error("Provider unavailable"))
-      .mockResolvedValueOnce({
-        connectionId: "conn-prepared",
-        provider: "notion",
-        authorizationUrl: "https://mcp.notion.com/authorize?state=retry",
-        expiresAt: "2099-01-01T00:00:00.000Z",
-      });
-
-    await render();
-
-    expect(container.textContent).toContain("Provider unavailable");
-    await act(async () => {
-      buttonByText("Try again")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(startOAuthMock).toHaveBeenCalledTimes(2);
-    expect(startOAuthMock).toHaveBeenLastCalledWith("conn-prepared");
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://mcp.notion.com/authorize?state=retry",
-    );
-  });
-
-  it("recovers a response-lost Notion draft before retrying creation", async () => {
-    mockSearch.value = "source=notion";
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    listApplicationsMock
-      .mockResolvedValueOnce({ applications: [] })
-      .mockResolvedValueOnce({
-        applications: [{
-          id: "app-response-lost",
-          status: "draft",
-          metadata: { sourceTemplateKey: "notion" },
-        }],
-      });
-    listConnectionsMock
-      .mockResolvedValueOnce({ connections: [] })
-      .mockResolvedValueOnce({
-        connections: [{
-          id: "conn-response-lost",
-          applicationId: "app-response-lost",
-          authKind: "oauth",
-          status: "draft",
-          config: { sourceTemplateKey: "notion" },
-          transportConfig: {},
-        }],
-      });
-    connectAppMock.mockRejectedValueOnce(new Error("Response lost"));
-    startOAuthMock.mockResolvedValueOnce({
-      connectionId: "conn-response-lost",
-      provider: "notion",
-      authorizationUrl: "https://mcp.notion.com/authorize?state=recovered",
-      expiresAt: "2099-01-01T00:00:00.000Z",
-    });
-
-    await render();
-
-    expect(container.textContent).toContain("Response lost");
-    await act(async () => {
-      buttonByText("Try again")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(startOAuthMock).toHaveBeenCalledWith("conn-response-lost");
-    expect(navigateTopLevelMock).toHaveBeenCalledWith(
-      "https://mcp.notion.com/authorize?state=recovered",
-    );
-  });
-
-  it("keeps non-allowlisted OAuth apps blocked", async () => {
-    const slack = CONNECTABLE_APP_DEFINITIONS.find((app) => app.slug === "slack")!;
-    mockParams.appKey = "slack";
-    listGalleryMock.mockResolvedValueOnce({ apps: [slack] });
-
-    await render();
-
-    expect(connectAppMock).not.toHaveBeenCalled();
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect", { replace: true });
-  });
-
-  it("routes the enabled Notion gallery tile through the generic source deep link", async () => {
-    listGalleryMock.mockResolvedValueOnce({ apps: [NOTION] });
-    await render();
-
-    const notionTile = buttonContaining("Notion");
-    expect(notionTile?.disabled).toBe(false);
-    expect(notionTile?.textContent).toContain("Connect");
-
-    await act(async () => {
-      notionTile?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?source=notion");
-  });
-
-  it("choosing No and clicking Check link connects with no credentials", async () => {
-    await render();
-    await gotoLinkFrame(container, "https://www.example.com/actions");
-
-    await act(async () => {
-      buttonByText("Check link")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({ link: "https://www.example.com/actions", name: "example.com" });
-    expect(input.credentialValues).toBeUndefined();
-  });
-
-  it("choosing Yes reveals one masked key field plus the lock reassurance", async () => {
-    await render();
-    await gotoLinkFrame(container, "https://www.example.com/actions");
-
-    // No key field while No is selected.
-    expect(
-      Array.from(container.querySelectorAll<HTMLInputElement>("input")).some(
-        (i) => i.type === "password",
-      ),
-    ).toBe(false);
-
-    await act(async () => {
-      buttonByText("Yes")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    const passwordInputs = Array.from(
-      container.querySelectorAll<HTMLInputElement>("input"),
-    ).filter((i) => i.type === "password");
-    expect(passwordInputs).toHaveLength(1);
-    expect(container.textContent).toContain("Your key is stored securely.");
-
-    await act(async () => setInputValue(passwordInputs[0], "secret-key"));
-    await flushReact();
-
-    await act(async () => {
-      buttonByText("Check link")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input.credentialValues).toEqual({ "credentials.authorization": "secret-key" });
-  });
-
-  it("a Zapier MCP URL stays in the URL flow and includes its token in the submitted link", async () => {
-    await render();
-
-    const linkInput = Array.from(
-      container.querySelectorAll<HTMLInputElement>("input"),
-    ).find((i) => i.getAttribute("placeholder")?.startsWith("https://"));
-    const zapierUrl = "https://mcp.zapier.com/api/v1/connect?token=secret-token";
-    await act(async () => setInputValue(linkInput!, zapierUrl));
-    await flushReact();
-
-    expect(container.textContent).toContain("This looks like Zapier.");
-
-    await act(async () => {
-      buttonByText("Continue")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("Connect with a link");
-    expect(container.textContent).toContain(zapierUrl);
-    expect(nameInputFrom(container)?.value).toBe("Zapier");
-    expect(container.querySelector('input[type="password"]')).toBeNull();
-
-    await act(async () => {
-      buttonByText("Check link")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(connectAppMock.mock.calls[0]?.[1]).toMatchObject({ link: zapierUrl, name: "Zapier" });
-    expect(connectAppMock.mock.calls[0]?.[1].credentialValues).toBeUndefined();
-  });
-
-  it("keeps Zapier visible and uses the compact agent multi-selector throughout its wizard", async () => {
-    mockSearch.value = "byo=1&source=zapier";
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [
-        { ...ZAPIER, branding: { ...ZAPIER.branding, logoUrl: "https://example.com/zapier.png" } },
-      ],
-    });
-    connectAppMock.mockResolvedValueOnce({
-      connectionId: "conn-1",
-      application: { id: "app-1", name: "Zapier" },
-      actions: {
-        readOnly: [
-          {
-            catalogEntryId: "action-1",
-            toolName: "find_record",
-            title: "Find record",
-            description: "Find a record.",
-            riskLevel: "read",
-          },
-        ],
-        canMakeChanges: [],
+  it("shows only Use a Buffer API key on Buffer setup with no sign-in unavailable message or OAuth option", async () => {
+    const buffer = getConnectableAppDefinition("buffer")!;
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [buffer],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
       },
-      catalog: [],
-      suggestedDefaults: {},
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "buffer" });
+    renderAppsConnect();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Connect Buffer");
+      expect(host.querySelector('input[type="password"][aria-label="Your Buffer key"]')).not.toBeNull();
     });
-    await render();
+    expect(host.textContent).not.toContain("Buffer sign-in is unavailable");
+    expect(host.textContent).not.toContain("Connect with Paperclip");
+    expect(host.querySelector('a[href="https://publish.buffer.com/settings/api"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("Continue to sign in");
+    expect(host.textContent).not.toContain("Sign in with Buffer");
+    expect(host.querySelector('section[aria-label="Agent instructions"]')).toBeNull();
+    expect(host.textContent).not.toContain("Tell agents to use Buffer");
 
-    expect(container.textContent).toContain("Step 1 of 4");
-    expect(container.textContent).toContain("Connect Zapier");
-    expect(container.textContent).toContain("Add MCP URL");
-    expect(container.querySelector('img[src="https://example.com/zapier.png"]')).toBeTruthy();
-    expect(container.textContent).not.toContain("Pick the app you want your agents to use.");
-    expect(container.textContent).not.toContain("More ways to connect");
-
-    const linkInput = container.querySelector<HTMLInputElement>(
-      'input[placeholder^="https://mcp.zapier.com"]',
+    const changeButton = Array.from(host.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Change",
     );
-    const zapierUrl = "https://mcp.zapier.com/api/v1/connect?token=secret-token";
-    await act(async () => setInputValue(linkInput!, zapierUrl));
-    await flushReact();
-
-    await act(async () => {
-      buttonByText("Check link")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(changeButton).toBeDefined();
+    flushSync(() => {
+      changeButton!.click();
     });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(connectAppMock.mock.calls[0]?.[1]).toMatchObject({ link: zapierUrl, name: "Zapier" });
-    expect(container.textContent).toContain("Step 2 of 4");
-    expect(container.querySelector('img[src="https://example.com/zapier.png"]')).toBeTruthy();
-
-    await act(async () => {
-      buttonByText("Continue with 1 action on")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("Step 3 of 4");
-    expect(container.querySelector('img[src="https://example.com/zapier.png"]')).toBeTruthy();
-
-    await act(async () => {
-      buttonContaining("Only specific agents")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("Select agents");
-    expect(container.textContent).not.toContain("Ada");
-    expect(container.textContent).not.toContain("Grace");
-
-    await act(async () => {
-      buttonByText("Select agents")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(document.body.textContent).toContain("Ada");
-    expect(document.body.textContent).toContain("Grace");
-
-    const adaCheckbox = document.body.querySelector<HTMLElement>('[aria-label="Allow Ada"]');
-    await act(async () => {
-      adaCheckbox?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    await act(async () => {
-      buttonByText("Done")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("1 agent selected");
-    expect(container.textContent).not.toContain("Grace");
-
-    await act(async () => {
-      buttonByText("Continue to install")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("Step 4 of 4");
-    expect(container.textContent).toContain("Install Zapier tools?");
-    expect(container.textContent).toContain("Not yet");
-
-    await act(async () => {
-      buttonContaining("Specific agents")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("1 agent selected");
-    await act(async () => {
-      buttonByText("Finish setup")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(finishAppMock).toHaveBeenCalledWith("company-1", "conn-1", {
-      enabledCatalogEntryIds: ["action-1"],
-      askFirstCatalogEntryIds: [],
-      access: { agentIds: ["agent-1"] },
-    });
-    expect(putConnectionInstallsMock).toHaveBeenCalledWith("conn-1", [
-      { targetType: "agent", targetId: "agent-1" },
-    ]);
+    expect(host.textContent).not.toContain("Sign in with Buffer");
+    expect(host.textContent).not.toContain("Buffer sign-in is unavailable");
   });
 
-  // PAP-10922: "Run your own" / "Paste a config" moved from the sidebar to rows
-  // under "Connect with a link" on the gallery step.
-  it("offers 'Run your own' and 'Paste a config' rows that route into the Advanced door", async () => {
-    await render();
+  it.each(["managed", "mcp-oauth"])("falls back directly to Buffer API key when a legacy ?method=%s param is requested", async (legacyMethod) => {
+    const buffer = getConnectableAppDefinition("buffer")!;
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [buffer],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
+      },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "buffer", method: legacyMethod });
+    renderAppsConnect();
 
-    expect(container.textContent).toContain("More ways to connect");
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Connect Buffer");
+      expect(host.querySelector('input[type="password"][aria-label="Your Buffer key"]')).not.toBeNull();
+    });
+    expect(host.textContent).not.toContain("Buffer sign-in is unavailable");
+    expect(host.textContent).not.toContain("Connect with Paperclip");
+    expect(host.textContent).not.toContain("Continue to sign in");
+  });
 
-    const buttonContaining = (text: string) =>
-      Array.from(container.querySelectorAll("button")).find((b) =>
-        b.textContent?.includes(text),
+  it("offers GitHub personal access token and GitHub App fallbacks under Advanced when managed GitHub is withheld", async () => {
+    const baseGithub = getConnectableAppDefinition("github")!;
+    const githubWithoutManaged = {
+      ...baseGithub,
+      methods: baseGithub.methods.filter((method) => method.key !== "managed"),
+      ownershipAvailability: {
+        ...DEFAULT_OWNERSHIP_AVAILABILITY,
+        platform_shared: false,
+      },
+    };
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [githubWithoutManaged],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
+      },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "github" });
+    renderAppsConnect();
+
+    let advancedButton: HTMLButtonElement | undefined;
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("GitHub sign-in is unavailable");
+      advancedButton = Array.from(host.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Advanced",
       );
-
-    await act(async () => {
-      buttonContaining("Run your own")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(advancedButton).toBeDefined();
     });
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/advanced");
 
-    await act(async () => {
-      buttonContaining("Paste a config")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    flushSync(() => {
+      advancedButton!.click();
     });
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/advanced/paste-config");
+
+    let patButton: HTMLButtonElement | undefined;
+    await vi.waitFor(() => {
+      const buttons = Array.from(host.querySelectorAll("button"));
+      patButton = buttons.find((button) =>
+        button.textContent?.includes("Personal access token (advanced)"),
+      );
+      const githubAppButton = buttons.find((button) =>
+        button.textContent?.includes("GitHub App (Bot identity)"),
+      );
+      expect(patButton).toBeDefined();
+      expect(githubAppButton).toBeDefined();
+    });
+
+    flushSync(() => {
+      patButton!.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(host.textContent).not.toContain("GitHub sign-in is unavailable");
+      expect(host.querySelector('input[type="password"]')).not.toBeNull();
+    });
   });
 
-  // PAP-11091: discoverability copy for remote MCP URLs — the link field
-  // advertises that any remote tool URL (incl. a local MCP server) works. Per
-  // the UX re-review, the localhost example lives in the body copy (legible at
-  // every viewport) rather than the placeholder, which truncated on mobile.
-  it("advertises that remote/local MCP URLs work under 'Connect with a link'", async () => {
-    await render();
+  it("submits GitHub App (Bot identity) credentials cleanly when clicking Connect", async () => {
+    const baseGithub = getConnectableAppDefinition("github")!;
+    const githubWithoutManaged = {
+      ...baseGithub,
+      methods: baseGithub.methods.filter((method) => method.key !== "managed"),
+      ownershipAvailability: {
+        ...DEFAULT_OWNERSHIP_AVAILABILITY,
+        platform_shared: false,
+      },
+    };
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [githubWithoutManaged],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
+      },
+    } as never);
+    vi.mocked(toolsApi.connectApp).mockResolvedValue({
+      application: { id: "app-1", name: "GitHub", slug: "github" },
+      connection: { id: "conn-1", name: "GitHub", authKind: "api_key" },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "github", method: "github-app" });
+    renderAppsConnect();
 
-    expect(container.textContent).toContain(
-      "Any remote tool URL works here — including a local MCP server like",
+    let manualAdvancedButton: HTMLButtonElement | undefined;
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("GitHub App (Bot identity)");
+      manualAdvancedButton = Array.from(host.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("Advanced — enter App ID & private key manually"),
+      );
+      expect(manualAdvancedButton).toBeDefined();
+    });
+
+    flushSync(() => {
+      manualAdvancedButton!.click();
+    });
+
+    const appIdInput = host.querySelector<HTMLInputElement>("#github-app-id");
+    const privateKeyInput = host.querySelector<HTMLTextAreaElement>("#github-app-private-key");
+    expect(appIdInput).not.toBeNull();
+    expect(privateKeyInput).not.toBeNull();
+
+    const setInputValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, "value")!.set!;
+      setter.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    flushSync(() => {
+      setInputValue(appIdInput!, "123456");
+      privateKeyInput!.focus();
+      setInputValue(privateKeyInput!, "-----BEGIN PRIVATE KEY-----\n");
+    });
+
+    const activeTextarea = host.querySelector<HTMLTextAreaElement>("#github-app-private-key");
+    expect(activeTextarea?.tagName).toBe("TEXTAREA");
+
+    flushSync(() => {
+      setInputValue(activeTextarea!, "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----");
+      activeTextarea!.blur();
+    });
+
+    const maskedKeyInput = host.querySelector<HTMLInputElement>('input[type="password"][aria-label="GitHub App Private Key (PEM)"]');
+    expect(maskedKeyInput).not.toBeNull();
+    expect(host.textContent).not.toContain("-----BEGIN PRIVATE KEY-----");
+
+    const showButton = host.querySelector<HTMLButtonElement>('button[aria-label="Show private key"]');
+    expect(showButton).not.toBeNull();
+    flushSync(() => {
+      showButton!.click();
+    });
+    expect(host.querySelector<HTMLTextAreaElement>("#github-app-private-key")?.value).toContain("-----BEGIN PRIVATE KEY-----");
+
+    const hideButton = host.querySelector<HTMLButtonElement>('button[aria-label="Hide private key"]');
+    expect(hideButton).not.toBeNull();
+    flushSync(() => {
+      hideButton!.click();
+    });
+    expect(host.querySelector<HTMLInputElement>('input[type="password"][aria-label="GitHub App Private Key (PEM)"]')).not.toBeNull();
+
+    const connectButton = Array.from(host.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Connect",
     );
-    expect(container.textContent).toContain("http://127.0.0.1:8848/mcp");
-    const linkInput = Array.from(container.querySelectorAll<HTMLInputElement>("input")).find((i) =>
-      i.getAttribute("placeholder")?.startsWith("https://example.com/actions"),
-    );
-    // Placeholder stays a single, short example so it never truncates.
-    expect(linkInput?.getAttribute("placeholder")).toBe("https://example.com/actions");
-  });
+    expect(connectButton).toBeDefined();
+    expect(connectButton!.disabled).toBe(false);
 
-  // Reconnect from the app page: ?link/?name/?applicationId prefill skips the
-  // gallery and re-attaches the connection to the existing application.
-  it("prefills the link frame from search params and passes applicationId to connect", async () => {
-    mockSearch.value =
-      "link=https%3A%2F%2Fwww.example.com%2Factions&name=Bla&applicationId=app-77";
-    await render();
-
-    expect(container.textContent).toContain("Connect with a link");
-    expect(container.textContent).toContain("https://www.example.com/actions");
-    const nameInput = Array.from(container.querySelectorAll<HTMLInputElement>("input")).find(
-      (i) => i.getAttribute("placeholder") === "My app",
-    );
-    expect(nameInput?.value).toBe("Bla");
-
-    await act(async () => {
-      buttonByText("Check link")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    flushSync(() => {
+      connectButton!.click();
     });
-    await flushReact();
 
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({
-      link: "https://www.example.com/actions",
-      name: "Bla",
-      applicationId: "app-77",
+    await vi.waitFor(() => {
+      expect(toolsApi.connectApp).toHaveBeenCalledWith(
+        "company-1",
+        expect.objectContaining({
+          galleryKey: "github",
+          connectionMethodKey: "github-app",
+          configValues: expect.objectContaining({ appId: "123456" }),
+          credentialValues: expect.objectContaining({
+            "credentials.privateKey": "-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----",
+          }),
+        }),
+      );
     });
   });
 
-  it("shows the Google Sheets robot email and keeps empty sheet links from continuing", async () => {
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [
-        { ...GOOGLE_SHEETS, availability: { available: true, robotEmail: "robot@paperclip.iam.gserviceaccount.com" } },
-      ],
-    });
-    await render();
+  it("defaults to managed Dreamdata sign-in when dreamdata.mcp is advertised and omits the agent instructions editor", async () => {
+    const baseDreamdata = getConnectableAppDefinition("dreamdata")!;
+    const dreamdataWithManaged = {
+      ...baseDreamdata,
+      ownershipAvailability: {
+        ...DEFAULT_OWNERSHIP_AVAILABILITY,
+        platform_shared: true,
+      },
+    };
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [dreamdataWithManaged],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
+      },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "dreamdata" });
+    renderAppsConnect();
 
-    await act(async () => {
-      buttonContaining("Google Sheets")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Connect Dreamdata");
+      expect(host.textContent).toContain("Continue to sign in");
     });
-    await flushReact();
-
-    expect(container.textContent).toContain("Share each sheet with this email");
-    expect(container.textContent).toContain("robot@paperclip.iam.gserviceaccount.com");
-    expect(container.textContent).toContain(
-      "In Google Sheets, click Share and add this email as an Editor. Then paste the sheet links below.",
-    );
-    expect(buttonByText("Connect")?.disabled).toBe(true);
+    expect(host.querySelector('section[aria-label="Agent instructions"]')).toBeNull();
+    expect(host.textContent).not.toContain("Tell agents to use Dreamdata");
   });
 
-  it("shows inline validation for invalid Google Sheets links", async () => {
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [
-        { ...GOOGLE_SHEETS, availability: { available: true, robotEmail: "robot@paperclip.iam.gserviceaccount.com" } },
-      ],
-    });
-    await render();
+  it("falls back directly to combined local OAuth when managed dreamdata.mcp is unavailable", async () => {
+    const baseDreamdata = getConnectableAppDefinition("dreamdata")!;
+    const dreamdataWithoutManaged = {
+      ...baseDreamdata,
+      methods: baseDreamdata.methods.filter((method) => method.key !== "managed"),
+      ownershipAvailability: {
+        ...DEFAULT_OWNERSHIP_AVAILABILITY,
+        platform_shared: false,
+      },
+    };
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [dreamdataWithoutManaged],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
+      },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "dreamdata" });
+    renderAppsConnect();
 
-    await act(async () => {
-      buttonContaining("Google Sheets")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Connect Dreamdata");
+      expect(host.textContent).toContain("Continue to Dreamdata");
     });
-    await flushReact();
-    const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
-    await act(async () => setTextareaValue(textarea!, "https://example.com/not-a-sheet"));
-    await flushReact();
-    await act(async () => {
-      buttonByText("Connect")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(container.textContent).toContain("That doesn't look like a Google Sheets link.");
-    expect(connectAppMock).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain("Dreamdata sign-in is unavailable");
+    expect(host.querySelector('section[aria-label="Agent instructions"]')).toBeNull();
   });
 
-  // PAP-11283: the gallery step exposes a Name field (default = app name) so a
-  // connection can be named at create time, matching the link flow.
-  function nameInputFrom(root: HTMLDivElement): HTMLInputElement | undefined {
-    return Array.from(root.querySelectorAll<HTMLInputElement>("input")).find(
-      (i) => i.getAttribute("placeholder") === "My app",
-    );
-  }
+  it("reaches Dreamdata local OAuth directly via ?method=mcp-oauth when managed dreamdata.mcp is withheld", async () => {
+    const baseDreamdata = getConnectableAppDefinition("dreamdata")!;
+    const dreamdataWithoutManaged = {
+      ...baseDreamdata,
+      methods: baseDreamdata.methods.filter((method) => method.key !== "managed"),
+      ownershipAvailability: {
+        ...DEFAULT_OWNERSHIP_AVAILABILITY,
+        platform_shared: false,
+      },
+    };
+    vi.mocked(toolsApi.listGallery).mockResolvedValue({
+      apps: [dreamdataWithoutManaged],
+      capabilities: {
+        canCreateOrganizationGrant: true,
+        canSetCompanyInstall: true,
+      },
+    } as never);
+    mocks.searchParams = new URLSearchParams({ source: "dreamdata", method: "mcp-oauth" });
+    renderAppsConnect();
 
-  it("gallery key step defaults the Name field to the app name", async () => {
-    await render();
-
-    await act(async () => {
-      buttonContaining("Zapier")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Connect Dreamdata");
+      expect(host.textContent).toContain("Continue to Dreamdata");
     });
-    await flushReact();
-
-    expect(container.textContent).toContain("Connect Zapier");
-    expect(nameInputFrom(container)?.value).toBe("Zapier");
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?byo=1&appKey=zapier&stage=setup");
-  });
-
-  it("returns from an app key step to the BYO gallery", async () => {
-    mockSearch.value = "byo=1";
-    mockParams.appKey = "zapier";
-    await render();
-
-    await act(async () => {
-      buttonByText("Back")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?byo=1");
-    await flushReact();
-    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
-  });
-
-  it("leaving the default name connects with the app name", async () => {
-    await render();
-
-    await act(async () => {
-      buttonContaining("Zapier")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    const keyField = container.querySelector<HTMLInputElement>("input[type=password]");
-    await act(async () => setInputValue(keyField!, "secret-key"));
-    await flushReact();
-    await act(async () => {
-      buttonByText("Connect")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith("/apps/connect?byo=1&appKey=zapier&stage=actions");
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({ galleryKey: "zapier", name: "Zapier" });
-  });
-
-  it("a custom name in the gallery step is sent to the connect mutation", async () => {
-    await render();
-
-    await act(async () => {
-      buttonContaining("Zapier")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    await act(async () => setInputValue(nameInputFrom(container)!, "Zapier (stdio smoke)"));
-    const keyField = container.querySelector<HTMLInputElement>("input[type=password]");
-    await act(async () => setInputValue(keyField!, "secret-key"));
-    await flushReact();
-    await act(async () => {
-      buttonByText("Connect")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({ galleryKey: "zapier", name: "Zapier (stdio smoke)" });
-  });
-
-  it("a custom name on the Google Sheets step is sent to the connect mutation", async () => {
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [
-        { ...GOOGLE_SHEETS, availability: { available: true, robotEmail: "robot@paperclip.iam.gserviceaccount.com" } },
-      ],
-    });
-    await render();
-
-    await act(async () => {
-      buttonContaining("Google Sheets")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    // Default is the app name.
-    expect(nameInputFrom(container)?.value).toBe("Google Sheets");
-    await act(async () => setInputValue(nameInputFrom(container)!, "Google Sheets (stdio smoke)"));
-    const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
-    await act(async () =>
-      setTextareaValue(textarea!, "https://docs.google.com/spreadsheets/d/sheet_123/edit"),
-    );
-    await flushReact();
-    await act(async () => {
-      buttonByText("Connect")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({
-      galleryKey: "google-sheets",
-      name: "Google Sheets (stdio smoke)",
-      configValues: { allowedSpreadsheetIds: ["sheet_123"] },
-    });
-  });
-
-  it("passes parsed Google Sheets IDs as connection config values", async () => {
-    listGalleryMock.mockResolvedValueOnce({
-      apps: [
-        { ...GOOGLE_SHEETS, availability: { available: true, robotEmail: "robot@paperclip.iam.gserviceaccount.com" } },
-      ],
-    });
-    await render();
-
-    await act(async () => {
-      buttonContaining("Google Sheets")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-    const textarea = container.querySelector<HTMLTextAreaElement>("textarea");
-    await act(async () =>
-      setTextareaValue(
-        textarea!,
-        "https://docs.google.com/spreadsheets/d/sheet_123/edit\nhttps://docs.google.com/spreadsheets/d/sheet_456",
-      )
-    );
-    await flushReact();
-    await act(async () => {
-      buttonByText("Connect")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flushReact();
-
-    expect(connectAppMock).toHaveBeenCalledTimes(1);
-    const [, input] = connectAppMock.mock.calls[0];
-    expect(input).toMatchObject({
-      galleryKey: "google-sheets",
-      configValues: { allowedSpreadsheetIds: ["sheet_123", "sheet_456"] },
-    });
+    expect(host.textContent).not.toContain("Dreamdata sign-in is unavailable");
+    expect(host.textContent).not.toContain("Connect with Paperclip");
   });
 });

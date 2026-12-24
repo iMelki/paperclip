@@ -31,7 +31,7 @@ jobs:
     # on master) run on the isolated box image-build runner (label box-img).
     # Release tag (v*) builds stay on the GitHub-hosted runner.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/nightly/v') || startsWith(github.ref, 'refs/tags/beta/v'))
-    runs-on: ${{ github.ref == 'refs/heads/master' && fromJSON('["self-hosted","box-img"]') || 'ubuntu-latest' }}
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: ${{ github.ref == 'refs/heads/master' && 120 || 60 }}
     steps:
       - name: Checkout
@@ -240,7 +240,7 @@ jobs:
     # on master) run on the isolated box image-build runner (label box-img).
     # Release tag (v*) builds stay on the GitHub-hosted runner.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/nightly/v') || startsWith(github.ref, 'refs/tags/beta/v'))
-    runs-on: ${{ github.ref == 'refs/heads/master' && fromJSON('["self-hosted","box-img"]') || 'ubuntu-latest' }}
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: ${{ github.ref == 'refs/heads/master' && 120 || 60 }}
     steps:
       - name: Checkout

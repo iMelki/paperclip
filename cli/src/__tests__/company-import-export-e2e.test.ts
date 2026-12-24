@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -17,14 +18,17 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { createStoredZipArchive } from "./helpers/zip.js";
+import { CliServerStartupError, retryCliServerStartup } from "./helpers/server-startup.js";
+import { removeTestHome } from "../../../tests/helpers/remove-test-home.js";
+import { PAPERCLIP_RUNTIME_INFO_FILENAME, readRuntimeInfo } from "../runtime-info.js";
 
 const execFileAsync = promisify(execFile);
 type ServerProcess = ReturnType<typeof spawn>;
 const paperclipCliEntryArgs = ["cli/node_modules/tsx/dist/cli.mjs", "cli/src/index.ts"];
 
-async function getAvailablePort(): Promise<number> {
+async function reserveRequestedPort(): Promise<{ port: number; release: () => Promise<void> }> {
   return await new Promise((resolve, reject) => {
-    const server = net.createServer();
+    const server = net.createServer((socket) => socket.destroy());
     server.unref();
     server.on("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -34,9 +38,11 @@ async function getAvailablePort(): Promise<number> {
         return;
       }
       const { port } = address;
-      server.close((error) => {
-        if (error) reject(error);
-        else resolve(port);
+      resolve({
+        port,
+        release: () => new Promise<void>((resolveClose, rejectClose) => {
+          server.close((error) => error ? rejectClose(error) : resolveClose());
+        }),
       });
     });
   });
@@ -200,74 +206,9 @@ function collectTextFiles(root: string, current: string, files: Record<string, s
   }
 }
 
-function waitForChildExit(child: ServerProcess, timeoutMs: number): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    timer.unref?.();
-    child.once("exit", finish);
-  });
-}
-
-async function stopServerProcess(
-  child: ServerProcess | null,
-  ownerMarkers: string[],
-  expectedRootIdentity: WindowsTestProcessIdentity | null,
-) {
-  if (!child) return;
-  if (process.platform === "win32" && child.pid) {
-    // reapWindowsTestProcessTree no longer signals anything without launch-time
-    // Job Object custody: it only observes. So the server must be stopped
-    // through the child handle this test still holds. A retained handle is not
-    // a bare PID -- libuv keeps the kernel process object alive while
-    // exitCode === null, so this cannot be aimed at a recycled process.
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill();
-      await waitForChildExit(child, 5_000);
-    }
-    // The child handle's exit event is a real kernel fact about the root, and
-    // it is the only stop this teardown can actually assert.
-    if (child.exitCode === null && child.signalCode === null) {
-      throw new Error(
-        `CLI E2E server process ${child.pid} did not exit after kill().`,
-      );
-    }
-
-    const termination = await reapWindowsTestProcessTree({
-      rootPid: child.pid,
-      ownerMarkers,
-      expectedRootIdentity: expectedRootIdentity ?? undefined,
-      timeoutMs: 8_000,
-    });
-
-    // The reap is now only an audit for descendants the root kill cannot reach.
-    // Grade the outcome by the evidence actually obtained:
-    //   - leftovers observed -> a real leak, fail.
-    //   - nothing observed   -> clean.
-    //   - no observation     -> the CIM instrument was unavailable (it shells
-    //     out to PowerShell and does fail under load). The root is already
-    //     confirmed dead, so an unavailable audit is reported, not fatal;
-    //     gating teardown on it would fail the suite over a diagnostic outage.
-    if (termination.remainingPids.length > 0) {
-      throw new Error(
-        `CLI E2E server left descendants running (${termination.reason}); remaining PIDs: ${termination.remainingPids.join(",")}`,
-      );
-    }
-    if (!termination.confirmedStopped && !termination.observedNoOwnedProcesses) {
-      console.warn(
-        `CLI E2E descendant audit unavailable (${termination.reason}); server root ${child.pid} exited, descendants unverified.`,
-      );
-    }
-    return;
-  }
-  if (child.exitCode !== null) return;
+async function stopServerProcess(child: ServerProcess | null) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
   await new Promise<void>((resolve) => {
     let settled = false;
     const finish = () => {
@@ -347,31 +288,44 @@ async function runCliJson<T>(
   return JSON.parse(stdout.slice(jsonStart)) as T;
 }
 
+// `paperclipai run` loads the CLI and the whole server graph from source
+// through tsx. The test runner gives every run a fresh TMPDIR, so tsx's
+// transform cache is always cold: startup then costs about twice a warm start
+// (11.5 s against 5.2 s from "Starting Paperclip server..." to the first server
+// log on an idle 16-core machine). On contended 4-vCPU CI runners the hooks of
+// passing runs took 15-25 s, and the old 30 s budget failed in the tail. This budget
+// matches the 90 s test-body timeout; a child that exits early still fails at
+// once.
+const SERVER_STARTUP_TIMEOUT_MS = 90_000;
+
 async function waitForServer(
-  apiBase: string,
+  instanceId: string,
+  runtimeInfoPath: string,
   child: ServerProcess,
   output: { stdout: string[]; stderr: string[] },
+  deadline: number,
 ) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < 30_000) {
-    if (child.exitCode !== null) {
-      throw new Error(
-        `paperclipai run exited before healthcheck succeeded.\nstdout:\n${output.stdout.join("")}\nstderr:\n${output.stderr.join("")}`,
-      );
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new CliServerStartupError(output.stdout.join(""), output.stderr.join(""), child.exitCode);
     }
 
-    try {
-      const res = await fetch(`${apiBase}/api/health`);
-      if (res.ok) return;
-    } catch {
-      // Server is still starting.
+    const runtime = readRuntimeInfo(instanceId, runtimeInfoPath);
+    if (runtime && runtime.pid === child.pid) {
+      const apiBase = `http://127.0.0.1:${runtime.port}`;
+      try {
+        const res = await fetch(`${apiBase}/api/health`, { signal: AbortSignal.timeout(1_000) });
+        if (res.ok) return apiBase;
+      } catch {
+
+      }
     }
 
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 
   throw new Error(
-    `Timed out waiting for ${apiBase}/api/health.\nstdout:\n${output.stdout.join("")}\nstderr:\n${output.stderr.join("")}`,
+    `Timed out waiting for the child server recorded in ${runtimeInfoPath}.\nstdout:\n${output.stdout.join("")}\nstderr:\n${output.stderr.join("")}`,
   );
 }
 
@@ -384,7 +338,7 @@ describeEmbeddedPostgres("paperclipai company import/export e2e", () => {
   let cliShellHome = "";
   let paperclipInstanceId = "";
   let serverProcess: ServerProcess | null = null;
-  let serverProcessIdentity: WindowsTestProcessIdentity | null = null;
+  let requestedPortReservation: Awaited<ReturnType<typeof reserveRequestedPort>> | null = null;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
   beforeAll(async () => {
@@ -398,52 +352,58 @@ describeEmbeddedPostgres("paperclipai company import/export e2e", () => {
     mkdirSync(cliShellHome, { recursive: true });
 
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-company-cli-db-");
+    const { connectionString } = tempDb;
+    const startupDeadline = Date.now() + SERVER_STARTUP_TIMEOUT_MS;
+    apiBase = await retryCliServerStartup(async () => {
+      await stopServerProcess(serverProcess);
+      await requestedPortReservation?.release();
+      requestedPortReservation = null;
+      requestedPortReservation = await reserveRequestedPort();
+      const { port } = requestedPortReservation;
+      writeTestConfig(configPath, tempRoot, port, connectionString);
 
-    const port = await getAvailablePort();
-    writeTestConfig(configPath, tempRoot, port, tempDb.connectionString);
-    apiBase = `http://127.0.0.1:${port}`;
+      const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+      const output = { stdout: [] as string[], stderr: [] as string[] };
+      const child = spawn(
+        process.execPath,
+        ["--import", createRequire(import.meta.url).resolve("tsx"), path.join(repoRoot, "cli/src/index.ts"), "run", "--config", configPath],
+        {
+          cwd: repoRoot,
+          env: createServerEnv(configPath, port, connectionString, {
+            paperclipHome,
+            instanceId: paperclipInstanceId,
+            shellHome: cliShellHome,
+          }),
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      serverProcess = child;
+      child.stdout?.on("data", (chunk) => {
+        output.stdout.push(String(chunk));
+      });
+      child.stderr?.on("data", (chunk) => {
+        output.stderr.push(String(chunk));
+      });
 
-    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-    const output = { stdout: [] as string[], stderr: [] as string[] };
-    const child = spawn(
-      process.execPath,
-      [...paperclipCliEntryArgs, "run", "--config", configPath],
-      {
-        cwd: repoRoot,
-        env: createServerEnv(configPath, port, tempDb.connectionString, {
-          paperclipHome,
-          instanceId: paperclipInstanceId,
-          shellHome: cliShellHome,
-        }),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    serverProcess = child;
-    // Best-effort: this identity only sharpens teardown's ownership check. The
-    // CIM read shells out to PowerShell, which can fail or time out on a loaded
-    // host -- letting that reject would kill setup over a diagnostic aid.
-    serverProcessIdentity = child.pid
-      ? await readWindowsTestProcessIdentity(child.pid).catch(() => null)
-      : null;
-    child.stdout?.on("data", (chunk) => {
-      output.stdout.push(String(chunk));
+      const apiBase = await waitForServer(
+        paperclipInstanceId,
+        path.join(paperclipHome, "instances", paperclipInstanceId, PAPERCLIP_RUNTIME_INFO_FILENAME),
+        child,
+        output,
+        startupDeadline,
+      );
+      expect(new URL(apiBase).port).not.toBe(String(port));
+      return apiBase;
     });
-    child.stderr?.on("data", (chunk) => {
-      output.stderr.push(String(chunk));
-    });
-
-    await waitForServer(apiBase, child, output);
-  }, 60_000);
+    // Room for the embedded database start on top of the server budget.
+  }, SERVER_STARTUP_TIMEOUT_MS + 30_000);
 
   afterAll(async () => {
-    await stopServerProcess(
-      serverProcess,
-      [configPath, tempRoot],
-      serverProcessIdentity,
-    );
+    await stopServerProcess(serverProcess);
+    await requestedPortReservation?.release();
     await tempDb?.cleanup();
     if (tempRoot) {
-      await removeTempRootWithRetry(tempRoot);
+      removeTestHome(tempRoot);
     }
   }, 90_000);
 

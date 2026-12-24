@@ -39,6 +39,7 @@ import type { Db } from "@paperclipai/db";
 import { pluginJobs, pluginJobRuns } from "@paperclipai/db";
 import { PLUGIN_RPC_ERROR_CODES } from "@paperclipai/plugin-sdk";
 import type { PluginJobStore } from "./plugin-job-store.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
 import {
   getTimedOutWorkerSettled,
   type PluginWorkerManager,
@@ -47,6 +48,12 @@ import { parseCron, nextCronTick, validateCron } from "./cron.js";
 import { logger } from "../middleware/logger.js";
 import { selectPluginJobCompanies, type PluginJobDispatchPlan } from "./plugin-job-scope.js";
 import { dispatchPluginJobBatch, type ScopedPluginJobRun } from "./plugin-job-batch.js";
+import {
+  SINGLETON_LEADER_SCOPES,
+  type SingletonLeaderScope,
+  type WithSingletonLeadershipOptions,
+} from "./singleton-leader-lease.js";
+import type { PaperclipProcessRole } from "./plugin-worker-topology.js";
 import { isNativeGitHubBoardJobKey,
   type GitHubProjectBoardSchedulerBridge } from "./plugin-github-project-board-scheduler-bridge.js";
 
@@ -70,6 +77,24 @@ const DEFAULT_MAX_CONCURRENT_JOBS = 10;
 /**
  * Options for creating a PluginJobScheduler.
  */
+export interface PluginJobSchedulerLeaderGuard {
+  withSingletonLeadership<T>(
+    scope: SingletonLeaderScope,
+    fn: () => Promise<T>,
+    options?: WithSingletonLeadershipOptions,
+  ): Promise<
+    | { acquired: true; value: T }
+    | { acquired: false; reason?: string }
+  >;
+}
+
+/** Upstream singleton-leader / process-role gate for new scheduled dispatches. */
+export interface PluginJobDispatchGuard {
+  processRole?: PaperclipProcessRole;
+  leaderGuard?: PluginJobSchedulerLeaderGuard;
+  leaderScope?: SingletonLeaderScope;
+}
+
 export interface PluginJobSchedulerOptions {
   /** Drizzle database instance. */
   db: Db;
@@ -93,6 +118,14 @@ export interface PluginJobSchedulerOptions {
   resolveJobDispatch?: (pluginId: string, jobKey: string) => Promise<PluginJobDispatchPlan>;
   /** Reserved host-only board jobs; absent handler NEVER authorizes worker fallback. */
   nativeGitHubProjectBoard?: GitHubProjectBoardSchedulerBridge;
+  /** When it returns false (warm standby, idle drain), ticks dispatch nothing new. */
+  isBackgroundWorkEnabled?: () => boolean;
+  /** Optional singleton leader guard gating new scheduled job dispatches. */
+  leaderGuard?: PluginJobSchedulerLeaderGuard;
+  /** Singleton leader scope name (defaults to `"plugin_scheduled_jobs"`). */
+  leaderScope?: SingletonLeaderScope;
+  /** Optional process role. `"web"` skips new scheduled dispatches. */
+  processRole?: PaperclipProcessRole;
 }
 
 /** Company-scoped job has no host-authorized company and must not run unscoped. */
@@ -168,7 +201,8 @@ export interface PluginJobScheduler {
    *
    * Safe to call multiple times — subsequent calls are no-ops.
    */
-  start(): void;
+  /** The upstream delivery-work coordinator is accepted for API compatibility; this scheduler runs its own tick loop. */
+  start(coordinator: ReturnType<typeof createDeliveryWorkCoordinator>): void | Promise<void>;
 
   /**
    * Stop the scheduler tick loop.
@@ -176,7 +210,7 @@ export interface PluginJobScheduler {
    * In-flight job runs are NOT cancelled — they are allowed to finish
    * naturally. The tick loop simply stops firing.
    */
-  stop(): void;
+  stop(): Promise<void>;
 
   /**
    * Register a plugin with the scheduler.
@@ -251,7 +285,10 @@ export interface PluginJobScheduler {
    *
    * @internal
    */
-  tick(): Promise<void>;
+  tick(signal?: AbortSignal): Promise<void>;
+
+  /** Configure singleton leadership / process-role gating for scheduled dispatches. */
+  setDispatchGuard?(guard: PluginJobDispatchGuard | null): void;
 
   /**
    * Get diagnostic information about the scheduler state.
@@ -347,10 +384,33 @@ export function createPluginJobScheduler(
   /**
    * A single scheduler tick. Queries for due jobs and dispatches them.
    */
-  async function tick(): Promise<void> {
+  let dispatchGuard: PluginJobDispatchGuard | null =
+    options.leaderGuard || options.processRole
+      ? { leaderGuard: options.leaderGuard, leaderScope: options.leaderScope, processRole: options.processRole }
+      : null;
+
+  async function tick(_signal?: AbortSignal): Promise<void> {
+    if (dispatchGuard?.processRole === "web") return;
+    const leaderGuard = dispatchGuard?.leaderGuard;
+    if (leaderGuard) {
+      await leaderGuard.withSingletonLeadership(
+        dispatchGuard?.leaderScope ?? SINGLETON_LEADER_SCOPES.pluginScheduledJobs,
+        () => scanAndDispatchDueJobs(),
+        { requireElectedLeader: true },
+      );
+      return;
+    }
+    await scanAndDispatchDueJobs();
+  }
+
+  async function scanAndDispatchDueJobs(): Promise<void> {
     // Prevent overlapping ticks (in case a tick takes longer than the interval)
     if (tickInProgress) {
       log.debug("skipping tick — previous tick still in progress");
+      return;
+    }
+    if (options.isBackgroundWorkEnabled?.() === false) {
+      log.debug("skipping tick — background work disabled");
       return;
     }
 
@@ -1010,7 +1070,7 @@ export function createPluginJobScheduler(
   // Lifecycle: start / stop
   // -----------------------------------------------------------------------
 
-  function start(): void {
+  function start(_coordinator?: unknown): void {
     if (running) {
       log.debug("scheduler already running");
       return;
@@ -1027,7 +1087,7 @@ export function createPluginJobScheduler(
     );
   }
 
-  function stop(): void {
+  async function stop(): Promise<void> {
     // Always clear the timer defensively, even if `running` is already false,
     // to prevent leaked interval timers.
     if (tickTimer !== null) {
@@ -1072,5 +1132,8 @@ export function createPluginJobScheduler(
     triggerJob,
     tick,
     diagnostics,
+    setDispatchGuard(guard: PluginJobDispatchGuard | null) {
+      dispatchGuard = guard;
+    },
   };
 }

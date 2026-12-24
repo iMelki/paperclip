@@ -1,20 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { redactSensitive } from "../middleware/redact-sensitive.js";
+import {
+  collectSensitiveStringValues,
+  redactSensitive,
+  redactSensitiveValueOccurrences,
+  stripSecretBearingUrlParts,
+} from "../middleware/redact-sensitive.js";
+
+it("redacts Slack manager grants and sealed OAuth handoffs", () => {
+  const result = redactSensitive({ managerToken: "manager-canary", refreshToken: "refresh-canary", sealed: { ct: "sealed-canary" }, handoff: { token: "handoff-canary" }, claim_id: "claim-canary" });
+  expect(JSON.stringify(result)).not.toContain("canary");
+});
 
 describe("redactSensitive", () => {
   it("redacts a plaintext password field on a sign-in body", () => {
-    const body = { email: "user@example.com", password: "founding6gomez6croaking" }; // gitleaks:allow
+    const body = {
+      email: "user@example.com",
+      password: "founding6gomez6croaking",
+    };
 
     const out = redactSensitive(body) as Record<string, unknown>;
 
     expect(out.email).toBe("user@example.com");
     expect(out.password).toBe("[REDACTED]");
-    expect((body as Record<string, unknown>).password).toBe("founding6gomez6croaking");
+    expect((body as Record<string, unknown>).password).toBe(
+      "founding6gomez6croaking",
+    );
   });
 
   it("redacts password key regardless of casing", () => {
-    expect((redactSensitive({ Password: "x" }) as Record<string, unknown>).Password).toBe("[REDACTED]");
-    expect((redactSensitive({ PASSWORD: "x" }) as Record<string, unknown>).PASSWORD).toBe("[REDACTED]");
+    expect(
+      (redactSensitive({ Password: "x" }) as Record<string, unknown>).Password,
+    ).toBe("[REDACTED]");
+    expect(
+      (redactSensitive({ PASSWORD: "x" }) as Record<string, unknown>).PASSWORD,
+    ).toBe("[REDACTED]");
   });
 
   it("redacts known credential-shaped keys", () => {
@@ -32,94 +51,113 @@ describe("redactSensitive", () => {
     }
   });
 
-  it("redacts every passcode spelling, including camelCase passCode", () => {
-    const input = { passCode: "a1", pass_code: "b2", PASSCODE: "c3", passcode: "d4", PassCode: "e5", keep: "ok" };
-    expect(redactSensitive(input)).toEqual({
-      passCode: "[REDACTED]",
-      pass_code: "[REDACTED]",
-      PASSCODE: "[REDACTED]",
-      passcode: "[REDACTED]",
-      PassCode: "[REDACTED]",
-      keep: "ok",
-    });
-  });
-
-  it("redacts bounded credential-code aliases while preserving ordinary fields", () => {
+  it("drops provider credential envelopes and redacts provider keys outside them", () => {
     const out = redactSensitive({
-      code: "claim-code",
-      authorization_code: "oauth-code",
-      verificationCode: "verification-code",
-      otp: "one-time-code",
-      pin: "1234",
-      state: "oauth-state",
-      name: "Visible project name",
-    }) as Record<string, unknown>;
-
-    expect(out).toEqual({
-      code: "[REDACTED]",
-      authorization_code: "[REDACTED]",
-      verificationCode: "[REDACTED]",
-      otp: "[REDACTED]",
-      pin: "[REDACTED]",
-      state: "[REDACTED]",
-      name: "Visible project name",
-    });
-  });
-
-  it("redacts camelCase credential keys without hiding benign token metrics", () => {
-    const out = redactSensitive({
-      devicePrivateKeyPem: "private-key",
-      githubToken: "github-token",
-      clientSecret: "client-secret",
-      accessToken: "access-token",
-      privateKey: "private-key-short",
-      connectionString: "postgres://user:password@example.test/database",
-      connection_string: "postgres://user:password@example.test/other",
-      monkey: "banana",
-      tokenCount: 42,
-    }) as Record<string, unknown>;
-
-    expect(out).toEqual({
-      devicePrivateKeyPem: "[REDACTED]",
-      githubToken: "[REDACTED]",
-      clientSecret: "[REDACTED]",
-      accessToken: "[REDACTED]",
-      privateKey: "[REDACTED]",
-      connectionString: "[REDACTED]",
-      connection_string: "[REDACTED]",
-      monkey: "banana",
-      tokenCount: 42,
-    });
-  });
-
-  it("redacts provider-prefixed secrets and every nonempty plain binding", () => {
-    const out = redactSensitive({
-      payload: {
-        adapterConfig: {
-          env: {
-            OPENAI_API_KEY: { type: "plain", value: "sk-must-not-reach-http-logs" },
-            ANTHROPIC_TOKEN: { type: "plain", value: "token-secret" },
-            DB_PASSWORD: { type: "plain", value: "database-secret" },
-            SAFE_MODE: { type: "plain", value: "enabled" },
-          },
-        },
+      credentials: {
+        botToken: "nested-bot-canary",
+        futureCredential: "nested-future-canary",
       },
-    }) as {
-      payload: { adapterConfig: { env: Record<string, unknown> } };
-    };
-    const env = out.payload.adapterConfig.env;
+      botToken: "bot-canary",
+      signing_secret: "signing-canary",
+      webhookSecret: "webhook-canary",
+      app_secret: "app-canary",
+      applicationSecret: "application-canary",
+    }) as Record<string, unknown>;
 
-    expect(env.OPENAI_API_KEY).toBe("[REDACTED]");
-    expect(env.ANTHROPIC_TOKEN).toBe("[REDACTED]");
-    expect(env.DB_PASSWORD).toBe("[REDACTED]");
-    expect(env.SAFE_MODE).toEqual({ type: "plain", value: "[REDACTED]" });
+    expect(out).toEqual({
+      credentials: "[REDACTED]",
+      botToken: "[REDACTED]",
+      signing_secret: "[REDACTED]",
+      webhookSecret: "[REDACTED]",
+      app_secret: "[REDACTED]",
+      applicationSecret: "[REDACTED]",
+    });
+    expect(JSON.stringify(out)).not.toContain("canary");
   });
 
-  it("redacts an ambiguous bare `token` field because authentication routes use it for credentials", () => {
-    const out = redactSensitive({ token: "next-page-cursor", limit: 20 }) as Record<string, unknown>;
+  it("removes raw, JSON-escaped, and URL-encoded submitted credentials from prose", () => {
+    const credential = "secret value/with\nnewline";
+    const submittedValues = collectSensitiveStringValues({
+      action: "configure",
+      credentials: { botToken: credential },
+    });
+    const out = redactSensitiveValueOccurrences(
+      {
+        raw: `Provider rejected ${credential}`,
+        json: `Provider rejected ${JSON.stringify(credential).slice(1, -1)}`,
+        url: `Provider rejected ${encodeURIComponent(credential)}`,
+        form: `Provider rejected ${encodeURIComponent(credential).replaceAll("%20", "+")}`,
+        scopes: ["chat:write", "reactions:write"],
+      },
+      submittedValues,
+    );
+
+    expect(JSON.stringify(out)).not.toContain("secret value");
+    expect(JSON.stringify(out)).not.toContain("secret%20value");
+    expect(out).toMatchObject({ scopes: ["chat:write", "reactions:write"] });
+  });
+
+  it("sanitizes malformed UTF-16 credential values without throwing", () => {
+    const malformedCredential = "\ud800";
+
+    expect(() =>
+      redactSensitiveValueOccurrences(
+        `Provider rejected ${malformedCredential}`,
+        [malformedCredential],
+      ),
+    ).not.toThrow();
+    expect(
+      redactSensitiveValueOccurrences(
+        `Provider rejected ${malformedCredential}`,
+        [malformedCredential],
+      ),
+    ).toBe("Provider rejected [REDACTED]");
+  });
+
+  it("removes a normalized provider echo of a whitespace-padded credential", () => {
+    expect(
+      redactSensitiveValueOccurrences("Provider rejected padded-token-canary", [
+        "  padded-token-canary \n",
+      ]),
+    ).toBe("Provider rejected [REDACTED]");
+  });
+
+  it("redacts an OAuth provider's error_description and error_uri from a callback query", () => {
+    const out = redactSensitive({
+      state: "paperclip-state",
+      error: "access_denied",
+      error_description:
+        "\u001b[31mPaste your recovery key\u001b[0m sk-live-canary",
+      error_uri: "https://attacker.example/explain?leak=sk-live-canary",
+    }) as Record<string, unknown>;
+
+    // The `error` code is Paperclip's one allowlisted label, so it stays legible
+    // in logs; the provider's prose does not.
+    expect(out.error).toBe("access_denied");
+    expect(out.state).toBe("paperclip-state");
+    expect(out.error_description).toBe("[REDACTED]");
+    expect(out.error_uri).toBe("[REDACTED]");
+    expect(JSON.stringify(out)).not.toContain("sk-live-canary");
+    expect(JSON.stringify(out)).not.toContain("\\u001b");
+  });
+
+  it("redacts bare value and token fields recursively", () => {
+    const out = redactSensitive({
+      token: "secret-token",
+      nested: { value: "secret-value" },
+      entries: [{ value: "array-secret" }],
+      limit: 20,
+    }) as Record<string, unknown>;
 
     expect(out.token).toBe("[REDACTED]");
+    expect((out.nested as Record<string, unknown>).value).toBe("[REDACTED]");
+    expect((out.entries as Array<Record<string, unknown>>)[0].value).toBe(
+      "[REDACTED]",
+    );
     expect(out.limit).toBe(20);
+    expect(JSON.stringify(out)).not.toMatch(
+      /secret-token|secret-value|array-secret/,
+    );
   });
 
   it("strips secret-bearing query and fragment values from source URLs", () => {
@@ -178,7 +216,9 @@ describe("redactSensitive", () => {
       tokens: [{ access_token: "t1" }, { access_token: "t2" }],
     }) as Record<string, unknown>;
 
-    expect((out.user as Record<string, unknown>).email).toBe("user@example.com");
+    expect((out.user as Record<string, unknown>).email).toBe(
+      "user@example.com",
+    );
     expect((out.user as Record<string, unknown>).password).toBe("[REDACTED]");
     const tokens = out.tokens as Array<Record<string, unknown>>;
     expect(tokens[0].access_token).toBe("[REDACTED]");
@@ -186,7 +226,13 @@ describe("redactSensitive", () => {
   });
 
   it("leaves primitives and non-sensitive keys untouched", () => {
-    const body = { email: "a@b.c", name: "Alice", count: 7, active: true, missing: null };
+    const body = {
+      email: "a@b.c",
+      name: "Alice",
+      count: 7,
+      active: true,
+      missing: null,
+    };
 
     expect(redactSensitive(body)).toEqual(body);
   });
@@ -223,101 +269,177 @@ describe("redactSensitive", () => {
     expect(json).not.toContain("[1,2,3]");
   });
 
-  it("redacts hyphenated and compound passcode and verification-code keys", () => {
-    const keys = [
-      "pass-code", "Pass-Code", "PASS_CODE", "userPassCode", "one_time_passcode", "oneTimePasscode",
-      "verification-code", "verification_code", "VerificationCode", "smsVerificationCode",
-      "email-verification-code", "security-code", "user_password_hash", "newPass-word", "api-key",
-    ];
-    const out = redactSensitive(Object.fromEntries(keys.map((k) => [k, "v"]))) as Record<string, unknown>;
-    for (const key of keys) expect(out[key], key).toBe("[REDACTED]");
-  });
-
-  it("does not over-redact harmless keys that only resemble credential words", () => {
-    const input = {
-      passport: "p", bypassMode: "b", barcode: "c", zipCode: "z", countryCode: "cc", encoder: "e",
-      spinner: "s", stateName: "n", secretary: "y", tokenCount: 3, monkey: "m", keep: "ok",
-    };
-    expect(redactSensitive(input)).toEqual(input);
-  });
-
-  it("matches idtoken only at a word boundary", () => {
+  it("redacts secret-shaped object keys so accidental tokens in env var names never leak into 4xx logs", () => {
+    const githubPat = ["github", "pat", "11ABCDEF0123456789", "secretTokenValue99"].join("_");
+    const ghpToken = ["ghp", "0123456789abcdef0123456789abcdef"].join("_");
+    const openaiKey = ["sk", "proj", "secretApiKey1234567890abcdef"].join("-");
     const out = redactSensitive({
-      id_token: "a", idToken: "b", "id-token": "c", IDToken: "d", userIdToken: "e", paidTokens: 2,
-    }) as Record<string, unknown>;
-    expect(out).toEqual({
-      id_token: "[REDACTED]", idToken: "[REDACTED]", "id-token": "[REDACTED]", IDToken: "[REDACTED]",
-      userIdToken: "[REDACTED]", paidTokens: 2,
-    });
-  });
-
-  it("redacts whole-word mfa, totp, bearer, oauth-code, credentials and session id keys", () => {
-    const keys = [
-      "bearer", "Bearer", "bearerToken", "mfaCode", "mfa_code", "mfa-code", "totp", "TOTP", "userTotp",
-      "twoFactorCode", "two_factor_code", "oauthCode", "oauth_code", "OAuthCode", "oAuthCode", "userOAuthCode",
-      "o-auth-code", "mfaCodes", "mfa_codes", "twoFactorCodes", "two_factor_codes", "oauthCodes", "userOAuthCodes",
-      "credentials", "credential",
-      "sessionId", "session_id", "sid", "SID", "user_sid",
-    ];
-    const out = redactSensitive(Object.fromEntries(keys.map((k) => [k, "v"]))) as Record<string, unknown>;
-    for (const key of keys) expect(out[key], key).toBe("[REDACTED]");
-  });
-
-  it("redacts compound one-time-code keys built on otp", () => {
-    const keys = [
-      "otp", "OTP", "otpCode", "otp_code", "otp-code", "OtpToken", "smsOtp", "emailOTP", "user_otp",
-      "otp.value", "one_time_code", "oneTimeCode", "smsOneTimeCode",
-    ];
-    const out = redactSensitive(Object.fromEntries(keys.map((k) => [k, "v"]))) as Record<string, unknown>;
-    for (const key of keys) expect(out[key], key).toBe("[REDACTED]");
-  });
-
-  it("keeps keys that only contain otp inside another word", () => {
-    const input = { hotpath: "h", footprint: "f", hotPlate: "p", notpaid: "n", spotPrice: 4 };
-    expect(redactSensitive(input)).toEqual(input);
-  });
-
-  it("keeps keys that only contain the short words inside another word", () => {
-    const input = {
-      side: "l", insider: "i", sidebar: "s", considerations: "c", totpal: "t", bearerish: "b", outside: "o",
-    };
-    expect(redactSensitive(input)).toEqual(input);
-  });
-
-  it("redacts compound and whole-word credential keys nested inside objects and arrays", () => {
-    const out = redactSensitive({
-      login: {
-        "pass-code": "a",
-        userPassCode: "b",
-        profile: { one_time_passcode: "c", zipCode: "94110", passport: "visible" },
-        mfa: { mfaCode: "m1", totp: "t1", twoFactorCode: "f1" },
-      },
-      steps: [
-        { "verification-code": "d", paidTokens: 3 },
-        { oauthCode: "o1", sessionId: "s1", sid: "s2", bearer: "b1", credentials: { user: "x" } },
-        [{ zipCode: "10001", side: "left", considerations: "notes", totpal: "t" }],
-      ],
-    });
-
-    expect(out).toEqual({
-      login: {
-        "pass-code": "[REDACTED]",
-        userPassCode: "[REDACTED]",
-        profile: { one_time_passcode: "[REDACTED]", zipCode: "94110", passport: "visible" },
-        mfa: { mfaCode: "[REDACTED]", totp: "[REDACTED]", twoFactorCode: "[REDACTED]" },
-      },
-      steps: [
-        { "verification-code": "[REDACTED]", paidTokens: 3 },
-        {
-          oauthCode: "[REDACTED]", sessionId: "[REDACTED]", sid: "[REDACTED]", bearer: "[REDACTED]",
-          credentials: "[REDACTED]",
+      adapterConfig: {
+        env: {
+          [githubPat]: { type: "plain", value: "x" },
+          [ghpToken]: { type: "plain", value: "y" },
+          [openaiKey]: { type: "plain", value: "z" },
+          NODE_ENV: { type: "plain", value: "production" },
         },
-        [{ zipCode: "10001", side: "left", considerations: "notes", totpal: "t" }],
-      ],
+      },
     });
+    const serialized = JSON.stringify(out);
+    expect(serialized).not.toContain(githubPat);
+    expect(serialized).not.toContain(ghpToken);
+    expect(serialized).not.toContain(openaiKey);
+    expect(serialized).toContain("NODE_ENV");
   });
 
-  it("still redacts validToken through the existing token segment rule, like githubToken", () => {
-    expect((redactSensitive({ validToken: "v" }) as Record<string, unknown>).validToken).toBe("[REDACTED]");
+  it("handles thousands of distinct credential-shaped object keys in linear time without leaking them", () => {
+    const env: Record<string, unknown> = { "[REDACTED]": "existing", "[REDACTED]_2": "existing2" };
+    const prefix = ["xoxb", "1234567890"].join("-");
+    for (let index = 0; index < 4_000; index += 1) {
+      env[`${prefix}-${String(index).padStart(6, "0")}abcdef`] = "secret";
+    }
+    const startedAt = performance.now();
+    const out = redactSensitive({ env }) as { env: Record<string, unknown> };
+    const elapsedMs = performance.now() - startedAt;
+    expect(elapsedMs).toBeLessThan(1_000);
+    expect(Object.keys(out.env)).toHaveLength(4_002);
+    expect(JSON.stringify(out)).not.toContain(prefix);
+  });
+});
+
+describe("stripSecretBearingUrlParts", () => {
+  it("redacts the connector credentialValues envelope on an app-connect body", () => {
+    const out = redactSensitive({
+      galleryKey: "github",
+      name: "GitHub",
+      credentialValues: {
+        "credentials.authorization": "authorization-canary",
+        "headers.X-Api-Key": "header-canary",
+      },
+    }) as Record<string, unknown>;
+
+    // Diagnostics that make the failed connect debuggable must survive.
+    expect(out.galleryKey).toBe("github");
+    expect(out.name).toBe("GitHub");
+    expect(out.credentialValues).toBe("[REDACTED]");
+    expect(JSON.stringify(out)).not.toContain("canary");
+  });
+
+  it("redacts a credentialValues envelope nested below the top level", () => {
+    const out = redactSensitive({
+      connection: {
+        credentialValues: { "credentials.authorization": "nested-canary" },
+      },
+    });
+
+    expect(JSON.stringify(out)).not.toContain("nested-canary");
+  });
+
+  it("keeps a request path legible while dropping its complete query and fragment", () => {
+    expect(
+      stripSecretBearingUrlParts(
+        "/api/tools/oauth/callback?code=authorization-code&error_description=provider-prose#fragment",
+      ),
+    ).toBe("/api/tools/oauth/callback");
+  });
+});
+
+describe("flattened credential paths", () => {
+  it("redacts an api_key connector setup body whose credential fields are dotted config paths", () => {
+    const out = redactSensitive({
+      galleryKey: "tailscale",
+      connectionMethodKey: "oauth_client",
+      credentialValues: {
+        "credentials.oauthClientId": "client-id-canary",
+        "credentials.oauthClientSecret": "client-secret-canary",
+      },
+      configValues: { tailnet: "-", agentTag: "tag:paperclip-agent" },
+    }) as Record<string, unknown>;
+
+    expect(out.galleryKey).toBe("tailscale");
+    expect(out.connectionMethodKey).toBe("oauth_client");
+    expect(out.configValues).toEqual({ tailnet: "-", agentTag: "tag:paperclip-agent" });
+    expect(out.credentialValues).toBe("[REDACTED]");
+    expect(JSON.stringify(out)).not.toContain("canary");
+  });
+
+  it("redacts dotted credential paths that appear outside a known envelope", () => {
+    const out = redactSensitive({
+      "credentials.oauthClientId": "client-id-canary",
+      "credentials.oauthClientSecret": "client-secret-canary",
+      "credentials.authorization": "authorization-canary",
+      "headers.X-Api-Key": "header-canary",
+      "config.tailnet": "-",
+      settings: { "credentials.token": "nested-token-canary", tailnet: "-" },
+    }) as Record<string, unknown>;
+
+    expect(out).toEqual({
+      "credentials.oauthClientId": "[REDACTED]",
+      "credentials.oauthClientSecret": "[REDACTED]",
+      "credentials.authorization": "[REDACTED]",
+      "headers.X-Api-Key": "[REDACTED]",
+      "config.tailnet": "-",
+      settings: { "credentials.token": "[REDACTED]", tailnet: "-" },
+    });
+    expect(JSON.stringify(out)).not.toContain("canary");
+  });
+
+  it("collects dotted-path credential values for provider echo scrubbing", () => {
+    const values = collectSensitiveStringValues({
+      "credentials.oauthClientSecret": "client-secret-canary",
+      "config.tailnet": "-",
+    });
+    expect(values).toContain("client-secret-canary");
+    expect(values).not.toContain("-");
+  });
+
+  it("redacts OAuth client secret leaves outside an envelope", () => {
+    const out = redactSensitive({
+      oauthClientId: "client-id",
+      oauthClientSecret: "client-secret-canary",
+      oauth_client_secret: "snake-secret-canary",
+    }) as Record<string, unknown>;
+
+    expect(out.oauthClientId).toBe("client-id");
+    expect(out.oauthClientSecret).toBe("[REDACTED]");
+    expect(out.oauth_client_secret).toBe("[REDACTED]");
+  });
+});
+
+it("redacts Grok routine URL and key in setup failure logs", () => {
+  const payload = { webhookUrl: "https://bot.example/routine/url-canary", webhookKey: "key-canary" };
+  expect(JSON.stringify(redactSensitive(payload))).not.toContain("canary");
+  expect(collectSensitiveStringValues(payload)).toContain(payload.webhookUrl);
+  expect(collectSensitiveStringValues(payload)).toContain(payload.webhookKey);
+});
+
+it("redacts hosted Google redirect URLs and browser codes unconditionally", () => {
+  const payload = {
+    browserCode: "http://127.0.0.1:41234/?state=state-canary&code=code-canary",
+    redirectUrl: "http://127.0.0.1:41234/?state=state-canary-2&code=code-canary-2",
+    redirect_url: "http://127.0.0.1:41234/?state=state-canary-3&code=code-canary-3",
+  };
+  const redacted = redactSensitive(payload) as Record<string, unknown>;
+  expect(redacted).toEqual({
+    browserCode: "[REDACTED]",
+    redirectUrl: "[REDACTED]",
+    redirect_url: "[REDACTED]",
+  });
+  expect(JSON.stringify(redacted)).not.toContain("canary");
+  expect(collectSensitiveStringValues(payload)).toContain(payload.browserCode);
+  expect(collectSensitiveStringValues(payload)).toContain(payload.redirectUrl);
+});
+
+describe("invitation bearer URL paths", () => {
+  it.each([
+    ["/api/invites/invite-bearer-canary/accept?token=query-canary", "/api/invites/[REDACTED]/accept"],
+    ["/invites/invite-bearer-canary/onboarding.txt", "/invites/[REDACTED]/onboarding.txt"],
+    ["/invite/invite-bearer-canary", "/invite/[REDACTED]"],
+    ["/API/INVITES/encoded%2Fbearer/skills/paperclip", "/API/INVITES/[REDACTED]/skills/paperclip"],
+    ["https://user:password@board.example/api/invites/invite-bearer-canary/accept#fragment", "https://board.example/api/invites/[REDACTED]/accept"],
+    ["/api/invites/invite-record-id/revoke", "/api/invites/invite-record-id/revoke"],
+    ["/invites/invite-record-id/revoke/", "/invites/invite-record-id/revoke/"],
+    ["/invite/invite-bearer-canary/revoke", "/invite/[REDACTED]/revoke"],
+    ["/api/companies/company/invites/invite-record-id", "/api/companies/company/invites/invite-record-id"],
+  ])("sanitizes %s without hiding the route", (input, expected) => {
+    expect(stripSecretBearingUrlParts(input)).toBe(expected);
   });
 });

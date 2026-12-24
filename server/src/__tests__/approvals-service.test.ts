@@ -1,9 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { approvalService } from "../services/approvals.ts";
+import { approvals, companies, issueApprovals } from "@paperclipai/db";
+
+vi.mock("../services/budgets.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../services/budgets.js")>(),
+  budgetService: () => ({ deliverPendingEnforcement: vi.fn(async () => {}) }),
+  budgetServiceInTransaction: () => ({ upsertPolicy: vi.fn(async () => {}) }),
+}));
 
 const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
   activatePendingApproval: vi.fn(),
+  getById: vi.fn(async () => ({ id: "agent-1", companyId: "company-1" })),
   create: vi.fn(),
   terminate: vi.fn(),
 }));
@@ -18,8 +26,8 @@ const mockSecretService = vi.hoisted(() => ({
   normalizeHireApprovalPayloadForPersistence: vi.fn(),
 }));
 
-vi.mock("../services/agents.js", () => ({
-  agentService: vi.fn(() => mockAgentService),
+vi.mock("../modules/agent-lifecycle/adapters/records.js", () => ({
+  agentRecords: vi.fn(() => ({ ...mockAgentService, rejectPendingHire: mockAgentService.terminate })),
 }));
 
 vi.mock("../services/hire-hook.js", () => ({
@@ -42,6 +50,7 @@ type ApprovalRecord = {
   status: string;
   payload: Record<string, unknown>;
   requestedByAgentId: string | null;
+  requestedByUserId?: string | null;
 };
 
 function createApproval(status: string): ApprovalRecord {
@@ -61,9 +70,16 @@ function createDbStub(
   insertResults: ApprovalRecord[] = [],
 ) {
   const pendingSelectResults = [...selectResults];
-  const selectWhere = vi.fn(async () => pendingSelectResults.shift() ?? []);
-  const from = vi.fn(() => ({ where: selectWhere }));
-  const select = vi.fn(() => ({ from }));
+  let inTransaction = false;
+  const selectWhere = vi.fn(async () => (inTransaction ? pendingSelectResults.shift() : pendingSelectResults[0]) ?? []);
+  const from = vi.fn((table) => table === issueApprovals
+    ? { where: async () => [] }
+    : table === companies
+    ? { where: () => ({ for: async () => [{ id: "company-1" }] }) }
+    : { where: selectWhere });
+  const select = vi.fn((fields?: { id?: unknown }) => fields?.id === approvals.id
+    ? { from: () => ({ where: () => ({ for: async () => [{ id: "approval-1" }] }) }) }
+    : { from });
 
   const returning = vi.fn(async () => updateResults);
   const updateWhere = vi.fn(() => ({ returning }));
@@ -684,6 +700,8 @@ describe("approvalService resolution idempotency", () => {
     const runtimeConfig = { modelProfiles: { cheap: { enabled: false, adapterConfig: {} } } };
     const approved = {
       ...createApproval("approved"),
+      requestedByAgentId,
+      requestedByUserId,
       payload: {
         name: "New Agent",
         icon: "bot",
@@ -691,6 +709,7 @@ describe("approvalService resolution idempotency", () => {
         defaultEnvironmentId: "00000000-0000-4000-8000-000000000001",
         permissions: restrictivePermissions,
         metadata: ["not", "an", "object-record"],
+        adapterType: "codex_local",
         adapterConfig: {
           env: {
             API_KEY: {
@@ -711,6 +730,7 @@ describe("approvalService resolution idempotency", () => {
     expect(mockAgentService.create).toHaveBeenCalledWith(
       "company-1",
       expect.objectContaining({
+        adapterType: "codex_local",
         adapterConfig: approved.payload.adapterConfig,
         icon: approved.payload.icon,
         runtimeConfig,
@@ -718,6 +738,7 @@ describe("approvalService resolution idempotency", () => {
         permissions: restrictivePermissions,
         metadata: null,
       }),
+      { runnerResolved: true, createdByUserId: expectedCreator, responsibleUserId: requestedByUserId },
     );
   });
 

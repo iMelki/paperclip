@@ -17,6 +17,7 @@ export const defaultCreateValues: CreateConfigValues = {
   codexNetworkAccess: false,
   codexIgnoreUserConfig: false,
   codexConfigProfile: "",
+  codexLegacySandboxBypass: undefined,
   command: "",
   args: "",
   extraArgs: "",

@@ -1,3 +1,4 @@
+import { stockAcpRuntimeOptions } from "./stock-runtime-options.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -48,13 +49,13 @@ async function runFixture(
 it.each(["startTurn", "runTurn"] as const)("%s: binds complete diagnostics to the current turn", async (method) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-acpx-typed-callback-"));
   const title = `${"x".repeat(4_100)} diagnostic-tail`;
-  const runtime = createAcpRuntime({
+  const runtime = createAcpRuntime(stockAcpRuntimeOptions({
     cwd: root,
     sessionStore: createRuntimeStore({ stateDir: root }),
     agentRegistry: createAgentRegistry({ overrides: { custom: agentCommand } }),
     permissionMode: "approve-all",
     onAgentStderr: () => {},
-  });
+  }));
   const handle = await runtime.ensureSession({
     sessionKey: `callback-${method}`, agent: "custom", mode: "persistent", cwd: root,
     sessionOptions: { env: { PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title } },
@@ -127,13 +128,13 @@ it("redacts an update-carried failure title before it reaches the run log", asyn
 
 it("shows a warning that arrives on session_info_update instead of dropping it", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-acpx-typed-update-"));
-  const runtime = createAcpRuntime({
+  const runtime = createAcpRuntime(stockAcpRuntimeOptions({
     cwd: root,
     sessionStore: createRuntimeStore({ stateDir: root }),
     agentRegistry: createAgentRegistry({ overrides: { custom: agentCommand } }),
     permissionMode: "approve-all",
     onAgentStderr: () => {},
-  });
+  }));
   const handle = await runtime.ensureSession({
     sessionKey: "update-carrier", agent: "custom", mode: "persistent", cwd: root,
     sessionOptions: { env: {
@@ -153,13 +154,13 @@ it("shows a warning that arrives on session_info_update instead of dropping it",
 
 it("applies failure id and revision rules to update-carried records", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-acpx-typed-revisions-"));
-  const runtime = createAcpRuntime({
+  const runtime = createAcpRuntime(stockAcpRuntimeOptions({
     cwd: root,
     sessionStore: createRuntimeStore({ stateDir: root }),
     agentRegistry: createAgentRegistry({ overrides: { custom: agentCommand } }),
     permissionMode: "approve-all",
     onAgentStderr: () => {},
-  });
+  }));
   const records = [
     { id: "quota", revision: 2, title: "Usage at 80 percent" },
     { id: "quota", revision: 2, title: "Usage at 80 percent replayed" },
@@ -241,13 +242,13 @@ const usageScript: ScriptedTurn[] = [
 
 it("records prompt-response usage exactly once for failure, warning and success on consecutive turns", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-acpx-typed-usage-"));
-  const runtime = createAcpRuntime({
+  const runtime = createAcpRuntime(stockAcpRuntimeOptions({
     cwd: root,
     sessionStore: createRuntimeStore({ stateDir: root }),
     agentRegistry: createAgentRegistry({ overrides: { custom: agentCommand } }),
     permissionMode: "approve-all",
     onAgentStderr: () => {},
-  });
+  }));
   const handle = await runtime.ensureSession({
     sessionKey: "typed-usage", agent: "custom", mode: "persistent", cwd: root,
     sessionOptions: { env: { PAPERCLIP_ACPX_TURN_SCRIPT: JSON.stringify(usageScript) } },

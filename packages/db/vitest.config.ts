@@ -6,6 +6,7 @@ export default defineConfig({
     // Embedded teardown includes a bounded graceful stop followed by Windows
     // process identity checks and tree termination; together these exceed 10s.
     hookTimeout: 30_000,
+    teardownTimeout: 30_000,
     // tsc emits test copies into dist. Run authored suites only, including the
     // maintenance scripts, while preserving Vitest's default exclusions.
     include: ["src", "scripts"].flatMap((root) =>

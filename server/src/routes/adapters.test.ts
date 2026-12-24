@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AdapterLoginCapability, ServerAdapterModule } from "@paperclipai/adapter-utils";
+import { requireServerAdapter } from "../adapters/registry.js";
 import { buildAdapterCapabilities } from "./adapters.js";
 
 // The adapter listing projects the safe scalar login fields to the client. The
@@ -62,5 +63,37 @@ describe("buildAdapterCapabilities login projection", () => {
     expect(caps.login).not.toHaveProperty("parsePrompt");
     expect(caps.login).not.toHaveProperty("captureCredential");
     expect(caps.login).not.toHaveProperty("completionClaim");
+  });
+
+  it("projects panelMode and timeoutPolicy for the registered grok_local adapter, with no function member", () => {
+    const caps = buildAdapterCapabilities(requireServerAdapter("grok_local"));
+    expect(caps.login).toEqual({
+      panelMode: "displayed_code",
+      timeoutPolicy: "caller_bounded",
+    });
+    expect(caps.login).not.toHaveProperty("getCommand");
+    expect(caps.login).not.toHaveProperty("parsePrompt");
+  });
+});
+
+describe("buildAdapterCapabilities needsNoManagedSandbox projection", () => {
+  it("projects needsNoManagedSandbox: true for shipped outbound adapters", () => {
+    for (const type of ["hermes_gateway", "openclaw_gateway", "http", "headless"]) {
+      expect(buildAdapterCapabilities(requireServerAdapter(type)).needsNoManagedSandbox).toBe(true);
+    }
+  });
+
+  it("projects needsNoManagedSandbox: false for shipped host-executing adapters", () => {
+    for (const type of ["claude_local", "codex_local", "hermes_local", "process", "paperclip_runner"]) {
+      expect(buildAdapterCapabilities(requireServerAdapter(type)).needsNoManagedSandbox).toBe(false);
+    }
+  });
+
+  it("projects needsNoManagedSandbox: false for non-shipped/external adapters even when they set the flag", () => {
+    const externalOverride = makeAdapter({
+      type: "http",
+      needsNoManagedSandbox: true,
+    });
+    expect(buildAdapterCapabilities(externalOverride).needsNoManagedSandbox).toBe(false);
   });
 });

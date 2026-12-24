@@ -1,9 +1,9 @@
-import { Readable } from "node:stream";
-import type { IncomingMessage } from "node:http";
+import { createHash } from "node:crypto";
+import { Readable, type Stream } from "node:stream";
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { StorageService } from "../storage/types.js";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PutFileInput, StorageService } from "../storage/types.js";
 
 const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -68,6 +68,7 @@ function registerRouteMocks() {
       reportRunActivity: vi.fn(async () => undefined),
       getRun: vi.fn(async () => null),
       getActiveRunForAgent: vi.fn(async () => null),
+      getQueuedAssignmentRunForIssue: vi.fn(async () => null),
       cancelRun: vi.fn(async () => null),
     }),
     instanceSettingsService: () => ({
@@ -115,13 +116,9 @@ function registerRouteMocks() {
 
 type TestStorageService = StorageService & {
   __calls: {
-    putFile?: {
-      companyId: string;
-      namespace: string;
-      originalFilename?: string;
-      contentType: string;
-      body: Buffer;
-    };
+    putFile?: PutFileInput;
+    consumedByteSize?: number;
+    consumedSha256?: string;
   };
 };
 
@@ -132,13 +129,41 @@ function createStorageService(body = Buffer.from("test")): TestStorageService {
     __calls: calls,
     putFile: async (input) => {
       calls.putFile = input;
+      let byteSize: number;
+      let sha256: string;
+      if (input.body instanceof Readable) {
+        const hash = createHash("sha256");
+        let total = 0;
+        try {
+          for await (const chunk of input.body) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += buf.length;
+            hash.update(buf);
+          }
+        } finally {
+          input.body.destroy();
+        }
+        byteSize = total;
+        sha256 = hash.digest("hex");
+        if ("byteSize" in input && byteSize !== input.byteSize) {
+          throw new Error(`Streamed byte size mismatch: expected ${input.byteSize}, got ${byteSize}`);
+        }
+        if ("sha256" in input && sha256 !== input.sha256) {
+          throw new Error(`Streamed SHA-256 mismatch: expected ${input.sha256}, got ${sha256}`);
+        }
+      } else {
+        byteSize = input.body.length;
+        sha256 = createHash("sha256").update(input.body).digest("hex");
+      }
+      calls.consumedByteSize = byteSize;
+      calls.consumedSha256 = sha256;
       return {
-      provider: "local_disk",
-      objectKey: `${input.namespace}/${input.originalFilename ?? "upload"}`,
-      contentType: input.contentType,
-      byteSize: input.body.length,
-      sha256: "sha256-sample",
-      originalFilename: input.originalFilename,
+        provider: "local_disk",
+        objectKey: `${input.namespace}/${input.originalFilename ?? "upload"}`,
+        contentType: input.contentType,
+        byteSize,
+        sha256,
+        originalFilename: input.originalFilename,
       };
     },
     getObject: vi.fn(async (_companyId, _objectKey, options) => {
@@ -154,11 +179,15 @@ function createStorageService(body = Buffer.from("test")): TestStorageService {
   };
 }
 
-async function createApp(storage: StorageService, options?: { companyIds?: string[]; source?: string }) {
-  const [{ errorHandler }, { issueRoutes }] = await Promise.all([
+function loadRouteModules() {
+  return Promise.all([
     vi.importActual<typeof import("../middleware/index.js")>("../middleware/index.js"),
     vi.importActual<typeof import("../routes/issues.js")>("../routes/issues.js"),
   ]);
+}
+
+async function createApp(storage: StorageService, options?: { companyIds?: string[]; source?: string }) {
+  const [{ errorHandler }, { issueRoutes }] = await loadRouteModules();
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -197,7 +226,7 @@ function makeAttachment(contentType: string, originalFilename: string) {
   };
 }
 
-function parseBinaryResponse(res: IncomingMessage, callback: (error: Error | null, body?: Buffer) => void) {
+function parseBinaryResponse(res: Stream, callback: (error: Error | null, body?: Buffer) => void) {
   const chunks: Buffer[] = [];
   res.on("data", (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
   res.on("end", () => callback(null, Buffer.concat(chunks)));
@@ -224,7 +253,7 @@ describe("MAX_ATTACHMENT_BYTES", () => {
 });
 
 describe("issue attachment routes", () => {
-  beforeEach(() => {
+  beforeAll(async () => {
     vi.resetModules();
     vi.doUnmock("@paperclipai/shared/telemetry");
     vi.doUnmock("../telemetry.js");
@@ -235,6 +264,10 @@ describe("issue attachment routes", () => {
     vi.doUnmock("../routes/authz.js");
     vi.doUnmock("../middleware/index.js");
     registerRouteMocks();
+    await loadRouteModules();
+  }, 120_000);
+
+  beforeEach(() => {
     vi.clearAllMocks();
     mockAccessService.decide.mockResolvedValue({
       allowed: true,
@@ -281,7 +314,7 @@ describe("issue attachment routes", () => {
       originalFilename: "bundle.zip",
       contentType: "application/zip",
     });
-    expect(Buffer.isBuffer(putFileCall?.body)).toBe(true);
+    expect(putFileCall?.body).toBeInstanceOf(Readable);
     expect(mockIssueService.createAttachment).toHaveBeenCalledWith(
       expect.objectContaining({
         issueId: "11111111-1111-4111-8111-111111111111",
@@ -290,6 +323,82 @@ describe("issue attachment routes", () => {
       }),
     );
     expect(res.body.contentType).toBe("application/zip");
+  });
+
+  it("records task-level uploads and leaves composer uploads unmarked", async () => {
+    const storage = createStorageService();
+    mockIssueService.getById.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      companyId: "company-1",
+      identifier: "PAP-1",
+    });
+    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("image/png", "list.png"));
+    const app = await createApp(storage);
+    const upload = () => request(app)
+      .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
+      .attach("file", Buffer.from("png"), { filename: "list.png", contentType: "image/png" });
+
+    expect([200, 201]).toContain((await upload().field("issueLevel", "true")).status);
+    expect(mockIssueService.createAttachment).toHaveBeenLastCalledWith(
+      expect.objectContaining({ issueCommentId: null, issueLevel: true }),
+    );
+    expect([200, 201]).toContain((await upload()).status);
+    expect(mockIssueService.createAttachment).toHaveBeenLastCalledWith(
+      expect.objectContaining({ issueCommentId: null, issueLevel: false }),
+    );
+    expect((await upload().field("issueLevel", "yes")).status).toBe(400);
+  });
+
+  it("removes a newly stored object when attachment registration is rejected", async () => {
+    const storage = createStorageService();
+    const { HttpError } = await vi.importActual<
+      typeof import("../errors.js")
+    >("../errors.js");
+    mockIssueService.createAttachment.mockRejectedValue(
+      new HttpError(422, "Attachment selection limit reached", {
+        code: "chat_attachment_selection_limit_exceeded",
+      }),
+    );
+
+    const app = await createApp(storage);
+    const res = await request(app)
+      .post(
+        "/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments",
+      )
+      .attach("file", Buffer.from("overflow"), {
+        filename: "overflow.txt",
+        contentType: "text/plain",
+      });
+
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({
+      error: "Attachment selection limit reached",
+      details: { code: "chat_attachment_selection_limit_exceeded" },
+    });
+    expect(storage.deleteObject).toHaveBeenCalledWith(
+      "company-1",
+      "issues/11111111-1111-4111-8111-111111111111/overflow.txt",
+    );
+  });
+
+  it("retains a stored object when attachment registration has an ambiguous server error", async () => {
+    const storage = createStorageService();
+    mockIssueService.createAttachment.mockRejectedValue(
+      new Error("connection lost after commit"),
+    );
+
+    const app = await createApp(storage);
+    await request(app)
+      .post(
+        "/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments",
+      )
+      .attach("file", Buffer.from("ambiguous"), {
+        filename: "ambiguous.txt",
+        contentType: "text/plain",
+      })
+      .expect(500);
+
+    expect(storage.deleteObject).not.toHaveBeenCalled();
   });
 
   it("accepts default video uploads for issue attachments", async () => {
@@ -319,32 +428,123 @@ describe("issue attachment routes", () => {
     });
   });
 
-  it("accepts arbitrary upload content types while preserving the stored MIME type", async () => {
+  it("accepts mobile video uploads larger than 10 MB by streaming from disk spool", async () => {
+    const storage = createStorageService();
+    const elevenMb = 11 * 1024 * 1024;
+    mockIssueService.getById.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      companyId: "company-1",
+      identifier: "PAP-1",
+    });
+    mockIssueService.createAttachment.mockResolvedValue({
+      ...makeAttachment("video/quicktime", "screen-recording.mov"),
+      byteSize: elevenMb,
+    });
+
+    const payload = Buffer.alloc(elevenMb, 0x41);
+    const expectedSha256 = createHash("sha256").update(payload).digest("hex");
+    const app = await createApp(storage);
+    const res = await request(app)
+      .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
+      .attach("file", payload, {
+        filename: "screen-recording.mov",
+        contentType: "video/quicktime",
+      });
+
+    expect(res.status).toBe(201);
+    const putFileCall = storage.__calls.putFile;
+    expect(putFileCall).toMatchObject({
+      contentType: "video/quicktime",
+      originalFilename: "screen-recording.mov",
+      byteSize: elevenMb,
+      sha256: expectedSha256,
+    });
+    expect(putFileCall?.body).toBeInstanceOf(Readable);
+    expect(storage.__calls.consumedByteSize).toBe(elevenMb);
+    expect(storage.__calls.consumedSha256).toBe(expectedSha256);
+  });
+
+  it("accepts mobile video/3gpp uploads for issue attachments", async () => {
     const storage = createStorageService();
     mockIssueService.getById.mockResolvedValue({
       id: "11111111-1111-4111-8111-111111111111",
       companyId: "company-1",
       identifier: "PAP-1",
     });
-    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("application/x-msdownload", "payload.exe"));
+    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("video/3gpp", "capture.3gp"));
+
+    const app = await createApp(storage);
+    const res = await request(app)
+      .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
+      .attach("file", Buffer.from("3gp-video"), {
+        filename: "capture.3gp",
+        contentType: "video/3gpp",
+      });
+
+    expect(res.status).toBe(201);
+    expect(storage.__calls.putFile).toMatchObject({
+      contentType: "video/3gpp",
+      originalFilename: "capture.3gp",
+    });
+  });
+
+  it("rejects disallowed upload content types with 422", async () => {
+    const storage = createStorageService();
+    mockIssueService.getById.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      companyId: "company-1",
+      identifier: "PAP-1",
+    });
 
     const app = await createApp(storage);
     const res = await request(app)
       .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
       .attach("file", Buffer.from("exe"), { filename: "payload.exe", contentType: "application/x-msdownload" });
 
-    expect(res.status).toBe(201);
-    expect(storage.__calls.putFile).toMatchObject({
-      contentType: "application/x-msdownload",
-      originalFilename: "payload.exe",
+    expect(res.status).toBe(422);
+    expect(res.body.error).toContain("Unsupported file type: application/x-msdownload");
+    expect(storage.__calls.putFile).toBeUndefined();
+    expect(mockIssueService.createAttachment).not.toHaveBeenCalled();
+  });
+
+  it("sanitizes valid SVG uploads and rejects malformed or script-only SVGs with 422", async () => {
+    const storage = createStorageService();
+    mockIssueService.getById.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      companyId: "company-1",
+      identifier: "PAP-1",
     });
-    expect(mockIssueService.createAttachment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentType: "application/x-msdownload",
-        originalFilename: "payload.exe",
-      }),
-    );
-    expect(res.body.contentType).toBe("application/x-msdownload");
+    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("image/svg+xml", "diagram.svg"));
+
+    const app = await createApp(storage);
+    const dirtySvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script><foreignObject><div>xss</div></foreignObject><a href="https://evil.example"><rect width="10" height="10"/></a></svg>';
+    const okRes = await request(app)
+      .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
+      .attach("file", Buffer.from(dirtySvg, "utf8"), {
+        filename: "diagram.svg",
+        contentType: "image/svg+xml",
+      });
+
+    expect(okRes.status).toBe(201);
+    const storedSvg = (storage.__calls.putFile?.body as Buffer).toString("utf8");
+    expect(storedSvg).toContain("<svg");
+    expect(storedSvg).toContain("<rect");
+    expect(storedSvg).not.toContain("<script");
+    expect(storedSvg).not.toContain("foreignObject");
+    expect(storedSvg).not.toContain("onload");
+    expect(storedSvg).not.toContain("https://evil.example");
+
+    storage.__calls.putFile = undefined;
+    const badSvgRes = await request(app)
+      .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
+      .attach("file", Buffer.from("<html><body><script>alert(1)</script></body></html>", "utf8"), {
+        filename: "evil.svg",
+        contentType: "image/svg+xml",
+      });
+    expect(badSvgRes.status).toBe(422);
+    expect(badSvgRes.body.error).toBe("SVG could not be sanitized");
+    expect(storage.__calls.putFile).toBeUndefined();
   });
 
   it("accepts Office uploads with official MIME types for issue attachments", async () => {
@@ -406,60 +606,89 @@ describe("issue attachment routes", () => {
     );
   });
 
-  it("preserves generic binary uploads when the filename is not a known Office document", async () => {
+  it("rejects generic binary uploads when the filename is not an allowed document or media type", async () => {
     const storage = createStorageService();
     mockIssueService.getById.mockResolvedValue({
       id: "11111111-1111-4111-8111-111111111111",
       companyId: "company-1",
       identifier: "PAP-1",
     });
-    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("application/octet-stream", "payload.bin"));
 
     const app = await createApp(storage);
     const res = await request(app)
       .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
       .attach("file", Buffer.from("bin"), { filename: "payload.bin", contentType: "application/octet-stream" });
 
-    expect(res.status).toBe(201);
-    expect(storage.__calls.putFile).toMatchObject({
-      contentType: "application/octet-stream",
-      originalFilename: "payload.bin",
-    });
-    expect(mockIssueService.createAttachment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentType: "application/octet-stream",
-        originalFilename: "payload.bin",
-      }),
-    );
-    expect(res.body.contentType).toBe("application/octet-stream");
+    expect(res.status).toBe(422);
+    expect(res.body.error).toContain("Unsupported file type: application/octet-stream");
+    expect(storage.__calls.putFile).toBeUndefined();
+    expect(mockIssueService.createAttachment).not.toHaveBeenCalled();
   });
 
-  it("bounds an issue attachment by the deployment-level limit", async () => {
+  it("allows issue attachments larger than 10 MB under the default 1 GB limit and streams them from disk", async () => {
     const storage = createStorageService();
     mockIssueService.getById.mockResolvedValue({
       id: "11111111-1111-4111-8111-111111111111",
       companyId: "company-1",
       identifier: "PAP-1",
     });
-    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("application/octet-stream", "large.bin"));
+    mockIssueService.createAttachment.mockResolvedValue(makeAttachment("application/zip", "large.zip"));
 
     const app = await createApp(storage);
+    const over10Mb = Buffer.alloc(10 * 1024 * 1024 + 1);
     const res = await request(app)
       .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
-      .attach("file", Buffer.alloc(10 * 1024 * 1024 + 1), {
-        filename: "large.bin",
-        contentType: "application/octet-stream",
+      .attach("file", over10Mb, {
+        filename: "large.zip",
+        contentType: "application/zip",
       });
 
-    expect(res.status).toBe(422);
-    expect(res.body.error).toBe("Attachment is larger than the 10 MB limit");
-    expect(storage.__calls.putFile).toBeUndefined();
-    // The deployment cap is the only limit left. The route no longer reads a
-    // per-company override, so it never loads the company to size an upload.
+    expect(res.status).toBe(201);
+    expect(storage.__calls.putFile).toBeDefined();
+    expect("byteSize" in storage.__calls.putFile! ? storage.__calls.putFile!.byteSize : 0).toBe(over10Mb.length);
+    expect("sourceFile" in storage.__calls.putFile! && typeof storage.__calls.putFile!.sourceFile).toBe("string");
     expect(mockCompanyService.getById).not.toHaveBeenCalled();
   });
 
-  it("serves html attachments as downloads with nosniff", async () => {
+  it("bounds an issue attachment by the deployment-level limit", async () => {
+    const previous = process.env.PAPERCLIP_ATTACHMENT_MAX_BYTES;
+    process.env.PAPERCLIP_ATTACHMENT_MAX_BYTES = String(1024);
+    try {
+      vi.resetModules();
+      registerRouteMocks();
+      const storage = createStorageService();
+      mockIssueService.getById.mockResolvedValue({
+        id: "11111111-1111-4111-8111-111111111111",
+        companyId: "company-1",
+        identifier: "PAP-1",
+      });
+      mockIssueService.createAttachment.mockResolvedValue(makeAttachment("application/octet-stream", "large.bin"));
+
+      const app = await createApp(storage);
+      const res = await request(app)
+        .post("/api/companies/company-1/issues/11111111-1111-4111-8111-111111111111/attachments")
+        .attach("file", Buffer.alloc(1025), {
+          filename: "large.bin",
+          contentType: "application/octet-stream",
+        });
+
+      expect(res.status).toBe(422);
+      expect(res.body.error).toBe("Attachment is larger than the 1 KB limit");
+      expect(storage.__calls.putFile).toBeUndefined();
+      // The deployment cap is the only limit left. The route no longer reads a
+      // per-company override, so it never loads the company to size an upload.
+      expect(mockCompanyService.getById).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.PAPERCLIP_ATTACHMENT_MAX_BYTES;
+      } else {
+        process.env.PAPERCLIP_ATTACHMENT_MAX_BYTES = previous;
+      }
+      vi.resetModules();
+    }
+  });
+
+  it("serves html and svg attachments as downloads with nosniff and sandbox CSP", async () => {
     const storage = createStorageService();
     mockIssueService.getAttachmentById.mockResolvedValue(makeAttachment("text/html", "report.html"));
 
@@ -470,11 +699,20 @@ describe("issue attachment routes", () => {
       .parse(parseBinaryResponse);
 
     expect(res.status).toBe(200);
-    expect([
-      undefined,
-      'attachment; filename="report.html"',
-    ]).toContain(res.headers["content-disposition"]);
+    expect(res.headers["content-disposition"]).toBe('attachment; filename="report.html"');
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["content-security-policy"]).toBe("sandbox; default-src 'none'");
+
+    mockIssueService.getAttachmentById.mockResolvedValue(makeAttachment("image/svg+xml", "icon.svg"));
+    const svgRes = await request(app)
+      .get("/api/attachments/attachment-1/content")
+      .buffer(true)
+      .parse(parseBinaryResponse);
+
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers["content-disposition"]).toBe('attachment; filename="icon.svg"');
+    expect(svgRes.headers["x-content-type-options"]).toBe("nosniff");
+    expect(svgRes.headers["content-security-policy"]).toBe("sandbox; default-src 'none'");
   });
 
   it("serves arbitrary binary attachments as downloads with nosniff", async () => {
@@ -535,6 +773,46 @@ describe("issue attachment routes", () => {
       undefined,
       'inline; filename="preview.png"',
     ]).toContain(res.headers["content-disposition"]);
+  });
+
+  it.each([
+    {
+      filename: '猫 "chart"; 100%.png',
+      contentType: "image/png",
+      filenameParameters: String.raw`filename="? \"chart\"; 100%.png"; filename*=UTF-8''%E7%8C%AB%20%22chart%22%3B%20100%25.png`,
+    },
+    {
+      filename: 'report "final"; 100%.pdf',
+      contentType: "application/pdf",
+      filenameParameters: String.raw`filename="report \"final\"; 100%.pdf"`,
+    },
+  ].flatMap((file) => [false, true].flatMap((download) =>
+    [false, true].map((range) => ({ ...file, download, range })),
+  )))("preserves disposition filenames: $filename (download=$download, range=$range)", async ({
+    filename, contentType, filenameParameters, download, range,
+  }) => {
+    const bytes = Buffer.from([0, 255, 128, 10, 13, 42]);
+    const storage = createStorageService(bytes);
+    mockIssueService.getAttachmentById.mockResolvedValue({
+      ...makeAttachment(contentType, filename),
+      byteSize: bytes.length,
+    });
+    const app = await createApp(storage);
+    const downloadRequest = request(app)
+      .get(`/api/attachments/attachment-1/content${download ? "?download=1" : ""}`)
+      .buffer(true)
+      .parse(parseBinaryResponse);
+    if (range) downloadRequest.set("Range", "bytes=1-3");
+    const res = await downloadRequest;
+
+    expect(res.status).toBe(range ? 206 : 200);
+    expect(res.headers["content-disposition"]).toBe(`${download ? "attachment" : "inline"}; ${filenameParameters}`);
+    expect(res.headers["content-type"]).toBe(contentType);
+    expect(res.headers["content-length"]).toBe(String(range ? 3 : bytes.length));
+    expect(res.headers["accept-ranges"]).toBe("bytes");
+    expect(res.headers["content-range"]).toBe(range ? "bytes 1-3/6" : undefined);
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.body).toEqual(range ? bytes.subarray(1, 4) : bytes);
   });
 
   it("serves video attachments inline with byte-range support", async () => {
@@ -632,7 +910,8 @@ describe("issue attachment routes", () => {
     const app = await createApp(storage);
     const res = await request(app).get("/api/attachments/attachment-1/content");
 
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("Issue not found");
     expect(storage.getObject).not.toHaveBeenCalled();
   });
 
@@ -696,6 +975,7 @@ describe("issue attachment routes", () => {
           originalFilename: "clip.mp4",
         },
       }),
+      null,
     );
   });
 
@@ -789,6 +1069,7 @@ describe("issue attachment routes", () => {
           originalFilename: "clip.webm",
         },
       }),
+      null,
     );
   });
 });

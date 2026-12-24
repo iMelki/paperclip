@@ -1,11 +1,18 @@
+import { createAgentLifecycle, configureAgentLifecycle } from "../services/agent-lifecycle.js";
+import fs from "node:fs/promises";
+import { fileHash } from "../services/agent-file-store.js";
+import { stockHash } from "../services/managed-resource-drift.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import {
   activityLog,
+  heartbeatRuns,
+  agentWakeupRequests,
+  routineRuns,
   agentConfigRevisions,
   agents,
   approvals,
@@ -31,19 +38,20 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { agentInstructionRevisionService } from "../services/agent-instruction-revisions.js";
 import { agentInstructionsService } from "../services/agent-instructions.ts";
 import { agentService } from "../services/agents.ts";
 import { approvalService } from "../services/approvals.ts";
 import { companySkillService } from "../services/company-skills.ts";
 import {
-  builtInAgentService,
+  builtInAgentService as createBuiltInAgentService,
   deriveBuiltInAgentStatus,
   listBuiltInAgentDefinitions,
   readBuiltInTextWithFallback,
   reconcileBuiltInAgentsOnStartup,
   validateBuiltInAgentDefinitions,
 } from "../services/built-in-agents.ts";
-import { readBuiltInAgentMarker, withBuiltInAgentMarker } from "../services/built-in-agent-metadata.ts";
+import { readBuiltInAgentMarker, withBuiltInAgentMarker } from "../lib/built-in-agent-metadata.ts";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.ts";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -120,14 +128,53 @@ describe("built-in agent asset loading", () => {
 
 describeEmbeddedPostgres("built-in agents", () => {
   let db!: ReturnType<typeof createDb>;
+  let lifecycleWorker: ReturnType<typeof configureAgentLifecycle>;
+  function builtInAgentService(database: typeof db) {
+    const service = createBuiltInAgentService(database);
+    return { ...service,
+      async ensure(...args: Parameters<typeof service.ensure>) {
+        const result = await service.ensure(...args);
+        if (result.agentId) await lifecycleWorker.process(result.agentId);
+        return service.get(args[0], args[1]);
+      },
+      async get(...args: Parameters<typeof service.get>) {
+        const result = await service.get(...args);
+        if (result.agentId) await lifecycleWorker.process(result.agentId);
+        return service.get(...args);
+      },
+    };
+  }
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let runnerSelectionSpy: { mockRestore(): void } | undefined;
+  const runnerTarget = { driver: "local", platform: "linux", architecture: "x64" };
+  const instructionOperator = { type: "board", userId: "local-board", source: "local_implicit" } as const;
+  async function writeInstructionEntry(agent: { id: string; companyId: string }, entryFile: string, content: string) {
+    const service = agentInstructionRevisionService(db);
+    const target = { companyId: agent.companyId, agentId: agent.id };
+    const baseline = await service.readCurrent(target, instructionOperator);
+    await service.commit({ ...target, entryFile, content, baseRevisionId: baseline?.revision.id ?? null, source: "board" }, instructionOperator);
+    const refreshed = await agentService(db).getById(agent.id);
+    return { adapterConfig: refreshed!.adapterConfig };
+  }
+
 
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-built-in-agents-");
     db = createDb(tempDb.connectionString);
-  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
+    lifecycleWorker = configureAgentLifecycle(db, { requiredPluginIds: async () => [], runPlugin: async () => "complete", runHost: async () => "complete" });
+  }, 20_000);
+
+  beforeEach(async () => {
+    runnerTarget.platform = "linux";
+    runnerTarget.architecture = "x64";
+    const selection = await import("../services/agent-runner-selection.js");
+    runnerSelectionSpy = vi.spyOn(selection, "resolveNewAgentRunnerForCompany").mockImplementation(async (_db, _companyId, input) =>
+      selection.resolveNewAgentRunner({ ...input, target: runnerTarget }));
+  });
 
   afterEach(async () => {
+    runnerSelectionSpy?.mockRestore();
+    await lifecycleWorker.sweep();
     await db.delete(routineTriggers);
     await db.delete(routines);
     await db.delete(issueThreadInteractions);
@@ -149,6 +196,7 @@ describeEmbeddedPostgres("built-in agents", () => {
   });
 
   afterAll(async () => {
+    await lifecycleWorker.stop();
     await tempDb?.cleanup();
   });
 
@@ -174,13 +222,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
   it("validates the static registry and rejects invalid definitions", () => {
     const definitions = listBuiltInAgentDefinitions();
-    expect(definitions.map((definition) => definition.key).sort()).toEqual(["briefs", "learning", "reflection-coach", "summarizer"]);
-    const summarizer = definitions.find((definition) => definition.key === "summarizer");
-    expect(summarizer).toMatchObject({
-      defaultAdapterType: "claude_local",
-      defaultAdapterConfig: { model: "claude-haiku-4-5" },
-    });
-    expect(summarizer?.defaultRuntimeConfig).toBeUndefined();
+    expect(definitions.map((definition) => definition.key).sort()).toEqual(["briefs", "learning", "reflection-coach"]);
     expect(() => validateBuiltInAgentDefinitions([
       {
         key: "briefs",
@@ -223,7 +265,17 @@ describeEmbeddedPostgres("built-in agents", () => {
     ])).toThrow("defaultAdapterType must be allowed");
   });
 
-  it("lazily provisions one agent per company/key and updates the same row on setup", async () => {
+  it("retains the actual operator on a provisioned existing agent budget", async () => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const svc = builtInAgentService(db);
+    const original = await svc.ensure(companyId, "briefs");
+    await svc.provision(companyId, "briefs", { budgetMonthlyCents: 5000 }, { requestedByUserId: "budget-operator" });
+    expect(await db.select().from(budgetPolicies).where(eq(budgetPolicies.scopeId, original.agentId!))).toMatchObject([{ amount: 5000, createdByUserId: "budget-operator" }]);
+  });
+
+  it.each([{ platform: "linux", architecture: "x64" }, { platform: "linux", architecture: "arm64" }, { platform: "darwin", architecture: "arm64" }, { platform: "darwin", architecture: "x64" }])("lazily provisions one agent per company/key and updates the same row on setup ($platform/$architecture)", async ({ platform, architecture }) => {
+    runnerTarget.platform = platform;
+    runnerTarget.architecture = architecture;
     const companyId = await seedCompany();
     const svc = builtInAgentService(db);
 
@@ -248,19 +300,70 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(configured.status).toBe("ready");
     expect(configured.agentId).toBe(created.agentId);
     expect(configured.agent).toMatchObject({
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
+      adapterType: "paperclip_runner",
+      adapterConfig: { provider: "codex", model: "gpt-5.4" },
     });
 
     const reconciled = await svc.ensure(companyId, "briefs");
     expect(reconciled.status).toBe("ready");
     expect(reconciled.agent).toMatchObject({
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
+      adapterType: "paperclip_runner",
+      adapterConfig: { provider: "codex", model: "gpt-5.4" },
     });
 
     const rows = await db.select().from(agents).where(eq(agents.companyId, companyId));
     expect(rows).toHaveLength(1);
+  });
+
+  it("keeps existing legacy and native built-in runners through unrelated edits and startup", async () => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const svc = builtInAgentService(db);
+    const savedSettings = { model: "gpt-5.5", modelReasoningEffort: "high", timeoutSec: 123 };
+    const created = await svc.ensure(companyId, "briefs", { adapterType: "codex_local", adapterConfig: savedSettings, runner: "legacy" });
+    expect(created.agent?.adapterType).toBe("codex_local");
+    await svc.ensure(companyId, "briefs", { budgetMonthlyCents: 100 });
+    await reconcileBuiltInAgentsOnStartup(db);
+    const legacy = await svc.get(companyId, "briefs");
+    expect(legacy.agent?.adapterType).toBe("codex_local");
+    expect(legacy.agent?.adapterConfig).toEqual(created.agent?.adapterConfig);
+    const switched = await svc.ensure(companyId, "briefs", { runner: "paperclip" });
+    expect(switched.agent).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex", ...savedSettings } });
+    await svc.ensure(companyId, "briefs", { budgetMonthlyCents: 200 });
+    await reconcileBuiltInAgentsOnStartup(db);
+    expect((await svc.get(companyId, "briefs")).agent?.adapterConfig).toEqual(switched.agent?.adapterConfig);
+    const switchedBack = await svc.ensure(companyId, "briefs", { runner: "legacy" });
+    expect(switchedBack.agent).toMatchObject({ adapterType: "codex_local", adapterConfig: savedSettings });
+    const switchedAgain = await svc.ensure(companyId, "briefs", { runner: "paperclip" });
+    expect(switchedAgain.agent).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex", ...savedSettings } });
+    runnerTarget.platform = "win32";
+    runnerTarget.architecture = "x64";
+    const edited = await svc.ensure(companyId, "briefs", { adapterType: "codex_local", adapterConfig: { model: "gpt-5.4" } });
+    expect(edited.agent).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex", model: "gpt-5.4" } });
+  });
+
+  it("freezes Codex built-in execution in the reviewed hire through service restart", async () => {
+    const companyId = await seedCompany({ requireApproval: true });
+    const result = await builtInAgentService(db).provision(companyId, "briefs", { adapterType: "codex_local", adapterConfig: { model: "gpt-5.4" } }, { requestedByUserId: "board-user" });
+    expect(result.approval?.payload).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex", model: "gpt-5.4" } });
+    runnerTarget.platform = "win32";
+    runnerTarget.architecture = "x64";
+    await reconcileBuiltInAgentsOnStartup(db);
+    await approvalService(db).approve(result.approval!.id, "board-user");
+    const approved = await builtInAgentService(db).get(companyId, "briefs");
+    expect(approved.agent?.adapterType).toBe(result.approval!.payload.adapterType);
+    expect(approved.agent?.adapterConfig).toEqual(result.approval!.payload.adapterConfig);
+  });
+
+  it("records the human who enabled a built-in agent and leaves automatic creation unattributed", async () => {
+    const enabledCompanyId = await seedCompany({ requireApproval: false });
+    const automaticCompanyId = await seedCompany({ requireApproval: false });
+    const builtIns = builtInAgentService(db);
+
+    const enabled = await builtIns.provision(enabledCompanyId, "briefs", {}, { requestedByUserId: "board-user" });
+    const automatic = await builtIns.provision(automaticCompanyId, "briefs");
+
+    expect(enabled.state.agent?.createdByUserId).toBe("board-user");
+    expect(automatic.state.agent?.createdByUserId).toBeNull();
   });
 
   it("routes policy-gated built-in provisioning through a pending hire approval", async () => {
@@ -304,7 +407,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
     const rowsBeforeApproval = await db.select().from(agents).where(eq(agents.companyId, companyId));
     expect(rowsBeforeApproval).toHaveLength(1);
-    expect(rowsBeforeApproval[0]).toMatchObject({ status: "pending_approval" });
+    expect(rowsBeforeApproval[0]).toMatchObject({ status: "pending_approval", createdByUserId: "board-user" });
 
     await expect(builtIns.requireBuiltInAgent(companyId, "briefs")).rejects.toMatchObject({
       status: 412,
@@ -374,7 +477,7 @@ describeEmbeddedPostgres("built-in agents", () => {
     await expect(builtIns.get(companyId, "briefs")).resolves.toMatchObject({
       status: "ready",
       agentId: ready.agentId,
-      agent: { adapterType: "codex_local", adapterConfig: { model: "gpt-5.4" } },
+      agent: { adapterType: "paperclip_runner", adapterConfig: { provider: "codex", model: "gpt-5.4" } },
     });
   });
 
@@ -401,8 +504,8 @@ describeEmbeddedPostgres("built-in agents", () => {
       agentId: seeded.agentId,
       agent: {
         status: "idle",
-        adapterType: "codex_local",
-        adapterConfig: { model: "gpt-5.4" },
+        adapterType: "paperclip_runner",
+        adapterConfig: { provider: "codex", model: "gpt-5.4" },
         budgetMonthlyCents: 2500,
       },
     });
@@ -432,9 +535,17 @@ describeEmbeddedPostgres("built-in agents", () => {
   it("saves a typed model name that is not in the adapter model list", async () => {
     const companyId = await seedCompany();
 
-    await builtInAgentService(db).ensure(companyId, "summarizer", {
+    await expect(builtInAgentService(db).ensure(companyId, "reflection-coach", {
       adapterType: "claude_local",
-      adapterConfig: { model: "claude-model-typed-by-hand" },
+      adapterConfig: { model: "claude-haiku-4-6" },
+    })).rejects.toMatchObject({
+      status: 422,
+      details: {
+        code: "built_in_agent_model_unknown",
+        key: "reflection-coach",
+        adapterType: "claude_local",
+        model: "claude-haiku-4-6",
+      },
     });
 
     const rows = await db.select().from(agents).where(eq(agents.companyId, companyId));
@@ -482,7 +593,7 @@ describeEmbeddedPostgres("built-in agents", () => {
     });
     expect(ready.status).toBe("ready");
 
-    await agentService(db).pause(ready.agentId!, "manual");
+    await createAgentLifecycle(db).pauseAgent(ready.agentId!, "manual");
     await expect(builtIns.get(companyId, "learning")).resolves.toMatchObject({
       status: "paused",
       agentId: ready.agentId,
@@ -524,7 +635,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       warning: null,
     });
 
-    await agentService(db).pause(ready.agentId!, "maintenance");
+    await createAgentLifecycle(db).pauseAgent(ready.agentId!, "maintenance");
     await expect(builtIns.requireBuiltInAgent(companyId, "briefs")).resolves.toMatchObject({
       agent: { id: ready.agentId },
       warning: {
@@ -551,7 +662,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       capabilities: "Custom purpose",
     });
 
-    const reset = await builtIns.reset(companyId, "briefs");
+    const reset = await builtIns.reset(companyId, "briefs", {}, instructionOperator);
 
     expect(reset).toMatchObject({
       status: "ready",
@@ -560,16 +671,16 @@ describeEmbeddedPostgres("built-in agents", () => {
         name: "Briefs Agent",
         role: "general",
         title: null,
-        capabilities: "Prepares concise operational briefs for the board and agent company.",
-        adapterType: "codex_local",
-        adapterConfig: { model: "gpt-5.4" },
+        capabilities: "Prepares concise operational briefs for users and agents in the organization.",
+        adapterType: "paperclip_runner",
+        adapterConfig: { provider: "codex", model: "gpt-5.4" },
       },
     });
   });
 
   it("reconciles an enabled Reflection Coach bundle with skill sync and a disabled routine", async () => {
     const companyId = await seedCompany({ requireApproval: false });
-    const root = await agentService(db).create(companyId, {
+    const root = await createAgentLifecycle(db).requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -595,9 +706,9 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(result.defaultGrantsEnsured).toBeGreaterThanOrEqual(4);
 
     const rootGrantKeys = await permissionKeysForAgent(root.id);
-    expect(rootGrantKeys).toEqual(expect.arrayContaining(["agents:configure", "skills:create"]));
-    expect(rootGrantKeys).not.toContain("agents:suggest-changes");
-    expect(rootGrantKeys).not.toContain("skills:suggest-changes");
+    expect(rootGrantKeys).toEqual(expect.arrayContaining([
+      "agents:configure", "agents:suggest-changes", "skills:create", "skills:suggest-changes",
+    ]));
 
     const state = await builtInAgentService(db).get(companyId, "reflection-coach");
     expect(state).toMatchObject({
@@ -608,7 +719,7 @@ describeEmbeddedPostgres("built-in agents", () => {
         role: "general",
         title: "Reflection Coach",
         icon: "eye",
-        adapterType: "codex_local",
+        adapterType: "paperclip_runner",
         permissions: {
           canCreateAgents: false,
           canCreateSkills: false,
@@ -661,7 +772,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
   it("recreates missing managed resource bindings idempotently during concurrent reconcile", async () => {
     const companyId = await seedCompany({ requireApproval: false });
-    await agentService(db).create(companyId, {
+    await createAgentLifecycle(db).requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -699,7 +810,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
   it("preserves new-agent approval gates during on-demand Reflection Coach provisioning", async () => {
     const companyId = await seedCompany({ requireApproval: true });
-    const root = await agentService(db).create(companyId, {
+    const root = await createAgentLifecycle(db).requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -793,13 +904,111 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(approvalRows).toHaveLength(1);
   });
 
+  it("automatically upgrades untouched stock instructions while preserving personal files", async () => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const svc = builtInAgentService(db);
+    const created = await svc.ensure(companyId, "reflection-coach");
+    const agent = created.agent!;
+    const oldFiles = { "AGENTS.md": "# Previous stock instructions\n", "obsolete.txt": "old stock support" };
+    await writeInstructionEntry(agent, "AGENTS.md", oldFiles["AGENTS.md"]);
+    await agentInstructionsService(db).writeFile(agent, "obsolete.txt", oldFiles["obsolete.txt"]);
+    await agentInstructionsService(db).writeFile(agent, "personal.txt", "keep my notes");
+    await db.update(builtInManagedResources).set({ stockHash: stockHash(oldFiles), stockVersion: "previous",
+      defaultsJson: { entryFile: "AGENTS.md", files: Object.keys(oldFiles) },
+    }).where(and(eq(builtInManagedResources.companyId, companyId), eq(builtInManagedResources.resourceKind, "instructions")));
+    const updated = await svc.ensure(companyId, "reflection-coach");
+    expect(updated.resources.find(resource => resource.resourceKind === "instructions")).toMatchObject({ stockStatus: "stock_current" });
+    expect((await agentInstructionsService().readFile(updated.agent!, "AGENTS.md")).content).toContain("You are Reflection Coach");
+    expect((await agentInstructionsService().readFile(updated.agent!, "personal.txt")).content).toBe("keep my notes");
+    await expect(agentInstructionsService().readFile(updated.agent!, "obsolete.txt")).rejects.toMatchObject({ status: 404 });
+    const [event] = await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.actorId, "built-in-reconcile")));
+    expect(event).toMatchObject({ actorType: "system", action: "agent.files_updated" });
+  });
+
+  it.each(["file", "database"])("retries a stock update after a %s failure without overwriting intervening edits", async (failure) => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const svc = builtInAgentService(db);
+    const created = await svc.ensure(companyId, "reflection-coach");
+    const agent = created.agent!;
+    const oldFiles = { "AGENTS.md": "# Old stock\n", "obsolete.txt": "old supporting file" };
+    await writeInstructionEntry(agent, "AGENTS.md", oldFiles["AGENTS.md"]);
+    await agentInstructionsService(db).writeFile(agent, "obsolete.txt", oldFiles["obsolete.txt"]);
+    await db.update(builtInManagedResources).set({ stockHash: stockHash(oldFiles), stockVersion: "old",
+      defaultsJson: { entryFile: "AGENTS.md", files: Object.keys(oldFiles) },
+    }).where(and(eq(builtInManagedResources.companyId, companyId), eq(builtInManagedResources.resourceKind, "instructions")));
+    const trigger = `stock_failure_${companyId.replaceAll("-", "")}`;
+    const remove = fs.rm.bind(fs);
+    const fault = failure === "file" ? vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (String(file).endsWith("/obsolete.txt")) throw new Error("injected stock file failure");
+      return remove(file, options);
+    }) : null;
+    if (failure === "database") {
+      await db.execute(sql.raw(`CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.company_id = '${companyId}' AND NEW.resource_kind = 'instructions' AND NEW.stock_hash <> OLD.stock_hash THEN
+          RAISE EXCEPTION 'injected stock binding failure'; END IF; RETURN NEW; END $$`));
+      await db.execute(sql.raw(`CREATE TRIGGER ${trigger} BEFORE UPDATE ON built_in_managed_resources FOR EACH ROW EXECUTE FUNCTION ${trigger}()`));
+    }
+    try { await expect(svc.ensure(companyId, "reflection-coach")).rejects.toThrow(); }
+    finally {
+      fault?.mockRestore();
+      if (failure === "database") {
+        await db.execute(sql.raw(`DROP TRIGGER ${trigger} ON built_in_managed_resources`));
+        await db.execute(sql.raw(`DROP FUNCTION ${trigger}()`));
+      }
+    }
+    const [pending] = await db.select().from(builtInManagedResources).where(and(eq(builtInManagedResources.companyId, companyId), eq(builtInManagedResources.resourceKind, "instructions")));
+    expect(pending.defaultsJson.pendingInstructionsUpdate).toBeTruthy();
+    expect(pending.stockHash).toBe(stockHash(oldFiles));
+    const partial = (await agentInstructionsService().readFile(agent, "AGENTS.md")).content;
+    expect(partial).toContain("You are Reflection Coach");
+    // A real operator edit after the failed attempt must stop the retry.
+    await writeInstructionEntry(agent, "AGENTS.md", "operator edit after failure");
+    await svc.ensure(companyId, "reflection-coach");
+    expect((await agentInstructionsService().readFile(agent, "AGENTS.md")).content).toBe("operator edit after failure");
+    await writeInstructionEntry(agent, "AGENTS.md", partial);
+    const retried = await svc.ensure(companyId, "reflection-coach");
+    expect(retried.resources.find(resource => resource.resourceKind === "instructions")).toMatchObject({ stockStatus: "stock_current" });
+    await expect(agentInstructionsService().readFile(agent, "obsolete.txt")).rejects.toMatchObject({ status: 404 });
+    const [complete] = await db.select().from(builtInManagedResources).where(eq(builtInManagedResources.id, pending.id));
+    expect(complete.defaultsJson.pendingInstructionsUpdate).toBeUndefined();
+  });
+
+  it.each([false, true])("supersedes an interrupted stock version, including rollback=%s", async (rollback) => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const svc = builtInAgentService(db);
+    const created = await svc.ensure(companyId, "reflection-coach");
+    const agent = created.agent!;
+    const currentStock = (await agentInstructionsService().readFile(agent, "AGENTS.md")).content;
+    const oldFiles = { "AGENTS.md": rollback ? currentStock : "# Original stock" };
+    const interruptedFiles = { "AGENTS.md": "# Intermediate stock", "intermediate-only.txt": "intermediate support" };
+    await writeInstructionEntry(agent, "AGENTS.md", interruptedFiles["AGENTS.md"]);
+    await agentInstructionsService(db).writeFile(agent, "intermediate-only.txt", interruptedFiles["intermediate-only.txt"]);
+    await agentInstructionsService(db).writeFile(agent, "personal.txt", "personal notes");
+    await db.update(builtInManagedResources).set({ stockHash: stockHash(oldFiles), stockVersion: "old",
+      defaultsJson: { entryFile: "AGENTS.md", files: Object.keys(oldFiles), pendingInstructionsUpdate: {
+        stockHash: stockHash(interruptedFiles),
+        baseHashes: { "AGENTS.md": fileHash(Buffer.from(oldFiles["AGENTS.md"])), "intermediate-only.txt": null },
+        nextHashes: Object.fromEntries(Object.entries(interruptedFiles).map(([file, text]) => [file, fileHash(Buffer.from(text))])),
+      } },
+    }).where(and(eq(builtInManagedResources.companyId, companyId), eq(builtInManagedResources.resourceKind, "instructions")));
+    await writeInstructionEntry(agent, "AGENTS.md", "intervening operator edit");
+    await svc.ensure(companyId, "reflection-coach");
+    expect((await agentInstructionsService().readFile(agent, "AGENTS.md")).content).toBe("intervening operator edit");
+    await writeInstructionEntry(agent, "AGENTS.md", interruptedFiles["AGENTS.md"]);
+    const updated = await svc.ensure(companyId, "reflection-coach");
+    expect(updated.resources.find(resource => resource.resourceKind === "instructions")).toMatchObject({ stockStatus: "stock_current" });
+    expect((await agentInstructionsService().readFile(agent, "AGENTS.md")).content).toBe(currentStock);
+    await expect(agentInstructionsService().readFile(agent, "intermediate-only.txt")).rejects.toMatchObject({ status: 404 });
+    expect((await agentInstructionsService().readFile(agent, "personal.txt")).content).toBe("personal notes");
+  });
+
   it("preserves Reflection Coach instruction drift on reconcile and restores it on reset", async () => {
     const companyId = await seedCompany();
     const builtIns = builtInAgentService(db);
     const created = await builtIns.ensure(companyId, "reflection-coach");
     const instructions = agentInstructionsService();
 
-    await instructions.writeFile(created.agent!, "AGENTS.md", "# Custom Reflection Coach\n\nOperator edit.\n");
+    await writeInstructionEntry(created.agent!, "AGENTS.md", "# Custom Reflection Coach\n\nOperator edit.\n");
 
     const reconciled = await builtIns.ensure(companyId, "reflection-coach");
     const drift = reconciled.resources.find((resource) => resource.resourceKind === "instructions");
@@ -813,7 +1022,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       content: "# Custom Reflection Coach\n\nOperator edit.\n",
     });
 
-    const reset = await builtIns.reset(companyId, "reflection-coach");
+    const reset = await builtIns.reset(companyId, "reflection-coach", {}, instructionOperator);
     expect(reset.resources.find((resource) => resource.resourceKind === "instructions")).toMatchObject({
       stockStatus: "stock_current",
       resetAvailable: false,
@@ -821,6 +1030,12 @@ describeEmbeddedPostgres("built-in agents", () => {
     const resetFile = await instructions.readFile(reset.agent!, "AGENTS.md");
     expect(resetFile.content).toContain("Reflection Coach");
     expect(resetFile.content).not.toContain("Operator edit.");
+    const revisions = agentInstructionRevisionService(db);
+    const target = { companyId, agentId: created.agent!.id, entryFile: "AGENTS.md" };
+    const history = await revisions.history(target, instructionOperator);
+    const current = await revisions.readCurrent(target, instructionOperator);
+    expect(current?.content).toBe(resetFile.content);
+    expect(history.revisions[0]).toMatchObject({ contentHash: current!.revision.contentHash, createdAt: current!.revision.createdAt });
   });
 
   it("blocks deleting a built-in agent", async () => {
@@ -839,7 +1054,7 @@ describeEmbeddedPostgres("built-in agents", () => {
   it("prevents direct marker add, remove, or mutation", async () => {
     const companyId = await seedCompany();
     const builtIn = await builtInAgentService(db).ensure(companyId, "briefs");
-    const normal = await agentService(db).create(companyId, {
+    const normal = await createAgentLifecycle(db).requestHire(companyId, {
       name: "Normal",
       role: "engineer",
       status: "idle",
@@ -849,7 +1064,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       permissions: {},
     });
 
-    await expect(agentService(db).create(companyId, {
+    await expect(createAgentLifecycle(db).requestHire(companyId, {
       name: "Spoof",
       role: "engineer",
       status: "idle",
@@ -911,7 +1126,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       name: "Briefs Agent",
       role: "general",
       title: null,
-      capabilities: "Prepares concise operational briefs for the board and agent company.",
+      capabilities: "Prepares concise operational briefs for users and agents in the organization.",
     });
     expect(readBuiltInAgentMarker(row?.metadata)).toEqual({ key: "briefs", featureKeys: ["briefs"] });
   });
@@ -1102,7 +1317,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
   it("automatically materializes the Reflection Coach bundle without enabling background work", async () => {
     const companyId = await seedCompany();
-    const root = await agentService(db).create(companyId, {
+    const root = await createAgentLifecycle(db).requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -1120,7 +1335,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       title: "Reflection Coach",
       icon: "eye",
       reportsTo: root.id,
-      adapterType: "codex_local",
+      adapterType: "paperclip_runner",
       budgetMonthlyCents: 0,
     });
     expect(state.status).toBe("paused");
@@ -1175,143 +1390,35 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(grantKeys).not.toContain("skills:create");
   });
 
-  it("materializes the Summarizer bundle paused on Claude Haiku with a disabled routine", async () => {
-    const companyId = await seedCompany();
-    const root = await agentService(db).create(companyId, {
-      name: "CEO",
-      role: "ceo",
-      status: "idle",
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
-      runtimeConfig: {},
-      permissions: {},
-    });
-
-    const state = await builtInAgentService(db).ensure(companyId, "summarizer");
-
-    expect(state.agent).toMatchObject({
-      companyId,
-      name: "Summarizer",
-      title: "Summarizer",
-      icon: "sparkles",
-      role: "general",
-      reportsTo: root.id,
-      adapterType: "claude_local",
-      adapterConfig: { model: "claude-haiku-4-5" },
-      budgetMonthlyCents: 0,
-    });
-    expect(state.status).toBe("paused");
-    expect(state.pauseReason).toBe("Built-in Summarizer is disabled until explicitly configured.");
-    expect(readBuiltInAgentMarker(state.agent?.metadata)).toEqual({
-      key: "summarizer",
-      featureKeys: ["summarizer"],
-    });
-
-    expect(state.agent?.runtimeConfig).not.toHaveProperty("modelProfiles.cheap");
-
-    expect(state.resources.map((resource) => [resource.resourceKind, resource.stockStatus])).toEqual([
-      ["instructions", "stock_current"],
-      ["skill", "stock_current"],
-      ["routine", "stock_current"],
-    ]);
-
-    const [skill] = await db
-      .select()
-      .from(companySkills)
-      .where(eq(companySkills.key, "paperclipai/bundled/paperclip-operations/summarize-status"));
-    expect(skill).toMatchObject({
-      key: "paperclipai/bundled/paperclip-operations/summarize-status",
-      slug: "summarize-status",
-    });
-    expect(readPaperclipSkillSyncPreference(state.agent!.adapterConfig).desiredSkills).toContain(skill!.key);
-
-    const [routine] = await db
-      .select()
-      .from(routines)
-      .where(and(eq(routines.companyId, companyId), eq(routines.assigneeAgentId, state.agentId!)));
-    expect(routine).toMatchObject({
-      title: "Refresh stale summary slots",
-      status: "paused",
-      assigneeAgentId: state.agentId,
-      originKind: "built_in_agent_bundle",
-      originId: "summarizer:refresh-stale-summaries",
-    });
-    const [trigger] = await db.select().from(routineTriggers).where(eq(routineTriggers.routineId, routine!.id));
-    expect(trigger).toMatchObject({
-      kind: "schedule",
-      enabled: false,
-      cronExpression: "0 8 * * *",
-      timezone: "UTC",
-    });
-  });
-
-  it("keeps the Summarizer not-configured until an adapter model is set", async () => {
-    const companyId = await seedCompany();
-
-    await expect(builtInAgentService(db).requireBuiltInAgent(companyId, "summarizer")).rejects.toMatchObject({
-      status: 412,
-      details: {
-        code: "built_in_agent_not_configured",
-        key: "summarizer",
-      },
-    });
-
-    // Provisioning without a model leaves it paused (default), still not runnable as "ready".
-    const paused = await builtInAgentService(db).ensure(companyId, "summarizer");
-    expect(paused.status).toBe("paused");
-    await expect(builtInAgentService(db).requireBuiltInAgent(companyId, "summarizer")).resolves.toMatchObject({
-      warning: { code: "built_in_agent_paused", key: "summarizer" },
-    });
-  });
-
-  it("preserves an operator-overridden cheap summariser model across reconcile", async () => {
-    const companyId = await seedCompany();
-    const builtIns = builtInAgentService(db);
-    const created = await builtIns.ensure(companyId, "summarizer");
-
-    // Operator overrides the cheap lane with a provider-specific low-cost model.
-    await agentService(db).update(created.agentId!, {
-      runtimeConfig: {
-        modelProfiles: { cheap: { enabled: true, label: "Cheap", adapterConfig: { model: "haiku-cheap" } } },
-      },
-    }, { allowBuiltInAgentMetadata: true });
-
-    const reconciled = await builtIns.ensure(companyId, "summarizer");
-    expect(reconciled.agent?.runtimeConfig).toMatchObject({
-      modelProfiles: { cheap: { adapterConfig: { model: "haiku-cheap" } } },
-    });
-  });
-
-  it("restores Summarizer instruction drift on reset", async () => {
-    const companyId = await seedCompany();
-    const builtIns = builtInAgentService(db);
-    const created = await builtIns.ensure(companyId, "summarizer");
-    const instructions = agentInstructionsService();
-
-    await instructions.writeFile(created.agent!, "AGENTS.md", "# Custom Summarizer\n\nOperator edit.\n");
-
-    const reconciled = await builtIns.ensure(companyId, "summarizer");
-    expect(reconciled.resources.find((resource) => resource.resourceKind === "instructions")).toMatchObject({
-      stockStatus: "operator_modified",
-      resetAvailable: true,
-      changedFiles: ["AGENTS.md"],
-    });
-
-    const reset = await builtIns.reset(companyId, "summarizer");
-    expect(reset.resources.find((resource) => resource.resourceKind === "instructions")).toMatchObject({
-      stockStatus: "stock_current",
-      resetAvailable: false,
-    });
-    const resetFile = await instructions.readFile(reset.agent!, "AGENTS.md");
-    expect(resetFile.content).toContain("Summarizer");
-    expect(resetFile.content).toContain("<<<SUMMARY-DRAFT>>>");
-    expect(resetFile.content).toContain("<<<END-SUMMARY-DRAFT>>>");
-    expect(resetFile.content).not.toContain("Operator edit.");
+  it("keeps a built-in routine task while the agent prepares", async () => {
+    const companyId = await seedCompany({ requireApproval: false });
+    const builtIns = createBuiltInAgentService(db);
+    const created = await builtIns.ensure(companyId, "reflection-coach");
+    await lifecycleWorker.stop();
+    lifecycleWorker = configureAgentLifecycle(db, { requiredPluginIds: async () => [], runPlugin: async () => "complete", runHost: async () => "pending" });
+    try {
+      const result = await builtIns.runRoutine(companyId, "reflection-coach", "recent-agent-reflection", { userId: "responsible-user" });
+      expect(result.status).toBe("issue_created");
+      const tasks = await db.select().from(issues).where(eq(issues.companyId, companyId));
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.assigneeAgentId).toBe(created.agentId);
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId)))
+        .toEqual([expect.objectContaining({ status: "queued", agentId: created.agentId })]);
+      // A second request during setup must not try to resume an already preparing agent.
+      await expect(builtIns.runRoutine(companyId, "reflection-coach", "recent-agent-reflection", { userId: "responsible-user" }))
+        .resolves.toHaveProperty("id");
+    } finally {
+      await lifecycleWorker.stop();
+      await db.delete(routineRuns).where(eq(routineRuns.companyId, companyId));
+      await db.delete(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId));
+      await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId));
+      lifecycleWorker = configureAgentLifecycle(db, { requiredPluginIds: async () => [], runPlugin: async () => "complete", runHost: async () => "complete" });
+    }
   });
 
   it("controls the Reflection Coach routine schedule without enabling it by default", async () => {
     const companyId = await seedCompany();
-    await agentService(db).create(companyId, {
+    await createAgentLifecycle(db).requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -1334,7 +1441,8 @@ describeEmbeddedPostgres("built-in agents", () => {
       "recent-agent-reflection",
       { userId: "board-user" },
     );
-    expect(enabled.status).toBe("needs_setup");
+    await lifecycleWorker.process(enabled.agentId!);
+    expect((await builtIns.get(companyId, "reflection-coach")).status).toBe("needs_setup");
     expect(enabled.resources.find((resource) => resource.resourceKind === "routine")).toMatchObject({
       stockStatus: "stock_current",
       scheduleEnabled: true,
@@ -1362,7 +1470,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
   it("surfaces pending Reflection Coach proposal interactions on the routine resource", async () => {
     const companyId = await seedCompany();
-    await agentService(db).create(companyId, {
+    await createAgentLifecycle(db).requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -1415,7 +1523,8 @@ describeEmbeddedPostgres("built-in agents", () => {
   it("gates Reflection Coach proposal mutations until an accepted follow-up apply step", async () => {
     const companyId = await seedCompany();
     const agentsSvc = agentService(db);
-    await agentsSvc.create(companyId, {
+  const agentsSvcLifecycle = createAgentLifecycle(db);
+    await agentsSvcLifecycle.requestHire(companyId, {
       name: "CEO",
       role: "ceo",
       status: "idle",
@@ -1424,7 +1533,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       runtimeConfig: {},
       permissions: {},
     });
-    const target = await agentsSvc.create(companyId, {
+    const target = await agentsSvcLifecycle.requestHire(companyId, {
       name: "Target Coder",
       role: "engineer",
       status: "idle",
@@ -1437,7 +1546,7 @@ describeEmbeddedPostgres("built-in agents", () => {
     const coach = created.agent!;
     const instructionsSvc = agentInstructionsService();
     const originalInstructions = "# Target Coder\n\nWork from the assigned issue.\n";
-    const prepared = await instructionsSvc.writeFile(target, "AGENTS.md", originalInstructions);
+    const prepared = await writeInstructionEntry(target, "AGENTS.md", originalInstructions);
     let persistedTarget = (await agentsSvc.update(target.id, { adapterConfig: prepared.adapterConfig }))!;
 
     const interactionsSvc = issueThreadInteractionService(db);
@@ -1449,7 +1558,7 @@ describeEmbeddedPostgres("built-in agents", () => {
       if (interaction?.kind !== "request_confirmation" || interaction.status !== "accepted") {
         return false;
       }
-      const written = await instructionsSvc.writeFile(persistedTarget, "AGENTS.md", input.nextInstructions);
+      const written = await writeInstructionEntry(persistedTarget, "AGENTS.md", input.nextInstructions);
       persistedTarget = (await agentsSvc.update(persistedTarget.id, { adapterConfig: written.adapterConfig }))!;
       return true;
     };
@@ -1586,7 +1695,7 @@ describeEmbeddedPostgres("built-in agents", () => {
     const agent = created.agent!;
 
     const instructionsSvc = agentInstructionsService();
-    await instructionsSvc.writeFile(agent, "AGENTS.md", "# Custom Reflection Coach\n\nDo not overwrite me.\n");
+    await writeInstructionEntry(agent, "AGENTS.md", "# Custom Reflection Coach\n\nDo not overwrite me.\n");
     await db
       .update(companySkills)
       .set({ markdown: "---\nname: reflection-coach\n---\n\n# Custom skill\n" })
@@ -1615,7 +1724,7 @@ describeEmbeddedPostgres("built-in agents", () => {
 
     const reset = await builtInAgentService(db).reset(companyId, "reflection-coach", {
       resources: ["instructions", "routine"],
-    });
+    }, instructionOperator);
     expect(reset.resources.find((resource) => resource.resourceKind === "instructions")).toMatchObject({
       stockStatus: "stock_current",
       resetAvailable: false,
@@ -1633,259 +1742,38 @@ describeEmbeddedPostgres("built-in agents", () => {
     expect(resetRoutine?.title).toBe("Review recent agent trajectories for coaching proposals");
   });
 
-  it("stops ensure and bundled skill-sync from rewriting paperclipSkillSync", async () => {
-    const companyId = await seedCompany({ requireApproval: false });
-    await agentService(db).create(companyId, {
-      name: "CEO",
-      role: "ceo",
-      status: "idle",
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4", apiKey: "do-not-copy" },
-      runtimeConfig: {},
-      permissions: {},
-    });
-    const builtIns = builtInAgentService(db);
+  it("pauses legacy active summarizer routines and disables their triggers on startup reconciliation", async () => {
+    const companyId = await seedCompany();
+    const [routine] = await db
+      .insert(routines)
+      .values({
+        companyId,
+        title: "Refresh stale summary slots",
+        status: "active",
+        originKind: "built_in_agent_bundle",
+        originId: "summarizer:refresh-stale-summaries",
+      })
+      .returning();
+    const [trigger] = await db
+      .insert(routineTriggers)
+      .values({
+        companyId,
+        routineId: routine!.id,
+        kind: "schedule",
+        label: "Daily stale-summary refresh",
+        enabled: true,
+        cronExpression: "0 8 * * *",
+        timezone: "UTC",
+        nextRunAt: new Date(Date.now() + 60_000),
+      })
+      .returning();
 
-    async function revisionSources(agentId: string) {
-      const rows = await db
-        .select({
-          source: agentConfigRevisions.source,
-          changedKeys: agentConfigRevisions.changedKeys,
-        })
-        .from(agentConfigRevisions)
-        .where(eq(agentConfigRevisions.agentId, agentId));
-      return rows.map((row) => `${row.source}:${JSON.stringify(row.changedKeys)}`);
-    }
+    await reconcileBuiltInAgentsOnStartup(db);
 
-    const converged = await builtIns.ensure(companyId, "reflection-coach");
-    const agentId = converged.agentId!;
-    expect(converged.agent?.adapterConfig).not.toMatchObject({ apiKey: "do-not-copy" });
-    const bundledSkill = readPaperclipSkillSyncPreference(
-      converged.agent!.adapterConfig as Record<string, unknown>,
-    ).desiredSkills.find((key) => key.includes("reflection-coach"));
-    expect(bundledSkill).toBeTruthy();
-
-    const afterConvergence = (await revisionSources(agentId)).length;
-
-    // Object entries with a null version and reversed key order are the same
-    // effective value as the canonical string list. Repeating ensure (which
-    // runs bundled skill-sync) must not record another revision.
-    const current = await agentService(db).getById(agentId);
-    const currentConfig = { ...(current!.adapterConfig as Record<string, unknown>) };
-    const desiredKeys = readPaperclipSkillSyncPreference(currentConfig).desiredSkills;
-    currentConfig.paperclipSkillSync = {
-      desiredSkills: [...desiredKeys].reverse().map((key) => ({ versionId: null, key })),
-    };
-    await db.update(agents).set({ adapterConfig: currentConfig }).where(eq(agents.id, agentId));
-
-    for (let cycle = 0; cycle < 5; cycle += 1) {
-      await builtIns.ensure(companyId, "reflection-coach");
-    }
-    const afterRepeats = await revisionSources(agentId);
-    expect(afterRepeats.length, afterRepeats.join("\n")).toBe(afterConvergence);
-
-    const beforeChange = afterRepeats.length;
-    const cleared = await agentService(db).getById(agentId);
-    const clearedConfig = { ...(cleared!.adapterConfig as Record<string, unknown>) };
-    clearedConfig.paperclipSkillSync = { desiredSkills: [] };
-    await db.update(agents).set({ adapterConfig: clearedConfig }).where(eq(agents.id, agentId));
-
-    await builtIns.ensure(companyId, "reflection-coach");
-    const afterChange = await revisionSources(agentId);
-    expect(afterChange.length, afterChange.join("\n")).toBe(beforeChange + 1);
-    expect(afterChange.at(-1)).toContain("built-in-bundle:skill-sync");
-
-    const restored = await agentService(db).getById(agentId);
-    expect(readPaperclipSkillSyncPreference(restored!.adapterConfig as Record<string, unknown>).desiredSkills)
-      .toContain(bundledSkill);
-
-    await builtIns.ensure(companyId, "reflection-coach");
-    const afterFollowUp = await revisionSources(agentId);
-    expect(afterFollowUp.length, afterFollowUp.join("\n")).toBe(beforeChange + 1);
-  });
-
-  it("does not keep another adapter's settings when a built-in switches adapter type", async () => {
-    const companyId = await seedCompany({ requireApproval: false });
-    const builtIns = builtInAgentService(db);
-    const first = await builtIns.ensure(companyId, "briefs", {
-      adapterType: "process",
-      adapterConfig: { command: "/bin/echo", paperclipSkillSync: { desiredSkills: ["company/kept-skill"] } },
-    });
-    expect(first.agent?.adapterConfig).toMatchObject({ command: "/bin/echo" });
-
-    const switched = await builtIns.ensure(companyId, "briefs", {
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
-    });
-
-    expect(switched.agent?.adapterType).toBe("codex_local");
-    expect(switched.agent?.adapterConfig).toMatchObject({ model: "gpt-5.4" });
-    expect(switched.agent?.adapterConfig).not.toHaveProperty("command");
-    expect(
-      readPaperclipSkillSyncPreference(switched.agent!.adapterConfig as Record<string, unknown>).desiredSkills,
-    ).toContain("company/kept-skill");
-  });
-
-  it("converges with several skills without writing a revision on every ensure", async () => {
-    const companyId = await seedCompany({ requireApproval: false });
-    await agentService(db).create(companyId, {
-      name: "CEO",
-      role: "ceo",
-      status: "idle",
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
-      runtimeConfig: {},
-      permissions: {},
-    });
-    const builtIns = builtInAgentService(db);
-    const converged = await builtIns.ensure(companyId, "reflection-coach");
-    const agentId = converged.agentId!;
-    const bundledSkill = readPaperclipSkillSyncPreference(
-      converged.agent!.adapterConfig as Record<string, unknown>,
-    ).desiredSkills.find((key) => key.includes("reflection-coach"))!;
-
-    // A caller that keeps sending the bundled skill first and a custom skill
-    // second must not make ensure and bundled skill-sync trade places forever.
-    const desiredInput = () => ({
-      adapterType: "codex_local",
-      adapterConfig: {
-        model: "gpt-5.4",
-        paperclipSkillSync: { desiredSkills: [bundledSkill, "aaa/custom-skill"] },
-      },
-    });
-    await builtIns.ensure(companyId, "reflection-coach", desiredInput());
-    const countRevisions = () => db
-      .select({ id: agentConfigRevisions.id })
-      .from(agentConfigRevisions)
-      .where(eq(agentConfigRevisions.agentId, agentId))
-      .then((rows) => rows.length);
-    const settled = await countRevisions();
-    for (let cycle = 0; cycle < 4; cycle += 1) {
-      await builtIns.ensure(companyId, "reflection-coach", desiredInput());
-    }
-    expect(await countRevisions()).toBe(settled);
-    const final = await agentService(db).getById(agentId);
-    expect(readPaperclipSkillSyncPreference(final!.adapterConfig as Record<string, unknown>).desiredSkills.sort())
-      .toEqual([bundledSkill, "aaa/custom-skill"].sort());
-  });
-  it("keeps the version pin of the bundled skill when ensure sends it as a plain key", async () => {
-    const companyId = await seedCompany({ requireApproval: false });
-    await agentService(db).create(companyId, {
-      name: "CEO",
-      role: "ceo",
-      status: "idle",
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
-      runtimeConfig: {},
-      permissions: {},
-    });
-    const builtIns = builtInAgentService(db);
-    const converged = await builtIns.ensure(companyId, "reflection-coach");
-    const agentId = converged.agentId!;
-    const entriesOf = (agent: { adapterConfig: unknown }) =>
-      readPaperclipSkillSyncPreference(agent.adapterConfig as Record<string, unknown>).desiredSkillEntries;
-    const bundledKey = entriesOf(converged.agent!).find((entry) => entry.key.includes("reflection-coach"))!.key;
-    const skill = await companySkillService(db).getByKey(companyId, bundledKey);
-    const version = await companySkillService(db).createVersion(companyId, skill!.id, { label: "pin" });
-    const pinned = { key: bundledKey, versionId: version.id };
-    // The agent stores the bundled skill pinned to a concrete version.
-    const current = await agentService(db).getById(agentId);
-    await agentService(db).update(agentId, {
-      adapterConfig: writePaperclipSkillSyncPreference(
-        current!.adapterConfig as Record<string, unknown>,
-        [pinned],
-      ),
-    });
-
-    const desiredInput = () => ({
-      adapterType: "codex_local",
-      adapterConfig: {
-        model: "gpt-5.4",
-        paperclipSkillSync: { desiredSkills: [pinned.key] },
-      },
-    });
-    const countRevisions = () => db
-      .select({ id: agentConfigRevisions.id })
-      .from(agentConfigRevisions)
-      .where(eq(agentConfigRevisions.agentId, agentId))
-      .then((rows) => rows.length);
-    await builtIns.ensure(companyId, "reflection-coach", desiredInput());
-    const before = await countRevisions();
-    for (let cycle = 0; cycle < 3; cycle += 1) {
-      await builtIns.ensure(companyId, "reflection-coach", desiredInput());
-    }
-    expect(await countRevisions()).toBe(before);
-    const final = await agentService(db).getById(agentId);
-    expect(entriesOf(final!).find((entry) => entry.key === pinned.key)?.versionId).toBe(pinned.versionId);
-  });
-
-  it("honors an explicit null version so ensure can unpin a custom skill", async () => {
-    const companyId = await seedCompany({ requireApproval: false });
-    await agentService(db).create(companyId, {
-      name: "CEO",
-      role: "ceo",
-      status: "idle",
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4" },
-      runtimeConfig: {},
-      permissions: {},
-    });
-    const builtIns = builtInAgentService(db);
-    const converged = await builtIns.ensure(companyId, "reflection-coach");
-    const agentId = converged.agentId!;
-    const entriesOf = (agent: { adapterConfig: unknown }) =>
-      readPaperclipSkillSyncPreference(agent.adapterConfig as Record<string, unknown>).desiredSkillEntries;
-    const bundledKey = entriesOf(converged.agent!).find((entry) => entry.key.includes("reflection-coach"))!.key;
-    const customKey = "aaa/custom-skill";
-    const current = await agentService(db).getById(agentId);
-    await agentService(db).update(agentId, {
-      adapterConfig: writePaperclipSkillSyncPreference(
-        current!.adapterConfig as Record<string, unknown>,
-        [
-          { key: bundledKey, versionId: null },
-          { key: customKey, versionId: "pinned-version" },
-        ],
-      ),
-    });
-    const pinnedBefore = await agentService(db).getById(agentId);
-    expect(entriesOf(pinnedBefore!).find((entry) => entry.key === customKey)?.versionId).toBe("pinned-version");
-
-    // A plain string key only omits the pin, so the stored pin is kept.
-    await builtIns.ensure(companyId, "reflection-coach", {
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4", paperclipSkillSync: { desiredSkills: [bundledKey, customKey] } },
-    });
-    const keptPin = await agentService(db).getById(agentId);
-    expect(entriesOf(keptPin!).find((entry) => entry.key === customKey)?.versionId).toBe("pinned-version");
-
-    // An explicit null asks to track the latest content again.
-    await builtIns.ensure(companyId, "reflection-coach", {
-      adapterType: "codex_local",
-      adapterConfig: {
-        model: "gpt-5.4",
-        paperclipSkillSync: { desiredSkills: [bundledKey, { key: customKey, versionId: null }] },
-      },
-    });
-    const unpinned = await agentService(db).getById(agentId);
-    expect(entriesOf(unpinned!).find((entry) => entry.key === customKey)?.versionId).toBeNull();
-  });
-
-  it("replaces explicit settings for the same adapter without retaining removed credentials", async () => {
-    const companyId = await seedCompany({ requireApproval: false });
-    const builtIns = builtInAgentService(db);
-    const first = await builtIns.ensure(companyId, "briefs", {
-      adapterType: "codex_local",
-      adapterConfig: { model: "gpt-5.4", command: "old-command", apiKey: "synthetic-old-key", env: { OPENAI_API_KEY: "synthetic-old-env-key" }, paperclipSkillSync: { desiredSkills: ["company/kept-skill"] } },
-    });
-    expect(first.agent?.adapterConfig).toMatchObject({ command: "old-command", apiKey: "synthetic-old-key", env: { OPENAI_API_KEY: { type: "plain", value: "synthetic-old-env-key" } } });
-    const replaced = await builtIns.ensure(companyId, "briefs", {
-      adapterType: "codex_local", adapterConfig: { model: "gpt-5.4" },
-    });
-    expect(replaced.agent?.adapterConfig).not.toHaveProperty("command");
-    expect(replaced.agent?.adapterConfig).not.toHaveProperty("apiKey");
-    expect(replaced.agent?.adapterConfig).not.toHaveProperty("env");
-    expect(replaced.agent?.adapterConfig).toMatchObject({ model: "gpt-5.4" });
-    expect(readPaperclipSkillSyncPreference(replaced.agent!.adapterConfig as Record<string, unknown>).desiredSkills)
-      .toContain("company/kept-skill");
+    const [updatedRoutine] = await db.select().from(routines).where(eq(routines.id, routine!.id));
+    expect(updatedRoutine?.status).toBe("paused");
+    const [updatedTrigger] = await db.select().from(routineTriggers).where(eq(routineTriggers.id, trigger!.id));
+    expect(updatedTrigger?.enabled).toBe(false);
+    expect(updatedTrigger?.nextRunAt).toBeNull();
   });
 });

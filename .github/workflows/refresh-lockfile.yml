@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   refresh:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: write

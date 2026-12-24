@@ -9,7 +9,7 @@ function send(message) {
 
 function sendNestedHostRequest(originalRequest, invocationId, detached = false) {
   const nestedId = `nested-${nextRequestId++}`;
-  const params = originalRequest.params?.params ?? {};
+  const params = originalRequest.params?.params ?? originalRequest.params?.parameters ?? {};
   const mode = params.mode;
   const requestedCompanyId = params.requestedCompanyId;
   const hostMethod = params.hostMethod || "companies.get";
@@ -21,6 +21,12 @@ function sendNestedHostRequest(originalRequest, invocationId, detached = false) 
           secretId: params.secretId || "11111111-1111-4111-8111-111111111111",
         },
         configPath: params.configPath || "apiKeyRef",
+      }
+    : hostMethod === "projects.resolveGitCredential"
+    ? {
+        companyId: requestedCompanyId,
+        projectId: originalRequest.params.projectId,
+        workspaceId: originalRequest.params.operation.source.id,
       }
     : hostMethod === "state.get"
     ? {
@@ -81,12 +87,12 @@ rl.on("line", (line) => {
   const message = JSON.parse(line);
 
   if (message.id && pendingNested.has(message.id)) {
-    const originalId = pendingNested.get(message.id);
+    const original = pendingNested.get(message.id);
     pendingNested.delete(message.id);
     if (message.error) {
       send({
         jsonrpc: "2.0",
-        id: originalId,
+        id: original.id,
         error: message.error,
       });
       return;
@@ -94,8 +100,8 @@ rl.on("line", (line) => {
 
     send({
       jsonrpc: "2.0",
-      id: originalId,
-      result: message.result,
+      id: original.id,
+      result: original.identity ? { identity: original.identity, credential: message.result } : message.result,
     });
     return;
   }
