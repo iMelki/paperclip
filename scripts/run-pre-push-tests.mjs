@@ -221,6 +221,47 @@ export function assertRemoteLocationMatchesConfig({
   }
 }
 
+// Owner decision (2026-12-25): upstream-mirror is an exact copy of upstream's default
+// branch. It can never contain this fork's dev, and nothing in it is the fork's to test.
+// Only this exact destination ref is let through, and only while the pushed object is the
+// one upstream advertises right now. The secret scan, typecheck and policy checks still run.
+export const UPSTREAM_MIRROR_REF = "refs/heads/upstream-mirror";
+export const UPSTREAM_MIRROR_SOURCE_URL = "https://github.com/paperclipai/paperclip.git";
+const UPSTREAM_MIRROR_SOURCE_REF = "refs/heads/master";
+
+export function assertExactUpstreamCopy({ repoRoot, localOid, git = runGit }) {
+  const advertisement = readGitText(
+    git(
+      repoRoot,
+      [
+        "ls-remote", "--refs", "--heads", "--exit-code", "--",
+        UPSTREAM_MIRROR_SOURCE_URL, UPSTREAM_MIRROR_SOURCE_REF,
+      ],
+      { encoding: "utf8" },
+    ),
+  );
+  const lines = advertisement.split(/\r?\n/).filter(Boolean);
+  const fields = lines.length === 1 ? lines[0].split(/\s+/) : [];
+  if (fields.length !== 2 || fields[1] !== UPSTREAM_MIRROR_SOURCE_REF) {
+    throw new PrePushIntegrityError("upstream did not advertise exactly one default branch object");
+  }
+  validateOid(fields[0], "advertised upstream oid");
+  if (fields[0].toLowerCase() !== localOid.toLowerCase()) {
+    throw new PrePushIntegrityError(
+      `${UPSTREAM_MIRROR_REF} accepts only an exact copy of upstream ${fields[0]}; received ${localOid}`,
+    );
+  }
+}
+
+/** Refuses an inexact mirror push, then returns the updates that need a local test plan. */
+export function excludeExactUpstreamMirror({ repoRoot, updates, git = runGit }) {
+  return updates.filter((update) => {
+    if (update.deletion || update.remoteRef !== UPSTREAM_MIRROR_REF) return true;
+    assertExactUpstreamCopy({ repoRoot, localOid: update.localOid, git });
+    return false;
+  });
+}
+
 export function assertAdvertisedDevAncestor({
   repoRoot,
   remoteDevOid,
@@ -228,6 +269,10 @@ export function assertAdvertisedDevAncestor({
   remoteRef,
   git = runGit,
 }) {
+  if (remoteRef === UPSTREAM_MIRROR_REF) {
+    assertExactUpstreamCopy({ repoRoot, localOid, git });
+    return;
+  }
   try {
     git(repoRoot, ["merge-base", "--is-ancestor", remoteDevOid, localOid]);
   } catch (error) {
@@ -298,6 +343,32 @@ export function readHeadTrackedFiles({ repoRoot, git = runGit }) {
   ));
 }
 
+function isAncestor({ repoRoot, ancestorOid, descendantOid, git }) {
+  try {
+    git(repoRoot, ["merge-base", "--is-ancestor", ancestorOid, descendantOid]);
+    return true;
+  } catch (error) {
+    if (error instanceof PrePushIntegrityError && error.exitCode === 1) return false;
+    throw error;
+  }
+}
+
+function listChangedFiles({ repoRoot, baseOid, headOid, git }) {
+  return parseNullDelimited(git(
+    repoRoot,
+    [
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      "--diff-filter=ACDMRTUXB",
+      baseOid,
+      headOid,
+      "--",
+    ],
+  ));
+}
+
 export function resolveOutgoingChangedFiles({
   repoRoot,
   remoteName,
@@ -318,20 +389,22 @@ export function resolveOutgoingChangedFiles({
       remoteRef: update.remoteRef,
       git,
     });
-    const output = git(
-      repoRoot,
-      [
-        "diff",
-        "--name-only",
-        "-z",
-        "--no-renames",
-        "--diff-filter=ACDMRTUXB",
-        remoteDevOid,
-        update.localOid,
-        "--",
-      ],
-    );
-    parseNullDelimited(output).forEach((file) => changedFiles.add(file));
+    let files = listChangedFiles({ repoRoot, baseOid: remoteDevOid, headOid: update.localOid, git });
+    // Owner decision (2026-12-25): a push that fast-forwards a branch already on the remote is
+    // tested for what it adds to that branch. A new, rewritten or protected branch is tested
+    // against dev.
+    if (
+      !update.creation
+      && !PROTECTED_REFS.has(update.remoteRef)
+      && update.remoteOid.toLowerCase() !== remoteDevOid
+      && isAncestor({ repoRoot, ancestorOid: update.remoteOid, descendantOid: update.localOid, git })
+    ) {
+      const added = new Set(
+        listChangedFiles({ repoRoot, baseOid: update.remoteOid, headOid: update.localOid, git }),
+      );
+      files = files.filter((file) => added.has(file));
+    }
+    files.forEach((file) => changedFiles.add(file));
   }
   return [...changedFiles].sort();
 }
@@ -514,7 +587,10 @@ if (isMainModule(import.meta.url)) {
     let trackedFiles;
     if (changedFiles.length === 0) {
       if (!options.updatesFile) throw new PrePushIntegrityError("--updates-file is required");
-      updates = parsePushUpdates(readFileSync(options.updatesFile, "utf8"));
+      updates = excludeExactUpstreamMirror({
+        repoRoot: options.repoRoot,
+        updates: parsePushUpdates(readFileSync(options.updatesFile, "utf8")),
+      });
       ({ trackedFiles } = assertPushMatchesWorkingTree({
         repoRoot: options.repoRoot,
         updates,
