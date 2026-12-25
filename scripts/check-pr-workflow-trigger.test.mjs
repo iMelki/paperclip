@@ -330,19 +330,19 @@ test("global and required-job execution context cannot replace the validated too
     );
   }
 
-  const selfHosted = realWorkflow.replace(
-    /^(  secret-scan:[\s\S]*?)^    runs-on: ubuntu-latest$/m,
-    "$1    runs-on: self-hosted",
+  const hostedRunner = realWorkflow.replace(
+    /^(  secret-scan:[\s\S]*?)^    runs-on: \[self-hosted, rf-paperclip\]$/m,
+    "$1    runs-on: ubuntu-latest",
   );
-  assert.notEqual(selfHosted, realWorkflow, "negative fixture must replace the secret-scan runner");
+  assert.notEqual(hostedRunner, realWorkflow, "negative fixture must replace the secret-scan runner");
   assert.ok(
-    validatePrWorkflowTrigger(selfHosted).includes(
-      "secret-scan job must run exactly once on ubuntu-latest",
+    validatePrWorkflowTrigger(hostedRunner).includes(
+      "secret-scan job must run exactly once on [self-hosted, rf-paperclip]",
     ),
   );
 
   const duplicateRunner = realWorkflow.replace(
-    /^(  secret-scan:[\s\S]*?^    runs-on: ubuntu-latest)$/m,
+    /^(  secret-scan:[\s\S]*?^    runs-on: \[self-hosted, rf-paperclip\])$/m,
     "$1\n    runs-on: self-hosted",
   );
   assert.notEqual(duplicateRunner, realWorkflow, "negative fixture must duplicate a job key");
@@ -366,4 +366,63 @@ test("global and required-job execution context cannot replace the validated too
       "policy job must depend exactly on secret-scan",
     ),
   );
+});
+
+const SAME_REPO_GUARD_LINE =
+  `    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
+
+function replaceJobGuard(workflow, job, replacement) {
+  const anchor = `  ${job}:\n${SAME_REPO_GUARD_LINE}\n`;
+  if (!workflow.includes(anchor)) return workflow;
+  return workflow.replace(anchor, `  ${job}:\n${replacement === null ? "" : `${replacement}\n`}`);
+}
+
+test("self-hosted rf-paperclip runners with the exact same-repo guard pass", () => {
+  for (const job of ["secret-scan", "policy"]) {
+    assert.ok(realWorkflow.includes(`  ${job}:\n${SAME_REPO_GUARD_LINE}\n`), `${job} carries the same-repo guard`);
+  }
+  assert.deepEqual(validatePrWorkflowTrigger(realWorkflow), []);
+  // Dropping the guard entirely leaves the jobs unconditional, which is also safe.
+  let unguarded = realWorkflow;
+  for (const job of ["secret-scan", "policy"]) unguarded = replaceJobGuard(unguarded, job, null);
+  assert.notEqual(unguarded, realWorkflow);
+  assert.deepEqual(validatePrWorkflowTrigger(unguarded), []);
+});
+
+test("GitHub-hosted runners are rejected on the secret-scan and policy jobs", () => {
+  for (const job of ["secret-scan", "policy"]) {
+    for (const runner of ["ubuntu-latest", "ubuntu-24.04"]) {
+      const broken = realWorkflow.replace(
+        new RegExp(`^(  ${job}:[\\s\\S]*?)^    runs-on: \\[self-hosted, rf-paperclip\\]$`, "m"),
+        `$1    runs-on: ${runner}`,
+      );
+      assert.notEqual(broken, realWorkflow, `negative fixture must move ${job} to ${runner}`);
+      assert.ok(
+        validatePrWorkflowTrigger(broken).includes(
+          `${job} job must run exactly once on [self-hosted, rf-paperclip]`,
+        ),
+        `${job} on ${runner}`,
+      );
+    }
+  }
+});
+
+test("unsafe or broadened job-level if guards are rejected", () => {
+  for (const job of ["secret-scan", "policy"]) {
+    for (const guard of [
+      "    if: false",
+      "    if: github.event_name != 'pull_request'",
+      `    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository || true)"`,
+      `${SAME_REPO_GUARD_LINE} && false`,
+    ]) {
+      const broken = replaceJobGuard(realWorkflow, job, guard);
+      assert.notEqual(broken, realWorkflow, `negative fixture must change the ${job} guard`);
+      assert.ok(
+        validatePrWorkflowTrigger(broken).includes(
+          `${job} job if condition must be exactly the same-repo guard`,
+        ),
+        `${job}: ${guard}`,
+      );
+    }
+  }
 });
