@@ -44,7 +44,7 @@ jobs:
       # Confirms the run still belongs to an open PR's current head.
       pull-requests: read
     # GitHub-hosted on purpose: this job must not depend on the fleet it repairs.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     steps:
       # workflow_run is privileged. Never check out its head SHA or run code
@@ -80,7 +80,7 @@ jobs:
       contents: write
       pull-requests: write
     # GitHub-hosted on purpose: this job must not depend on the fleet it repairs.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     steps:
       # workflow_run is privileged. Never check out its head SHA or run code
@@ -117,7 +117,7 @@ jobs:
       checks: read
       contents: read
     # GitHub-hosted on purpose: this job must not depend on the fleet it repairs.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     steps:
       # workflow_run is privileged. Never check out its head SHA or run code

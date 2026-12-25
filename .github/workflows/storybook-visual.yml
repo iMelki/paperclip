@@ -28,7 +28,7 @@ jobs:
   visual:
     name: Storybook visual regression
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'storybook-visual')))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 35
 
     steps:

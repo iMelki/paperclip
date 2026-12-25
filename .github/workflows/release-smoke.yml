@@ -48,7 +48,7 @@ jobs:
   # on the runner VM's systemd and require the installed service to end up
   # serving.
   smoke_service:
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 30
 
     steps:
@@ -103,7 +103,7 @@ jobs:
           retention-days: 14
 
   smoke:
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 45
 
     # Fixed here rather than read back out of the harness, so the `always()`

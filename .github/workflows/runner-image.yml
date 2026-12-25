@@ -75,7 +75,7 @@ jobs:
     # A fork's own pushes do not run this workflow. Pull requests and manual
     # runs are not affected.
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && ((github.event_name != 'push' && github.event_name != 'schedule') || (github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064'))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -237,7 +237,7 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
             arch: arm64
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 60
     permissions:
       contents: read
@@ -502,7 +502,7 @@ jobs:
     name: Publish and attest
     needs: [identity, build]
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.identity.outputs.lock == 'current' && needs.identity.outputs.exists != 'true')"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 30
     permissions:
       contents: read
@@ -729,7 +729,7 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
             arch: arm64
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 30
     permissions:
       contents: read

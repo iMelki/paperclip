@@ -15,7 +15,7 @@ concurrency:
 jobs:
   verify:
     if: "github.repository == 'paperclipai/paperclip'"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     environment: runner-e2e-testops-reporting
     steps:

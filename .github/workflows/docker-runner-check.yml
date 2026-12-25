@@ -46,7 +46,7 @@ concurrency:
 jobs:
   authorize_manual:
     if: "github.repository == 'paperclipai/paperclip' && (github.event_name == 'workflow_dispatch')"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     permissions:
       contents: read
     timeout-minutes: 5
@@ -97,7 +97,7 @@ jobs:
     name: Build and verify on Linux
     needs: authorize_manual
     # Keep maintainer authorization below; use a native hosted Linux builder.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 90
     permissions:
       contents: read

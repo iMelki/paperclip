@@ -15,7 +15,7 @@ jobs:
   sync:
     name: Prepare upstream draft into dev
     if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     # The rf-slot job-started hook runs inside this job and its wait counts toward
     # timeout-minutes: up to 15 min (RF_MEM_WAIT 900s) for free memory plus up to
     # 30 min (RF_SLOT_TIMEOUT 1800s) for one of the 2 box-wide slots, so 45 min

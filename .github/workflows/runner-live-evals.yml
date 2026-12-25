@@ -26,7 +26,7 @@ jobs:
   authorize:
     name: Authorize paid campaign
     if: "github.repository == 'paperclipai/paperclip' && (github.event_name != 'schedule' || vars.RUNNER_LIVE_EVALS_NIGHTLY_ENABLED == 'true')"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -88,7 +88,7 @@ jobs:
     if: "github.repository == 'paperclipai/paperclip' && (github.event_name != 'schedule' || vars.RUNNER_LIVE_EVALS_NIGHTLY_ENABLED == 'true')"
     # The authorize job selects one of two literal, reviewed runner labels;
     # dispatch inputs and repository variables cannot inject an arbitrary label.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 180
     permissions:
       contents: read

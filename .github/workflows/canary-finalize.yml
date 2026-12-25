@@ -31,7 +31,7 @@ jobs:
   confirm_canary:
     name: Confirm canary on npm and tag it
     if: github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.ref == 'refs/heads/master'
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 120
     permissions:
       contents: write
@@ -96,7 +96,7 @@ jobs:
   smoke_canary_onboarding:
     if: "github.repository == 'paperclipai/paperclip'"
     needs: confirm_canary
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     permissions:
       contents: read

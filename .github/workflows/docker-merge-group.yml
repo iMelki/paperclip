@@ -33,7 +33,7 @@ jobs:
     name: Resolve the Runner image of this commit
     if: vars.RUNNER_IMAGE_CONSUME_ENABLED == 'true' && github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.event.merge_group.base_ref == 'refs/heads/master'
     continue-on-error: true
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     permissions:
       contents: read
@@ -116,7 +116,7 @@ jobs:
             arch: arm64
     # GitHub-hosted runners: the protected release fleets and larger release
     # runner groups admit only docker.yml on master.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 60
     permissions:
       contents: read

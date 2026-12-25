@@ -11,9 +11,12 @@ const REQUIRED_POLICY_VALIDATION_COMMANDS = [
   "node ./scripts/check-pr-workflow-trigger.mjs",
 ];
 
+const SAME_REPO_GUARD_LINE =
+  `    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
+
 const REQUIRED_JOB_KEYS = {
-  "secret-scan": new Set(["name", "runs-on", "timeout-minutes", "permissions", "steps"]),
-  policy: new Set(["name", "needs", "runs-on", "timeout-minutes", "outputs", "permissions", "steps"]),
+  "secret-scan": new Set(["name", "if", "runs-on", "timeout-minutes", "permissions", "steps"]),
+  policy: new Set(["name", "if", "needs", "runs-on", "timeout-minutes", "outputs", "permissions", "steps"]),
 };
 
 const REQUIRED_POLICY_TEST_PATHS = [
@@ -312,15 +315,22 @@ function readRequiredJob(jobsBlock, jobName, failures) {
   if (jobKeys.keys.filter((key) => key === "steps").length !== 1) {
     failures.push(`${jobName} job must define exactly one plain steps block`);
   }
-  if (jobKeys.keys.some((key) => ["if", "continue-on-error", "defaults"].includes(key))) {
+  if (jobKeys.keys.some((key) => ["continue-on-error", "defaults"].includes(key))) {
     failures.push(`${jobName} job must run unconditionally without custom defaults`);
+  }
+  // Owner rule (2026-12-25): CI runs only on the repo's self-hosted runner, so the
+  // one condition allowed keeps pull requests from outside forks off that runner.
+  // Every push and every same-repo pull request still runs the job.
+  const ifLines = job.match(/^    if: .*$/gm) ?? [];
+  if (ifLines.length > 1 || (ifLines.length === 1 && ifLines[0] !== SAME_REPO_GUARD_LINE)) {
+    failures.push(`${jobName} job may only use the same-repository guard condition`);
   }
   const unsupportedKeys = jobKeys.keys.filter((key) => !REQUIRED_JOB_KEYS[jobName].has(key));
   if (unsupportedKeys.length > 0) {
     failures.push(`${jobName} job contains unsupported execution keys: ${unsupportedKeys.join(", ")}`);
   }
-  if ((job.match(/^    runs-on: ubuntu-latest$/gm) ?? []).length !== 1) {
-    failures.push(`${jobName} job must run exactly once on ubuntu-latest`);
+  if ((job.match(/^    runs-on: \[rf-paperclip\]$/gm) ?? []).length !== 1) {
+    failures.push(`${jobName} job must run exactly once on the self-hosted [rf-paperclip] runner`);
   }
   return { job, steps: extractStepRuns(job) };
 }

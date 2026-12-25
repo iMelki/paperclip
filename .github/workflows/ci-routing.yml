@@ -22,7 +22,7 @@ jobs:
   gate:
     if: "github.repository == 'paperclipai/paperclip'"
     name: Select trusted runner
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     outputs:
       plan: ${{ steps.plan.outputs.plan }}

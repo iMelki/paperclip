@@ -20,7 +20,7 @@ jobs:
   runner_path:
     if: "github.repository == 'paperclipai/paperclip' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Build the Runner path of the application image
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 60
     permissions:
       contents: read

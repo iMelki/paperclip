@@ -57,7 +57,7 @@ jobs:
     # is notified from the reserved AWS metadata fleet so it never waits there.
     # This job runs only the master checkout below, never PR code. Check-run
     # and status events carry no verifiable author and stay GitHub-hosted.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     # Restrict this environment to master. Repository secrets would also be
     # available to workflows changed by an in-repository PR.

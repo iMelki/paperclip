@@ -31,7 +31,7 @@ jobs:
     # on master) run on the isolated box image-build runner (label box-img).
     # Release tag (v*) builds stay on the GitHub-hosted runner.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/nightly/v') || startsWith(github.ref, 'refs/tags/beta/v'))
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: ${{ github.ref == 'refs/heads/master' && 120 || 60 }}
     steps:
       - name: Checkout
@@ -87,7 +87,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
 
       - name: Refresh lockfile for Docker build context
         run: |
@@ -240,7 +240,7 @@ jobs:
     # on master) run on the isolated box image-build runner (label box-img).
     # Release tag (v*) builds stay on the GitHub-hosted runner.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/nightly/v') || startsWith(github.ref, 'refs/tags/beta/v'))
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: ${{ github.ref == 'refs/heads/master' && 120 || 60 }}
     steps:
       - name: Checkout
@@ -296,7 +296,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
 
       - name: Refresh lockfile for Docker build context
         run: |

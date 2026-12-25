@@ -17,7 +17,7 @@ jobs:
   admission:
     name: Cloud candidate admission v1
     if: github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.ref == 'refs/heads/master'
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -129,7 +129,7 @@ jobs:
           needs.admission.outputs.merge_group_verified == 'true'))
     # Keep the final proof off the shared hosted queue too. The protected
     # fleet has a separate job ceiling and launches Spot workers on demand.
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     permissions:
       contents: read

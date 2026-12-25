@@ -29,7 +29,7 @@ jobs:
   authorize:
     if: "github.repository == 'paperclipai/paperclip'"
     name: Authorize registration
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -75,7 +75,7 @@ jobs:
     if: "github.repository == 'paperclipai/paperclip'"
     name: Register the Reliability plan in TestOps
     needs: authorize
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 15
     environment: runner-e2e-testops-reporting
     permissions:

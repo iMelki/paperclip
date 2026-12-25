@@ -45,7 +45,7 @@ jobs:
   authorize:
     if: "github.repository == 'paperclipai/paperclip'"
     name: Authorize crash-point run
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -98,7 +98,7 @@ jobs:
     if: "github.repository == 'paperclipai/paperclip'"
     name: Crash points (${{ inputs.points || 'all' }})
     needs: authorize
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 300
     permissions:
       contents: read

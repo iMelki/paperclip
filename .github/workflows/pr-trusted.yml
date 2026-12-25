@@ -32,7 +32,7 @@ jobs:
     name: Select Vitest files
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && needs.gate.outputs.plan != '' && fromJSON(needs.gate.outputs.plan).mode == 'enabled' && fromJSON(needs.gate.outputs.plan).forceReason == null && (vars.CI_VITEST_SELECTION == '' || vars.CI_VITEST_SELECTION == 'enabled'))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     # An unavailable optimization must not suppress the original test matrix.
     continue-on-error: true
@@ -130,7 +130,7 @@ jobs:
   policy:
     if: "github.repository == 'paperclipai/paperclip'"
     needs: [gate]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
 
     env:
@@ -412,7 +412,7 @@ jobs:
     name: Typecheck + Release Registry
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.typecheck_release_registry.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
 
     env:
@@ -672,7 +672,7 @@ jobs:
     name: General tests (${{ matrix.group_label }})
     needs: [gate, test_selection]
     if: "github.repository == 'paperclipai/paperclip' && (always() && !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.full_ci == 'true' && ((needs.test_selection.outputs.plan || needs.gate.outputs.plan) == '' || fromJSON((needs.test_selection.outputs.plan || needs.gate.outputs.plan)).jobs.general_tests.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -805,7 +805,7 @@ jobs:
     name: Docker context integrity
     needs: gate
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.docker_context_integrity.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 15
 
     env:
@@ -868,7 +868,7 @@ jobs:
     name: Sandbox provider tests
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.sandbox_provider_tests.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 15
 
     env:
@@ -944,7 +944,7 @@ jobs:
     name: Runner support suite (${{ matrix.shard_label }})
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.verify_runner_e2e_support.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -1030,7 +1030,7 @@ jobs:
     name: verify
     if: "github.repository == 'paperclipai/paperclip' && (always())"
     needs: [gate, test_selection, policy, typecheck_release_registry, general_tests, verify_paperclip_runner, build, docker_context_integrity, sandbox_provider_tests, verify_serialized_server, canary_dry_run, verify_runner_e2e_support]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     steps:
       - name: Validate every planned suite result
@@ -1060,7 +1060,7 @@ jobs:
     name: Verify Paperclip Runner (${{ matrix.lane_label }})
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.verify_paperclip_runner.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -1318,7 +1318,7 @@ jobs:
     name: Build
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.build.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
 
     env:
@@ -1551,7 +1551,7 @@ jobs:
     name: Verify serialized server suites (${{ matrix.shard_label }})
     needs: [gate, test_selection]
     if: "github.repository == 'paperclipai/paperclip' && (always() && !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.full_ci == 'true' && ((needs.test_selection.outputs.plan || needs.gate.outputs.plan) == '' || fromJSON((needs.test_selection.outputs.plan || needs.gate.outputs.plan)).jobs.verify_serialized_server.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -1675,7 +1675,7 @@ jobs:
     name: Canary Dry Run
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.canary_dry_run.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
 
     env:
@@ -1906,7 +1906,7 @@ jobs:
     name: e2e shard (${{ matrix.shard_label }})
     needs: [gate]
     if: "github.repository == 'paperclipai/paperclip' && (needs.gate.outputs.full_ci == 'true' && (needs.gate.outputs.plan == '' || fromJSON(needs.gate.outputs.plan).jobs.e2e_shards.run))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2064,7 +2064,7 @@ jobs:
     name: e2e
     if: "github.repository == 'paperclipai/paperclip' && (always())"
     needs: [gate, policy, e2e_shards]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     steps:
       - name: Validate every planned suite result

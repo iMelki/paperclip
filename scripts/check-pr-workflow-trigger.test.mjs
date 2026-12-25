@@ -330,20 +330,20 @@ test("global and required-job execution context cannot replace the validated too
     );
   }
 
-  const selfHosted = realWorkflow.replace(
-    /^(  secret-scan:[\s\S]*?)^    runs-on: ubuntu-latest$/m,
-    "$1    runs-on: self-hosted",
+  const hostedRunner = realWorkflow.replace(
+    /^(  secret-scan:[\s\S]*?)^    runs-on: \[rf-paperclip\]$/m,
+    "$1    runs-on: ubuntu-latest",
   );
-  assert.notEqual(selfHosted, realWorkflow, "negative fixture must replace the secret-scan runner");
+  assert.notEqual(hostedRunner, realWorkflow, "negative fixture must replace the secret-scan runner");
   assert.ok(
-    validatePrWorkflowTrigger(selfHosted).includes(
-      "secret-scan job must run exactly once on ubuntu-latest",
+    validatePrWorkflowTrigger(hostedRunner).includes(
+      "secret-scan job must run exactly once on the self-hosted [rf-paperclip] runner",
     ),
   );
 
   const duplicateRunner = realWorkflow.replace(
-    /^(  secret-scan:[\s\S]*?^    runs-on: ubuntu-latest)$/m,
-    "$1\n    runs-on: self-hosted",
+    /^(  secret-scan:[\s\S]*?^    runs-on: \[rf-paperclip\])$/m,
+    "$1\n    runs-on: ubuntu-latest",
   );
   assert.notEqual(duplicateRunner, realWorkflow, "negative fixture must duplicate a job key");
   assert.ok(
@@ -351,6 +351,20 @@ test("global and required-job execution context cannot replace the validated too
       "secret-scan job must not define duplicate keys: runs-on",
     ),
   );
+
+  for (const job of ["secret-scan", "policy"]) {
+    const skipped = realWorkflow.replace(
+      new RegExp(`^(  ${job}:\\n)    if: .*$`, "m"),
+      "$1    if: false",
+    );
+    assert.notEqual(skipped, realWorkflow, `negative fixture must replace the ${job} guard`);
+    assert.ok(
+      validatePrWorkflowTrigger(skipped).includes(
+        `${job} job may only use the same-repository guard condition`,
+      ),
+      `${job} must not accept an arbitrary condition`,
+    );
+  }
 
   const missingSecretDependency = realWorkflow.replace(
     "    needs: [secret-scan]",

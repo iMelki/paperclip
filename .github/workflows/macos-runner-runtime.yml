@@ -29,7 +29,7 @@ permissions:
 jobs:
   lookup:
     if: "github.repository == 'paperclipai/paperclip' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     outputs:
       artifact_name: ${{ steps.cached.outputs.artifact_name }}
@@ -59,7 +59,7 @@ jobs:
   build:
     needs: lookup
     if: "github.repository == 'paperclipai/paperclip' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (needs.lookup.outputs.reused != 'true')"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 45
     outputs:
       artifact_name: ${{ steps.runtime_inputs.outputs.artifact_name }}
@@ -139,7 +139,7 @@ jobs:
     # A reused artifact already passed verify_linux_controller on master with
     # the exact same inputs digest (including this workflow and install script).
     if: "github.repository == 'paperclipai/paperclip' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (needs.lookup.outputs.reused != 'true')"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

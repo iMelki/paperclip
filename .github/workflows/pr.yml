@@ -17,7 +17,7 @@ permissions:
 jobs:
   secret-scan:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -53,7 +53,7 @@ jobs:
   policy:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     needs: [secret-scan]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     outputs:
       lockfile_regenerated: ${{ steps.regen_lockfile.outputs.regenerated }}
@@ -232,7 +232,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Typecheck + Release Registry
     needs: [policy]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
 
     steps:
@@ -274,7 +274,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: General tests (${{ matrix.group_label }})
     needs: [policy]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -364,7 +364,7 @@ jobs:
     name: Daytona plugin tests
     needs: [policy]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     permissions:
       contents: read
     timeout-minutes: 20
@@ -424,7 +424,7 @@ jobs:
     name: verify
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (always())"
     needs: [typecheck_release_registry, general_tests, build, daytona_plugin_tests]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
 
     steps:
@@ -444,7 +444,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Build
     needs: [policy]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
 
     steps:
@@ -484,7 +484,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Verify serialized server suites (${{ matrix.shard_label }})
     needs: [policy]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -546,7 +546,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Canary Dry Run
     needs: [policy]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
 
     steps:
@@ -604,7 +604,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: e2e shard (${{ matrix.shard_label }})
     needs: [policy]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -704,7 +704,7 @@ jobs:
     name: e2e
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (always())"
     needs: [e2e_shards]
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
 
     steps:

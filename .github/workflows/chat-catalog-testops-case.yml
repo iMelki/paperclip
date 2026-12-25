@@ -48,7 +48,7 @@ jobs:
   chat:
     if: "github.repository == 'paperclipai/paperclip'"
     name: Execute the original selected case
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: ${{ fromJSON(inputs.cell).timeout_minutes }}
     environment: runner-e2e-private-paid
     permissions:
@@ -181,7 +181,7 @@ jobs:
     name: Retain private originals and build the exact safe TestOps projection
     needs: chat
     if: "github.repository == 'paperclipai/paperclip' && (always() && !cancelled() && (needs.chat.result == 'success' || needs.chat.result == 'failure'))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 20
     environment: runner-e2e-private-history
     permissions:
@@ -282,7 +282,7 @@ jobs:
     name: Publish only this original case without closing the shared job run
     needs: report
     if: "github.repository == 'paperclipai/paperclip' && (always() && !cancelled() && (needs.report.result == 'success' || needs.report.result == 'failure'))"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     environment: runner-e2e-testops-reporting
     steps:

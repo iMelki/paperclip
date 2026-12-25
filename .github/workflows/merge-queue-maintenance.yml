@@ -18,7 +18,7 @@ concurrency:
 jobs:
   cleanup:
     if: github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064'
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -35,7 +35,7 @@ jobs:
         run: node scripts/ci/merge-queue-maintenance.mjs
   source_status:
     if: github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064'
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: read

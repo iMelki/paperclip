@@ -18,7 +18,7 @@ permissions:
 jobs:
   probe:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (github.repository == 'paperclipai/paperclip')"
-    runs-on: [self-hosted, rf-paperclip]
+    runs-on: [rf-paperclip]
     timeout-minutes: 5
     # This job has no environment or private webhook secrets. It proves that
     # the notifier's status query works with the actual read-only Actions token.
