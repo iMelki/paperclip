@@ -618,6 +618,47 @@ test("runCheck rejects a tracked manifest without its index state", () => {
   assert.match(errors.join("\n"), /tracked files and index state must be supplied together/);
 });
 
+test("declared upstream fixtures: .proto is text-scanned and .heic binary fixture is skipped", () => {
+  withTempRepo("no-git-push-declared-fixtures-", (tmpRoot) => {
+    const scanRoot = path.join(tmpRoot, "server/src");
+    mkdirSync(path.join(scanRoot, "__tests__/fixtures"), { recursive: true });
+    writeFileSync(path.join(scanRoot, "index.ts"), "export const ok = 1;\n");
+    writeFileSync(path.join(scanRoot, "__tests__/fixtures/schema.proto"), 'syntax = "proto3";\n');
+    // Minimal HEIF header bytes, including a NUL, which would fail UTF-8 source decoding if scanned.
+    writeFileSync(
+      path.join(scanRoot, "__tests__/fixtures/image.heic"),
+      Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00]),
+    );
+    writeFileSync(path.join(scanRoot, "__tests__/fixtures/IMAGE.HEIC"), Buffer.from([0x00, 0x01]));
+
+    const relatives = collectScannableFiles(scanRoot, tmpRoot)
+      .map((entry) => entry.relative)
+      .sort();
+    assert.deepEqual(relatives, [
+      "server/src/__tests__/fixtures/schema.proto",
+      "server/src/index.ts",
+    ]);
+
+    const clean = runCheck({ repoRoot: tmpRoot, scanRoots: ["server/src"], log: () => {}, error: () => {} });
+    assert.equal(clean, 0);
+
+    // Negative control: a forbidden `git push` inside a .proto file must be caught.
+    writeFileSync(
+      path.join(scanRoot, "__tests__/fixtures/schema.proto"),
+      'syntax = "proto3";\n// git push origin main\n',
+    );
+    const errors = [];
+    const caught = runCheck({
+      repoRoot: tmpRoot,
+      scanRoots: ["server/src"],
+      log: () => {},
+      error: (message) => errors.push(message),
+    });
+    assert.equal(caught, 1);
+    assert.match(errors.join("\n"), /schema\.proto/);
+  });
+});
+
 test("#76: undeclared extensions and extensionless scripts fail closed", () => {
   for (const file of ["adapter.wat", "runner"]) {
     withTempRepo("no-git-push-unknown-type-", (tmpRoot) => {
