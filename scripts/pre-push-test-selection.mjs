@@ -249,6 +249,29 @@ const DECLARED_SOURCE_TESTS = new Map([
     "scripts/lint-changed-workflows.mjs",
     ["scripts/lint-changed-workflows.test.mjs"],
   ],
+  // Fork restorations on the upstream sync branch: these modules are exercised
+  // through the higher-level suites that import them, not by a sibling test.
+  ["server/src/modules/agent-lifecycle/adapters/approvals.ts", ["server/src/__tests__/approvals-service.test.ts"]],
+  ["server/src/modules/agent-lifecycle/adapters/postgres.ts", ["server/src/modules/agent-lifecycle/__tests__/lifecycle.test.ts"]],
+  ["server/src/modules/agent-lifecycle/adapters/records.ts", ["server/src/__tests__/agent-hire-idempotency.test.ts", "server/src/__tests__/paused-agent-setup.test.ts"]],
+  ["server/src/services/agent-hiring.ts", ["server/src/__tests__/agent-hire-idempotency.test.ts"]],
+  ["server/src/services/heartbeat/__tests__/run-control-fixtures.ts", ["server/src/services/heartbeat/run-control.test.ts"]],
+  ["server/src/services/issue-assignment-wakeup.ts", ["server/src/__tests__/routines-service.test.ts", "server/src/__tests__/heartbeat-refused-assignment-wake.test.ts"]],
+  ["server/src/services/plugin-job-scheduler-legacy.ts", ["server/src/__tests__/plugin-company-job-scheduler.test.ts", "server/src/__tests__/plugin-job-resume-arming.test.ts"]],
+  ["server/src/services/recovery/service.ts", ["server/src/__tests__/issue-recovery-actions.test.ts"]],
+  ["server/src/services/recovery/run-result-read.ts", ["server/src/__tests__/issue-recovery-actions.test.ts"]],
+  ["server/src/services/tool-access/catalog/descriptors.ts", ["server/src/__tests__/tool-access-service.test.ts", "server/src/__tests__/github-oauth-connection.test.ts"]],
+  ["server/src/services/tool-access/catalog/discovery.ts", ["server/src/__tests__/tool-access-service.test.ts"]],
+  ["server/src/services/tool-access/catalog/health.ts", ["server/src/__tests__/tool-access-service.test.ts"]],
+  ["server/src/services/tool-access/catalog/publication.ts", ["server/src/__tests__/tool-access-service.test.ts"]],
+  ["server/src/services/tool-access/connections/installs.ts", ["server/src/__tests__/tool-access-service.test.ts"]],
+  ["server/src/services/tool-access/github-oauth-helpers.ts", ["server/src/__tests__/github-oauth-connection.test.ts"]],
+  ["server/src/services/tool-access/oauth/authorization-start.ts", ["server/src/__tests__/github-oauth-connection.test.ts", "server/src/__tests__/tool-access-service.test.ts"]],
+  ["server/src/services/tool-access/oauth/client-registration.ts", ["server/src/__tests__/github-oauth-connection.test.ts", "server/src/__tests__/tool-access-service.test.ts"]],
+  ["server/src/services/tool-access/oauth/connection-refresh.ts", ["server/src/__tests__/github-oauth-connection.test.ts"]],
+  ["server/src/services/tool-access/oauth/metadata.ts", ["server/src/__tests__/tool-oauth-github-compatibility.test.ts"]],
+  ["server/src/services/tool-access/oauth/provider-errors.ts", ["server/src/__tests__/github-oauth-connection.test.ts", "server/src/__tests__/tool-oauth-github-compatibility.test.ts"]],
+  ["server/src/services/tool-access/remote-http.ts", ["server/src/__tests__/github-oauth-connection.test.ts", "server/src/__tests__/tool-access-service.test.ts"]],
 ]);
 
 export class TestSelectionIntegrityError extends Error {

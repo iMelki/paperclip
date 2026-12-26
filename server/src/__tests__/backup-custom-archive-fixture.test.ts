@@ -54,9 +54,10 @@ function verifyExistingClientPins() {
   }
 }
 function ownedFixture() {
-  if (!fixture || !Number.isInteger(fixture.port)
-    || [5113, 5114, 5432, 54329].includes(fixture.port)) throw new Error("Isolated native fixture required");
-  return fixture;
+  if (!fixture || typeof fixture.port !== "number" || !Number.isInteger(fixture.port)
+    || [5113, 5114, 5432, 54329].includes(fixture.port)
+    || !fixture.artifactDir || !fixture.dataDir) throw new Error("Isolated native fixture required");
+  return { ...fixture, port: fixture.port, artifactDir: fixture.artifactDir, dataDir: fixture.dataDir };
 }
 async function newDatabase(name: string) {
   if (!/^backup_fixture_[a-z_]+$/.test(name)) throw new Error("Only named synthetic backup databases permitted");
@@ -104,7 +105,8 @@ describe.skipIf(!CLIENT_ROOT || !CLIENT_REQUEST)("retained native PG18 custom ar
     verifyExistingClientPins();
     if (process.env.PAPERCLIP_BOARD_FIXTURE_PG_VERSION !== "18.1") throw new Error("Exact PG18.1 fixture required");
     fixture = await startBoardImportFixtureDatabase();
-    fs.writeFileSync(path.join(fixture.artifactDir, "synthetic-empty.pgpass"), "", { flag: "wx" });
+    const current = ownedFixture();
+    fs.writeFileSync(path.join(current.artifactDir, "synthetic-empty.pgpass"), "", { flag: "wx" });
     const childEnv: NodeJS.ProcessEnv = {};
     for (const key of Object.keys(process.env)) {
       if (/^(?:systemroot|windir|temp|tmp|pathext)$/i.test(key)) childEnv[key] = process.env[key];
@@ -112,7 +114,7 @@ describe.skipIf(!CLIENT_ROOT || !CLIENT_REQUEST)("retained native PG18 custom ar
     const systemRoot = childEnv.SystemRoot ?? childEnv.SYSTEMROOT ?? childEnv.systemroot;
     if (!systemRoot || !path.isAbsolute(systemRoot)) throw new Error("Explicit OS system root required");
     childEnv.PATH = [CLIENT_ROOT, path.join(systemRoot, "System32")].join(path.delimiter);
-    run = createRunner(path.dirname(fixture.artifactDir), fixture.artifactDir, fixture.dataDir, childEnv);
+    run = createRunner(path.dirname(current.artifactDir), current.artifactDir, current.dataDir, childEnv);
     for (const pin of TOOL_PINS) {
       const version = await run(`${pin.name}-backup-version`, executable(pin.name), ["--version"], 5000);
       expect(version.trim()).toMatch(new RegExp(`^${pin.name} \\(PostgreSQL\\) 18\\.6(?:\\s|$)`));

@@ -2,13 +2,98 @@ import { describe, expect, it } from "vitest";
 import {
   instanceExperimentalSettingsSchema,
   patchInstanceExperimentalSettingsSchema,
+  instanceExperimentalSettingsWithManagedSchema,
 } from "./instance.js";
 
 describe("instance experimental settings validators", () => {
+  it("defaults legacy composer submission off and accepts only explicit boolean patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableLegacyComposerSubmit).toBe(false);
+    expect(patchInstanceExperimentalSettingsSchema.parse({})).not.toHaveProperty("enableLegacyComposerSubmit");
+    for (const enabled of [true, false]) {
+      expect(patchInstanceExperimentalSettingsSchema.parse({ enableLegacyComposerSubmit: enabled })).toEqual({ enableLegacyComposerSubmit: enabled });
+    }
+    expect(patchInstanceExperimentalSettingsSchema.safeParse({ enableLegacyComposerSubmit: "true" }).success).toBe(false);
+  });
+  it("keeps Notebook disabled by default and accepts only explicit boolean rollout values", () => {
+    expect(instanceExperimentalSettingsSchema.parse({ enableApps: true, enableMemoryConnectors: true }).enablePaperclipNotebook).toBe(false);
+    expect(patchInstanceExperimentalSettingsSchema.parse({})).toEqual({});
+    for (const enabled of [true, false]) {
+      expect(patchInstanceExperimentalSettingsSchema.parse({ enablePaperclipNotebook: enabled })).toEqual({ enablePaperclipNotebook: enabled });
+      expect(instanceExperimentalSettingsWithManagedSchema.parse({ enablePaperclipNotebook: enabled,
+        managedKeys: { enablePaperclipNotebook: { managed: true, managedBy: "paperclip-cloud" } },
+      }).enablePaperclipNotebook).toBe(enabled);
+    }
+    expect(patchInstanceExperimentalSettingsSchema.safeParse({ enablePaperclipNotebook: "true" }).success).toBe(false);
+  });
+  it("defaults the retired GitHub review bots compatibility key on and accepts explicit patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableGitHubReviewBots).toBe(true);
+    expect(instanceExperimentalSettingsSchema.parse({ enableChatConnectors: false }).enableGitHubReviewBots).toBe(true);
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableGitHubReviewBots: false })).toEqual({ enableGitHubReviewBots: false });
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableGitHubReviewBots: true })).toEqual({ enableGitHubReviewBots: true });
+  });
+  it("defaults the retired Dreamdata and memory connector compatibility keys on and accepts explicit patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableDreamdataConnector).toBe(true);
+    expect(instanceExperimentalSettingsSchema.parse({}).enableMemoryConnectors).toBe(true);
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableDreamdataConnector: false, enableMemoryConnectors: false })).toEqual({
+      enableDreamdataConnector: false,
+      enableMemoryConnectors: false,
+    });
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableDreamdataConnector: true, enableMemoryConnectors: true })).toEqual({
+      enableDreamdataConnector: true,
+      enableMemoryConnectors: true,
+    });
+  });
+  it("defaults chat connectors off independently of Apps and accepts only explicit boolean patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableChatConnectors).toBe(false);
+    expect(instanceExperimentalSettingsSchema.parse({ enableApps: true }).enableChatConnectors).toBe(false);
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableChatConnectors: true }))
+      .toEqual({ enableChatConnectors: true });
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableChatConnectors: false }))
+      .toEqual({ enableChatConnectors: false });
+    expect(patchInstanceExperimentalSettingsSchema.safeParse({ enableChatConnectors: "true" }).success).toBe(false);
+  });
+  it("defaults Microsoft Teams Bot off independently of Chat connectors and accepts only explicit boolean patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableMicrosoftTeamsBot).toBe(false);
+    expect(instanceExperimentalSettingsSchema.parse({ enableChatConnectors: true }).enableMicrosoftTeamsBot).toBe(false);
+    expect(patchInstanceExperimentalSettingsSchema.parse({})).not.toHaveProperty("enableMicrosoftTeamsBot");
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableMicrosoftTeamsBot: true }))
+      .toEqual({ enableMicrosoftTeamsBot: true });
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableMicrosoftTeamsBot: false }))
+      .toEqual({ enableMicrosoftTeamsBot: false });
+    expect(patchInstanceExperimentalSettingsSchema.safeParse({ enableMicrosoftTeamsBot: "true" }).success).toBe(false);
+  });
+  it("defaults the retired streamlined UI compatibility key on and accepts explicit patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableStreamlinedUi).toBe(true);
+    expect(
+      patchInstanceExperimentalSettingsSchema.parse({ enableStreamlinedUi: false }),
+    ).toEqual({ enableStreamlinedUi: false });
+    expect(
+      patchInstanceExperimentalSettingsSchema.parse({ enableStreamlinedUi: true }),
+    ).toEqual({ enableStreamlinedUi: true });
+  });
+
   it("defaults the server info debug view off", () => {
     const settings = instanceExperimentalSettingsSchema.parse({});
 
     expect(settings.enableServerInfoDebugView).toBe(false);
+  });
+
+  it("defaults Paperclip developer mode off and accepts explicit patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enablePaperclipDeveloperMode).toBe(false);
+    expect(
+      patchInstanceExperimentalSettingsSchema.parse({ enablePaperclipDeveloperMode: true }),
+    ).toEqual({ enablePaperclipDeveloperMode: true });
+  });
+
+  it("strips retired watchdog and liveness auto-recovery settings", () => {
+    expect(
+      patchInstanceExperimentalSettingsSchema.parse({
+        enableTaskWatchdogs: false,
+        enableIssueGraphLivenessAutoRecovery: true,
+        issueGraphLivenessAutoRecoveryLookbackHours: 24,
+        enableFirstTaskPlanProposal: true,
+      }),
+    ).toEqual({});
   });
 
   it("defaults workspace branch repair settings on", () => {
@@ -79,10 +164,10 @@ describe("instance experimental settings validators", () => {
     expect(settings.enableBetaSkills).toBe(false);
   });
 
-  it("defaults apps off", () => {
+  it("defaults the retired Apps compatibility key on", () => {
     const settings = instanceExperimentalSettingsSchema.parse({});
 
-    expect(settings.enableApps).toBe(false);
+    expect(settings.enableApps).toBe(true);
   });
 
   it("accepts worktree run execution patches", () => {
@@ -161,5 +246,29 @@ describe("instance experimental settings validators", () => {
     ).toEqual({
       enableApps: true,
     });
+  });
+
+  it("defaults Code Mode off and accepts explicit boolean patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableCodeMode).toBe(false);
+    expect(patchInstanceExperimentalSettingsSchema.parse({})).not.toHaveProperty("enableCodeMode");
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableCodeMode: true })).toEqual({
+      enableCodeMode: true,
+    });
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableCodeMode: false })).toEqual({
+      enableCodeMode: false,
+    });
+    expect(patchInstanceExperimentalSettingsSchema.safeParse({ enableCodeMode: "true" }).success).toBe(false);
+  });
+
+  it("defaults Teams off and accepts explicit boolean patches", () => {
+    expect(instanceExperimentalSettingsSchema.parse({}).enableTeams).toBe(false);
+    expect(patchInstanceExperimentalSettingsSchema.parse({})).not.toHaveProperty("enableTeams");
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableTeams: true })).toEqual({
+      enableTeams: true,
+    });
+    expect(patchInstanceExperimentalSettingsSchema.parse({ enableTeams: false })).toEqual({
+      enableTeams: false,
+    });
+    expect(patchInstanceExperimentalSettingsSchema.safeParse({ enableTeams: "true" }).success).toBe(false);
   });
 });

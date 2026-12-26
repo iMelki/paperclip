@@ -44,8 +44,11 @@
     "typecheck": "node ./scripts/ssh-command-lookup-gate.mjs && tsc --noEmit"
   },
   "dependencies": {
-    "acpx": "0.12.0",
-    "picocolors": "^1.1.1"
+    "@paperclipai/shared": "workspace:*",
+    "acpx": "0.22.0",
+    "picocolors": "^1.1.1",
+    "smol-toml": "^1.9.1",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

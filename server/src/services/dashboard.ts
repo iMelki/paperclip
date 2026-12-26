@@ -5,7 +5,12 @@ import { estimateTokenCostCents, toExclusiveTokenCounts } from "@paperclipai/sha
 import type { DashboardSpendBreakdownRow, DashboardSpendDay } from "@paperclipai/shared";
 import { notFound } from "../errors.js";
 import { budgetService } from "./budgets.js";
-import { visibleIssueCondition } from "./issue-visibility.js";
+import {
+  ensureCostSpendReadCacheHooks,
+  readCachedCompanyMonthlySpend,
+} from "./cost-spend-read-cache.js";
+import { executionIssueCondition } from "./issue-visibility.js";
+import { retryIdempotentDatabaseWave } from "../database-retry.js";
 
 const DASHBOARD_RUN_ACTIVITY_DAYS = 14;
 const DASHBOARD_SPEND_BREAKDOWN_LIMIT = 6;
@@ -32,6 +37,7 @@ function topSpendRows(
     .slice(0, DASHBOARD_SPEND_BREAKDOWN_LIMIT);
 }
 
+
 function formatUtcDateKey(date: Date): string {
   return date.toISOString().slice(0, 10);
 }
@@ -48,35 +54,111 @@ function getRecentUtcDateKeys(now: Date, days: number): string[] {
   });
 }
 
+function unwrapSettled<T>(entry: PromiseSettledResult<T>): T {
+  if (entry.status === "rejected") throw entry.reason;
+  return entry.value;
+}
+
 export function dashboardService(db: Db) {
+  ensureCostSpendReadCacheHooks(db);
   const budgets = budgetService(db);
   return {
     summary: async (companyId: string) => {
-      const company = await db
-        .select()
-        .from(companies)
-        .where(eq(companies.id, companyId))
-        .then((rows) => rows[0] ?? null);
+      const now = new Date();
+      const monthStart = getUtcMonthStart(now);
+      const runActivityDays = getRecentUtcDateKeys(now, DASHBOARD_RUN_ACTIVITY_DAYS);
+      const runActivityStart = new Date(`${runActivityDays[0]}T00:00:00.000Z`);
 
+      const [
+        companySettled,
+        agentSettled,
+        taskSettled,
+        pendingApprovalsSettled,
+        monthSpendSettled,
+        runActivitySettled,
+        budgetCountsSettled,
+      ] = await retryIdempotentDatabaseWave(
+        [
+          async () => {
+            const rows = await db
+              .select({ budgetMonthlyCents: companies.budgetMonthlyCents })
+              .from(companies)
+              .where(eq(companies.id, companyId));
+            return rows[0] ?? null;
+          },
+          () => db
+            .select({ status: agents.status, count: sql<number>`count(*)` })
+            .from(agents)
+            .where(eq(agents.companyId, companyId))
+            .groupBy(agents.status),
+          () => db
+            .select({ status: issues.status, count: sql<number>`count(*)` })
+            .from(issues)
+            .where(and(eq(issues.companyId, companyId), executionIssueCondition()))
+            .groupBy(issues.status),
+          async () => {
+            const rows = await db
+              .select({ count: sql<number>`count(*)` })
+              .from(approvals)
+              .where(and(eq(approvals.companyId, companyId), eq(approvals.status, "pending")));
+            return Number(rows[0]?.count ?? 0);
+          },
+          () => readCachedCompanyMonthlySpend(db, companyId, monthStart, now),
+          () => db.execute(sql`
+            WITH RECURSIVE
+              window_runs AS MATERIALIZED (
+                SELECT id, created_at, status, error_code, retry_of_run_id
+                FROM ${heartbeatRuns}
+                WHERE company_id = ${companyId}
+                  AND created_at >= ${runActivityStart.toISOString()}::timestamptz
+              ),
+              retry_edges AS MATERIALIZED (
+                SELECT id, status, retry_of_run_id
+                FROM window_runs
+                WHERE retry_of_run_id IS NOT NULL
+              ),
+              recovered_runs(id) AS (
+                SELECT retry_of_run_id
+                FROM retry_edges
+                WHERE status = 'succeeded'
+                UNION
+                SELECT re.retry_of_run_id
+                FROM recovered_runs rr
+                JOIN retry_edges re ON re.id = rr.id
+              )
+            SELECT
+              to_char(run.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
+              run.status AS status,
+              run.error_code AS error_code,
+              (rr.id IS NOT NULL) AS recovered,
+              count(*)::double precision AS count
+            FROM window_runs AS run
+            LEFT JOIN recovered_runs AS rr ON rr.id = run.id
+            GROUP BY 1, 2, 3, 4
+          `) as unknown as Promise<Iterable<{
+            date: string;
+            status: string;
+            error_code: string | null;
+            recovered: boolean | string;
+            count: number | string;
+          }>>,
+          () => budgets.dashboardCounts(companyId),
+        ],
+        {
+          nonRetriedIndices: [6],
+          stopWhenNullIndex: 0,
+        },
+      );
+
+      const company = unwrapSettled(companySettled);
       if (!company) throw notFound("Company not found");
 
-      const agentRows = await db
-        .select({ status: agents.status, count: sql<number>`count(*)` })
-        .from(agents)
-        .where(eq(agents.companyId, companyId))
-        .groupBy(agents.status);
-
-      const taskRows = await db
-        .select({ status: issues.status, count: sql<number>`count(*)` })
-        .from(issues)
-        .where(and(eq(issues.companyId, companyId), visibleIssueCondition()))
-        .groupBy(issues.status);
-
-      const pendingApprovals = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(approvals)
-        .where(and(eq(approvals.companyId, companyId), eq(approvals.status, "pending")))
-        .then((rows) => Number(rows[0]?.count ?? 0));
+      const agentRows = unwrapSettled(agentSettled);
+      const taskRows = unwrapSettled(taskSettled);
+      const pendingApprovals = unwrapSettled(pendingApprovalsSettled);
+      const monthSpend = unwrapSettled(monthSpendSettled);
+      const runActivityRows = unwrapSettled(runActivitySettled);
+      const budgetCounts = unwrapSettled(budgetCountsSettled);
 
       const agentCounts: Record<string, number> = {
         active: 0,
@@ -86,7 +168,6 @@ export function dashboardService(db: Db) {
       };
       for (const row of agentRows) {
         const count = Number(row.count);
-        // "idle" agents are operational — count them as active
         const bucket = row.status === "idle" ? "active" : row.status;
         agentCounts[bucket] = (agentCounts[bucket] ?? 0) + count;
       }
@@ -105,10 +186,8 @@ export function dashboardService(db: Db) {
         if (row.status !== "done" && row.status !== "cancelled") taskCounts.open += count;
       }
 
-      const now = new Date();
-      const monthStart = getUtcMonthStart(now);
-      const runActivityDays = getRecentUtcDateKeys(now, DASHBOARD_RUN_ACTIVITY_DAYS);
-      const runActivityStart = new Date(`${runActivityDays[0]}T00:00:00.000Z`);
+      const monthSpendCents = Number(monthSpend);
+
       // One grouped read feeds the month tile, the 14-day spend chart and the
       // agent/model breakdowns. Subscription rows (booked at costCents = 0,
       // see normalizeBilledCostCents) are priced here at API list rates as a
@@ -152,7 +231,6 @@ export function dashboardService(db: Db) {
       );
       const byAgent = new Map<string, SpendAccumulator & { label: string }>();
       const byModel = new Map<string, SpendAccumulator & { label: string }>();
-      let monthSpendCents = 0;
       let monthEstimatedCents = 0;
       let monthEstimatedTokens = 0;
       let monthInputTokens = 0;
@@ -187,7 +265,6 @@ export function dashboardService(db: Db) {
         }
         if (date < monthStartKey) continue;
 
-        monthSpendCents += billedCents;
         monthEstimatedCents += estimatedCents;
         if (estimatedCents > 0) monthEstimatedTokens += tokens;
         monthInputTokens += usage.inputTokens;
@@ -198,55 +275,15 @@ export function dashboardService(db: Db) {
           [byAgent, row.agentId, row.agentName ?? "Unknown agent"],
           [byModel, row.model, row.model],
         ] as const) {
-          const entry = map.get(key) ?? { label, billedCents: 0, estimatedCents: 0, tokens: 0, unpricedTokens: 0 };
+          const mapKey = key ?? "unknown";
+          const entry = map.get(mapKey) ?? { label, billedCents: 0, estimatedCents: 0, tokens: 0, unpricedTokens: 0 };
           entry.billedCents += billedCents;
           entry.estimatedCents += estimatedCents;
           entry.tokens += tokens;
           entry.unpricedTokens += unpricedTokens;
-          map.set(key, entry);
+          map.set(mapKey, entry);
         }
       }
-      // Per-day run breakdown. A run is "recovered" when its retry chain later
-      // succeeded (recovered_runs = all ancestors of a succeeded retry), so a
-      // restart-killed run whose retry succeeded is pulled out of the headline
-      // failed count. error_code is carried through so a failure spike can be
-      // attributed to an error class (e.g. process_lost, provider_quota).
-      // Both recursive arms are bounded to the chart window: a retry is always
-      // created after the run it retries, so ancestors of an out-of-window
-      // child are themselves out of window and invisible to the membership
-      // test below. Unbounded, the seed walks every run the company ever had.
-      const runActivityRows = (await db.execute(sql`
-        WITH RECURSIVE recovered_runs(id) AS (
-          SELECT parent.id
-          FROM ${heartbeatRuns} AS child
-          JOIN ${heartbeatRuns} AS parent ON parent.id = child.retry_of_run_id
-          WHERE child.company_id = ${companyId}
-            AND child.status = 'succeeded'
-            AND child.created_at >= ${runActivityStart.toISOString()}::timestamptz
-          UNION
-          SELECT parent.id
-          FROM recovered_runs rr
-          JOIN ${heartbeatRuns} AS child ON child.id = rr.id
-          JOIN ${heartbeatRuns} AS parent ON parent.id = child.retry_of_run_id
-          WHERE child.created_at >= ${runActivityStart.toISOString()}::timestamptz
-        )
-        SELECT
-          to_char(run.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date,
-          run.status AS status,
-          run.error_code AS error_code,
-          (run.id IN (SELECT id FROM recovered_runs)) AS recovered,
-          count(*)::double precision AS count
-        FROM ${heartbeatRuns} AS run
-        WHERE run.company_id = ${companyId}
-          AND run.created_at >= ${runActivityStart.toISOString()}::timestamptz
-        GROUP BY date, run.status, run.error_code, recovered
-      `)) as unknown as Iterable<{
-        date: string;
-        status: string;
-        error_code: string | null;
-        recovered: boolean | string;
-        count: number | string;
-      }>;
 
       const runActivity = new Map(
         runActivityDays.map((date) => [
@@ -267,11 +304,14 @@ export function dashboardService(db: Db) {
         if (!bucket) continue;
         const count = Number(row.count);
         const status = String(row.status);
-        // Postgres booleans can arrive as JS boolean or "t"/"true" depending on driver.
         const recovered = row.recovered === true || row.recovered === "t" || row.recovered === "true";
         if (status === "succeeded") {
           bucket.succeeded += count;
-        } else if (status === "failed" || status === "timed_out") {
+        } else if (
+          status === "failed" ||
+          status === "timed_out" ||
+          (recovered && status === "interrupted")
+        ) {
           if (recovered) {
             bucket.recovered += count;
           } else {
@@ -292,7 +332,6 @@ export function dashboardService(db: Db) {
         company.budgetMonthlyCents > 0
           ? (monthSpendCents / company.budgetMonthlyCents) * 100
           : 0;
-      const budgetOverview = await budgets.overview(companyId);
 
       return {
         companyId,
@@ -319,10 +358,10 @@ export function dashboardService(db: Db) {
         },
         pendingApprovals,
         budgets: {
-          activeIncidents: budgetOverview.activeIncidents.length,
-          pendingApprovals: budgetOverview.pendingApprovalCount,
-          pausedAgents: budgetOverview.pausedAgentCount,
-          pausedProjects: budgetOverview.pausedProjectCount,
+          activeIncidents: budgetCounts.activeIncidents,
+          pendingApprovals: budgetCounts.pendingApprovalCount,
+          pausedAgents: budgetCounts.pausedAgentCount,
+          pausedProjects: budgetCounts.pausedProjectCount,
         },
         runActivity: Array.from(runActivity.values()),
       };

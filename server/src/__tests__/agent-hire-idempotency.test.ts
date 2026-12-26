@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { eq, sql } from "drizzle-orm";
+import { eq, sql, and, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { activityLog, agentHireRequests, agents, agentWakeupRequests, approvals, companies, companySecretBindings, companySecrets, createDb, heartbeatRuns } from "@paperclipai/db";
 import { createAgentHireSchema } from "@paperclipai/shared";
 import { agentRoutes } from "../routes/agents.js";
 import { executeAgentHire, fingerprintHireRequest } from "../services/agent-hire-idempotency.js";
-import { agentService } from "../services/agents.js";
+import { agentRecords } from "../modules/agent-lifecycle/adapters/records.js";
+import { createAgentLifecycleEffects } from "../services/agent-lifecycle.js";
 import {
   EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
@@ -68,7 +69,7 @@ describePostgres("agent hire idempotency", () => {
     return {
       agents: (await db.select().from(agents).where(eq(agents.companyId, companyId))).length,
       approvals: (await db.select().from(approvals).where(eq(approvals.companyId, companyId))).length,
-      activities: (await db.select().from(activityLog).where(eq(activityLog.companyId, companyId))).length,
+      activities: (await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), inArray(activityLog.action, ["agent.hire_created", "approval.created"])))).length,
       runs: (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId))).length,
     };
   }
@@ -276,7 +277,7 @@ describePostgres("agent hire idempotency", () => {
     const single = createDb(tempDb.connectionString, { maxConnections: 1 });
     const prepare = async () => single.select().from(companies).where(eq(companies.id, f.company.id));
     const create = async (source: typeof db) => ({
-      agent: await agentService(source).create(f.company.id, { name: "Prepared engineer", adapterType: "process" }),
+      agent: await agentRecords(source, createAgentLifecycleEffects()).create(f.company.id, { name: "Prepared engineer", adapterType: "process" }),
       approval: null,
     });
     const first = await executeAgentHire(single, f.company.id, "prepared", "fingerprint", prepare, create);

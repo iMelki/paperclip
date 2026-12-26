@@ -47,7 +47,6 @@ Request body matches agent create shape (plus optional `idempotencyKey`):
   "desiredSkills": ["vercel-labs/agent-browser/agent-browser"],
   "adapterType": "claude_local",
   "adapterConfig": {
-    "cwd": "/absolute/path",
     "model": "claude-sonnet-4-5-20250929"
   },
   "instructionsBundle": {

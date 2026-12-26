@@ -13,7 +13,7 @@ import {
   taskParticipations,
 } from "@paperclipai/db";
 import { expect, it } from "vitest";
-import { coordinationRoutes } from "../routes/coordination.js";
+import { taskCoordinationRoutes } from "../routes/task-coordination.js";
 import {
   getIssueCoordination,
   getIssueCoordinationRootScope,
@@ -266,7 +266,7 @@ describeEmbeddedPostgres("coordination service company isolation", () => {
   it("enforces company isolation through the real HTTP route and service boundary", async () => {
     const seeded = await seed();
 
-    const authorized = await request(routeApp(ctx.db, seeded.companyA.actor, coordinationRoutes))
+    const authorized = await request(routeApp(ctx.db, seeded.companyA.actor, taskCoordinationRoutes))
       .get(`/api/issues/${seeded.rootId}/coordination`);
     expect(authorized.status, JSON.stringify(authorized.body)).toBe(200);
     expect(authorized.body.workUnits.map((unit: { id: string }) => unit.id).sort()).toEqual([
@@ -291,12 +291,12 @@ describeEmbeddedPostgres("coordination service company isolation", () => {
       expect.objectContaining({ intentType: "pause", requestedBy: "user-a" }),
     ]);
 
-    const foreign = await request(routeApp(ctx.db, seeded.companyB.actor, coordinationRoutes))
+    const foreign = await request(routeApp(ctx.db, seeded.companyB.actor, taskCoordinationRoutes))
       .get(`/api/issues/${seeded.rootId}/coordination`);
     expect(foreign.status).toBe(404);
     expect(foreign.body).toEqual({ error: "Root issue not found" });
 
-    const authorizedV2 = await request(routeApp(ctx.db, seeded.companyA.actor, coordinationRoutes))
+    const authorizedV2 = await request(routeApp(ctx.db, seeded.companyA.actor, taskCoordinationRoutes))
       .get(`/api/issues/${seeded.rootId}/coordination/v2`);
     expect(authorizedV2.status, JSON.stringify(authorizedV2.body)).toBe(200);
     expect(authorizedV2.body.schemaVersion).toBe("task-coordination.v2");
@@ -314,7 +314,7 @@ describeEmbeddedPostgres("coordination service company isolation", () => {
       completedReceipts: [],
     });
 
-    const foreignV2 = await request(routeApp(ctx.db, seeded.companyB.actor, coordinationRoutes))
+    const foreignV2 = await request(routeApp(ctx.db, seeded.companyB.actor, taskCoordinationRoutes))
       .get(`/api/issues/${seeded.rootId}/coordination/v2`);
     expect(foreignV2.status).toBe(404);
     expect(foreignV2.body).toEqual({ error: "Root issue not found" });

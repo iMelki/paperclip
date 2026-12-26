@@ -189,6 +189,72 @@ function advanceQuotedState(text, index, quote, syntax) {
   return { index, quote: isEscaped(text, index) ? quote : null };
 }
 
+const JS_TS_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw",
+  "case", "do", "else", "yield", "await",
+]);
+
+function isJsTsPath(relativePath) {
+  return JS_TS_EXTENSIONS.has(path.extname(relativePath ?? "source.ts").toLowerCase());
+}
+
+/**
+ * Decides whether a `/` at `index` starts a regex literal rather than division.
+ * Looks back at the previous significant character of the already-lexed output
+ * (comments are blank there). When the answer is unclear the `/` stays division,
+ * which keeps the following text scan-visible.
+ */
+function regexLiteralCanStart(output, index) {
+  let cursor = index - 1;
+  while (cursor >= 0 && /\s/.test(output[cursor])) cursor -= 1;
+  if (cursor < 0) return true;
+  const prev = output[cursor];
+  if (/[A-Za-z0-9_$]/.test(prev)) {
+    let start = cursor;
+    while (start > 0 && /[A-Za-z0-9_$]/.test(output[start - 1])) start -= 1;
+    const word = output.slice(start, cursor + 1).join("");
+    // `}` ends a block (regex allowed) and is rare before division.
+    return REGEX_PRECEDING_KEYWORDS.has(word);
+  }
+  if (prev === ")" || prev === "]") return false;
+  if (prev === "}" ) return true;
+  if (prev === "+" || prev === "-") return output[cursor - 1] !== prev;
+  return "(,=:[!&|?{};~^%*<>".includes(prev);
+}
+
+/**
+ * If a regex literal starts at `start`, returns the index of its last flag
+ * character; otherwise returns -1. Handles escapes and `[...]` classes.
+ * A regex literal cannot span lines, so a newline means "not a regex".
+ */
+function readRegexLiteralEnd(text, start) {
+  let inClass = false;
+  for (let cursor = start + 1; cursor < text.length; cursor += 1) {
+    const char = text[cursor];
+    if (char === "\n" || char === "\r") return -1;
+    if (char === "\\") {
+      cursor += 1;
+      if (text[cursor] === "\n" || text[cursor] === "\r") return -1;
+      continue;
+    }
+    if (inClass) {
+      if (char === "]") inClass = false;
+      continue;
+    }
+    if (char === "[") {
+      inClass = true;
+      continue;
+    }
+    if (char === "/") {
+      let end = cursor;
+      while (/[A-Za-z]/.test(text[end + 1] ?? "")) end += 1;
+      return end;
+    }
+  }
+  return -1;
+}
+
 /** Removes only comments valid for the current source language. */
 function lexSource(text, relativePath) {
   const syntax = sourceSyntax(relativePath);
@@ -197,6 +263,7 @@ function lexSource(text, relativePath) {
   // collapse astral characters into one element and shift every later range.
   const output = text.split("");
   const allowMarkerLines = new Set();
+  const jsTs = syntax.slash && isJsTsPath(relativePath);
   let lineStart = 0;
   let quote = null;
   let block = null;
@@ -314,6 +381,21 @@ function lexSource(text, relativePath) {
         pendingShellHereDocs.push(header);
         lineStart = text.lastIndexOf("\n", header.endIndex) + 1;
         index = header.endIndex;
+        continue;
+      }
+    }
+    if (
+      jsTs &&
+      char === "/" &&
+      text[index + 1] !== "/" &&
+      text[index + 1] !== "*" &&
+      regexLiteralCanStart(output, index)
+    ) {
+      // Skip over the literal without changing it: its body stays scan-visible,
+      // but quotes, backticks, and slashes inside it must not start strings or comments.
+      const regexEnd = readRegexLiteralEnd(text, index);
+      if (regexEnd !== -1) {
+        index = regexEnd;
         continue;
       }
     }

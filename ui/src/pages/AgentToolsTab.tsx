@@ -1,16 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HelpCircle, PackageCheck } from "lucide-react";
-import type {
-  AgentDetail as AgentDetailRecord,
-  ToolCatalogEntry,
-  ToolConnection,
-  ToolPolicy,
+import {
+  policyGovernsAgent,
+  type AgentDetail as AgentDetailRecord,
+  type ConnectionGrant,
+  type ToolCatalogEntry,
+  type ToolConnectionPermissionsView,
 } from "@paperclipai/shared";
+
+export { policyGovernsAgent };
 import { Link } from "@/lib/router";
 import { queryKeys } from "../lib/queryKeys";
+import { toolCatalogQuery } from "../lib/tools-queries";
 import { toolsApi } from "../api/tools";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
+import { GithubIcon } from "@/components/icons/github-icon";
 import { InlineBanner } from "@/components/InlineBanner";
 import { EnforcementBanner } from "../components/EnforcementBanner";
 import {
@@ -22,34 +28,114 @@ import {
 import { cn } from "../lib/utils";
 import { brandChipBadge } from "../lib/status-colors";
 import { installPayload, installStateFrom, isAgentInstalled, INSTALLED_HINT } from "../lib/tool-installs";
+import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
+import { dedicatedGitHubIdentityFor } from "@/lib/dedicated-github-identity";
 
-/** Normalize a selector value (string or string[]) into a flat string list. */
-function selectorStringList(value: unknown): string[] {
-  if (typeof value === "string") return value.trim() ? [value.trim()] : [];
-  if (Array.isArray(value)) {
-    return value.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
-  }
-  return [];
+function isGitHubConnection(connection: ToolConnectionPermissionsView): boolean {
+  return (connection.config?.sourceTemplateKey ?? connection.transportConfig?.sourceTemplateKey) === "github";
 }
 
-/**
- * A policy governs this agent's allow list when it either explicitly names the
- * agent, or carries no agent/actor restriction that would exclude agents. This
- * mirrors how the tool gateway evaluates selectors server-side.
- */
-export function policyGovernsAgent(policy: ToolPolicy, agentId: string): boolean {
-  const selectors = (policy.selectors ?? {}) as Record<string, unknown>;
-  const agentIds = [
-    ...selectorStringList(selectors.agentId),
-    ...selectorStringList(selectors.agentIds),
-  ];
-  if (agentIds.length > 0) return agentIds.includes(agentId);
-  const actorTypes = [
-    ...selectorStringList(selectors.actorType),
-    ...selectorStringList(selectors.actorTypes),
-  ];
-  if (actorTypes.length > 0 && !actorTypes.includes("agent")) return false;
-  return true;
+function isEligibleGitHubIdentityConnection(connection: ToolConnectionPermissionsView, agentId: string): boolean {
+  return isGitHubConnection(connection)
+    && connection.enabled
+    && connection.status === "active"
+    && (connection.credentialPolicy === "per_agent" || isAgentInstalled(installStateFrom(connection.installs), agentId));
+}
+
+function GitHubIdentitySection({
+  agentName,
+  dedicatedIdentity,
+  sharedIdentity = false,
+  personalIdentity,
+  loading,
+  loadError,
+  onRetry,
+}: {
+  agentName: string;
+  dedicatedIdentity: { connection: ToolConnectionPermissionsView; grant: ConnectionGrant } | null;
+  sharedIdentity?: boolean;
+  personalIdentity: { connection: ToolConnectionPermissionsView; grant: ConnectionGrant } | null;
+  loading: boolean;
+  loadError: boolean;
+  onRetry: () => void;
+}) {
+  const dedicatedLogin = dedicatedIdentity?.grant.providerTenant?.github?.login;
+  const personalLogin = personalIdentity?.grant.providerTenant?.github?.login;
+
+  return (
+    <section className="rounded-lg border border-border bg-card">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-3 py-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <div className="rounded-md border border-border bg-muted/40 p-2 text-foreground">
+            <GithubIcon className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-sm font-semibold text-foreground">GitHub identity</h3>
+            {loading ? (
+              <p className="mt-0.5 text-xs text-muted-foreground">Checking GitHub identity…</p>
+            ) : loadError ? (
+              <>
+                <p className="mt-0.5 text-sm font-medium text-foreground">Could not load GitHub identity</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Paperclip could not verify this agent&apos;s current connection. Your existing setup was not changed.
+                </p>
+              </>
+            ) : dedicatedIdentity ? (
+              <>
+                <p className="mt-0.5 text-sm font-medium text-foreground">
+                  {dedicatedLogin ? `@${dedicatedLogin}` : "Dedicated GitHub account"}
+                </p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {sharedIdentity
+                    ? `Shared by the agents picked for ${dedicatedIdentity.connection.name}.`
+                    : `Used only by ${agentName}.`} This dedicated connection takes precedence over the responsible person&apos;s GitHub.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="mt-0.5 text-sm font-medium text-foreground">Use responsible person&apos;s GitHub</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  At run start, Paperclip uses the personal GitHub connection of the person responsible for the task.
+                </p>
+                {personalIdentity ? (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Your account is connected{personalLogin ? ` as @${personalLogin}` : ""}.
+                  </p>
+                ) : null}
+              </>
+            )}
+          </div>
+        </div>
+
+        {!loading ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {loadError ? (
+              <Button variant="outline" size="sm" onClick={onRetry}>Retry</Button>
+            ) : dedicatedIdentity ? (
+              <Button variant="outline" size="sm" asChild>
+                <Link to={`/apps/${dedicatedIdentity.connection.id}/permissions`}>Manage GitHub identity</Link>
+              </Button>
+            ) : (
+              <>
+                {personalIdentity ? (
+                  <Button variant="outline" size="sm" asChild>
+                    <Link to={`/apps/${personalIdentity.connection.id}/permissions`}>Manage my GitHub</Link>
+                  </Button>
+                ) : (
+                  <Button size="sm" asChild>
+                    <Link to="/apps/connect?source=github">Connect my GitHub</Link>
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" asChild>
+                  <Link to="/apps/connect?source=github">Use a dedicated account</Link>
+                </Button>
+              </>
+            )}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
 }
 
 export function mergeInstallDraft(
@@ -81,7 +167,7 @@ function InstalledAppsSection({
 }: {
   agentId: string;
   agentName: string;
-  connections: ToolConnection[];
+  connections: ToolConnectionPermissionsView[];
   draft: Record<string, boolean>;
   permittedConnectionIds: Set<string>;
   pendingConnectionId: string | null;
@@ -130,7 +216,7 @@ function InstalledAppsSection({
                     />
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-foreground">{connection.name}</span>
+                        <span className={cn("truncate text-sm font-medium text-foreground", ANALYTICS_MASK_CLASS)}>{connection.name}</span>
                         <InstallBadge installed={checked} installedForAll={installedForAll} permitted={permitted} />
                         {rowPending ? <span className="text-xs text-muted-foreground">Saving...</span> : null}
                       </span>
@@ -235,20 +321,52 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
 
   const effective = useQuery({
     queryKey: queryKeys.tools.effectiveProfilesForAgent(companyId, agent.id),
-    queryFn: () => toolsApi.getEffectiveProfilesForAgent(companyId, agent.id),
+    queryFn: ({ signal }) => toolsApi.getEffectiveProfilesForAgent(companyId, agent.id, { signal }),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
   const connectionsQuery = useQuery({
-    queryKey: queryKeys.tools.connections(companyId),
-    queryFn: () => toolsApi.listConnections(companyId),
+    queryKey: [...queryKeys.tools.connections(companyId), "permissions"],
+    queryFn: ({ signal }) => toolsApi.listConnections(companyId, { view: "permissions", signal }),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
   const policiesQuery = useQuery({
-    queryKey: queryKeys.tools.policies(companyId),
-    queryFn: () => toolsApi.listPolicies(companyId),
+    queryKey: [...queryKeys.tools.policies(companyId), { agentId: agent.id }],
+    queryFn: ({ signal }) => toolsApi.listPolicies(companyId, { agentId: agent.id, signal }),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
   });
 
   const connectionList = connectionsQuery.data?.connections ?? [];
+  const eligibleGitHubConnections = useMemo(
+    () => connectionList.filter((connection) => isEligibleGitHubIdentityConnection(connection, agent.id)),
+    [agent.id, connectionList],
+  );
+  const githubGrantQueries = useQueries({
+    queries: eligibleGitHubConnections.map((connection) => ({
+      queryKey: queryKeys.tools.connectionGrants(connection.id),
+      queryFn: ({ signal }) => toolsApi.listConnectionGrants(connection.id, { signal }),
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+    })),
+  });
+  const githubIdentityRows = eligibleGitHubConnections.flatMap((connection, index) =>
+    (githubGrantQueries[index]?.data?.grants ?? []).map((grant) => ({
+      connection,
+      grant,
+      currentUserId: githubGrantQueries[index]?.data?.currentUserId,
+      dedicatedAgentIds: githubGrantQueries[index]?.data?.dedicatedAgentIds ?? [],
+    })),
+  );
+  const { row: dedicatedGitHubIdentity, shared: sharedGitHubIdentity } = dedicatedGitHubIdentityFor(githubIdentityRows, agent.id);
+  const personalGitHubIdentity = githubIdentityRows.find(({ grant, currentUserId }) => (
+    grant.kind === "user"
+    && grant.subjectUserId === currentUserId
+    && grant.status === "active"
+  )) ?? null;
   const connectionInstallSignature = useMemo(
     () =>
       connectionList
@@ -264,7 +382,7 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
   );
 
   const syncInstall = useMutation({
-    mutationFn: ({ connection, installed }: { connection: ToolConnection; installed: boolean }) => {
+    mutationFn: ({ connection, installed }: { connection: ToolConnectionPermissionsView; installed: boolean }) => {
       const nextState = installStateFrom(connection.installs);
       if (!nextState.onAll) {
         if (installed) nextState.agentIds.add(agent.id);
@@ -284,6 +402,7 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.tools.connections(companyId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.tools.effectiveProfilesForAgent(companyId, agent.id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.tools.testAgentAccessesForConnection(variables.connection.id) }),
       ]);
     },
     onError: (_error, variables) => {
@@ -349,11 +468,7 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
   // "Denied tools (suppressed)" we need the full company catalog, which is only
   // exposed per-connection — same aggregation the Applications tab uses.
   const catalogQueries = useQueries({
-    queries: connectionList.map((connection) => ({
-      queryKey: queryKeys.tools.catalog(connection.id),
-      queryFn: () => toolsApi.listCatalog(connection.id),
-      staleTime: 60_000,
-    })),
+    queries: connectionList.map((connection) => toolCatalogQuery(connection.id)),
   });
 
   const connectionNameById = useMemo(() => {
@@ -410,7 +525,7 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
   const governingPolicies = useMemo(() => {
     const policies = policiesQuery.data?.policies ?? [];
     return policies
-      .map((policy, index) => ({ policy, order: index + 1 }))
+      .map((policy, index) => ({ policy, order: policy.order ?? index + 1 }))
       .filter(({ policy }) => policy.enabled && policyGovernsAgent(policy, agent.id));
   }, [policiesQuery.data?.policies, agent.id]);
 
@@ -422,7 +537,6 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
     return <ToolsErrorState error={effective.error} onRetry={() => effective.refetch()} />;
   }
 
-  const policiesHref = "/apps/advanced/policies";
   const profilesHref = "/apps/advanced/profiles";
 
   return (
@@ -441,6 +555,21 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
         }
       />
 
+      <GitHubIdentitySection
+        agentName={agent.name}
+        dedicatedIdentity={dedicatedGitHubIdentity}
+        sharedIdentity={sharedGitHubIdentity}
+        personalIdentity={personalGitHubIdentity}
+        loading={connectionsQuery.isLoading || githubGrantQueries.some((query) => query.isLoading)}
+        loadError={connectionsQuery.isError || githubGrantQueries.some((query) => query.isError)}
+        onRetry={() => {
+          if (connectionsQuery.isError) void connectionsQuery.refetch();
+          for (const query of githubGrantQueries) {
+            if (query.isError) void query.refetch();
+          }
+        }}
+      />
+
       <InstalledAppsSection
         agentId={agent.id}
         agentName={agent.name}
@@ -450,16 +579,16 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
         pendingConnectionId={syncInstall.isPending ? syncInstall.variables?.connection.id ?? null : null}
         saving={syncInstall.isPending}
         unsaved={hasInstallUnsavedChanges}
-        error={syncInstall.isError && hasInstallUnsavedChanges}
+        error={syncInstall.isError && hasInstallUnsavedChanges} // query-error-ok: syncInstall is a save mutation result, not a query read
         onChange={(connectionId, installed) => {
           failedInstallDraftRef.current = null;
           setInstallDraft((current) => ({ ...current, [connectionId]: installed }));
         }}
       />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
         {/* Allowed tools table */}
-        <div className="lg:col-span-2">
+        <div className="min-w-0 lg:col-span-2">
           <div className="rounded-lg border border-border">
             <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
               <h3 className="text-sm font-semibold text-foreground">Allowed tools</h3>
@@ -472,7 +601,8 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
                 No tools are allowed for this agent. Bind a tool profile to grant access.
               </p>
             ) : (
-              <table className="w-full text-sm">
+              <div className="max-w-full overflow-x-auto">
+                <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
                     <th className="px-3 py-2 font-medium">Tool</th>
@@ -500,13 +630,14 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
                       <td className="px-3 py-2">
                         <RiskBadge risk={tool.riskLevel} />
                       </td>
-                      <td className="px-3 py-2 text-xs text-muted-foreground">
+                      <td className={cn("px-3 py-2 text-xs text-muted-foreground", ANALYTICS_MASK_CLASS)}>
                         {connectionNameById.get(tool.connectionId) ?? "—"}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
         </div>
@@ -574,13 +705,12 @@ export function AgentToolsTab({ agent, companyId }: { agent: AgentDetailRecord; 
                 governingPolicies.map(({ policy, order }) => (
                   <div key={policy.id} className="rounded-md border border-border/70 px-2.5 py-2">
                     <div className="flex items-center justify-between gap-2">
-                      <Link
-                        to={policiesHref}
-                        className="truncate text-xs font-medium text-primary hover:underline"
+                      <span
+                        className="truncate text-xs font-medium text-foreground"
                         title={`Policy #${order}: ${policy.name}`}
                       >
                         #{order} {policy.name}
-                      </Link>
+                      </span>
                       <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-(length:--text-nano) uppercase text-muted-foreground">
                         {POLICY_EFFECT_LABEL[policy.policyType] ?? policy.policyType}
                       </span>

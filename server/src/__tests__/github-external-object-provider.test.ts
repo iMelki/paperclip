@@ -18,7 +18,7 @@ async function resolveIssue(body: Record<string, unknown>) {
   const fetch = vi.fn(async () => new Response(JSON.stringify(body), {
     status: 200, headers: { "content-type": "application/json", etag: '"etag-1"' },
   }));
-  const provider = createGitHubExternalObjectProvider({} as never, { fetch, tokenProvider: null });
+  const provider = createGitHubExternalObjectProvider({} as never, { fetch, tokenProvider: () => null });
   const resolver = provider.resolvers.find(entry => entry.objectType === "issue")!;
   return resolver.resolve({ companyId: "00000000-0000-4000-8000-000000000001", object: issueObject() });
 }
@@ -32,12 +32,12 @@ describe("GitHub issue snapshot data for the Project mirror", () => {
   it("drops a node id that is not a safe identifier", async () => {
     const result = await resolveIssue({ state: "open", title: "Synthetic title", node_id: "bad id!", updated_at: "2026-01-01T00:00:00Z" });
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.snapshot.data).not.toHaveProperty("nodeId");
+    if (result.ok && !result.notModified) expect(result.snapshot.data).not.toHaveProperty("nodeId");
   });
 
   it("omits the title when GitHub returns none", async () => {
     const result = await resolveIssue({ state: "closed", state_reason: "completed", node_id: "I_kwDOSynthetic", updated_at: "2026-01-01T00:00:00Z" });
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.snapshot.data).not.toHaveProperty("issueTitle");
+    if (result.ok && !result.notModified) expect(result.snapshot.data).not.toHaveProperty("issueTitle");
   });
 });

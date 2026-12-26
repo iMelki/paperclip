@@ -298,6 +298,31 @@ export function readHeadTrackedFiles({ repoRoot, git = runGit }) {
   ));
 }
 
+/**
+ * An update to an existing remote branch only sends the commits after the
+ * remote tip, so its exact test baseline is that tip. Use it only when the
+ * remote tip is non-zero, resolves to a local commit, and is an ancestor of
+ * the pushed commit. New branches, unresolved tips, and non-fast-forward
+ * updates keep the advertised refs/heads/dev baseline.
+ */
+function resolveExistingBranchBaseline({ repoRoot, update, git }) {
+  const remoteOid = update.remoteOid;
+  if (ZERO_OID_PATTERN.test(remoteOid)) return null;
+  try {
+    git(repoRoot, ["cat-file", "-e", `${remoteOid}^{commit}`]);
+  } catch (error) {
+    if (error instanceof PrePushIntegrityError && error.exitCode !== undefined) return null;
+    throw error;
+  }
+  try {
+    git(repoRoot, ["merge-base", "--is-ancestor", remoteOid, update.localOid]);
+  } catch (error) {
+    if (error instanceof PrePushIntegrityError && error.exitCode === 1) return null;
+    throw error;
+  }
+  return remoteOid;
+}
+
 export function resolveOutgoingChangedFiles({
   repoRoot,
   remoteName,
@@ -318,6 +343,7 @@ export function resolveOutgoingChangedFiles({
       remoteRef: update.remoteRef,
       git,
     });
+    const baselineOid = resolveExistingBranchBaseline({ repoRoot, update, git }) ?? remoteDevOid;
     const output = git(
       repoRoot,
       [
@@ -326,7 +352,7 @@ export function resolveOutgoingChangedFiles({
         "-z",
         "--no-renames",
         "--diff-filter=ACDMRTUXB",
-        remoteDevOid,
+        baselineOid,
         update.localOid,
         "--",
       ],

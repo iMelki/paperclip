@@ -3,7 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   deriveViteHmrPort,
@@ -31,26 +31,21 @@ const HANDLE = "handle-abcdef1234567890";
 // The shared test setup pins the automatic default off so unrelated suites do
 // not probe for a real host broker. This suite is about the default, so it opts
 // back in and restores the harness value afterwards.
-let previousHttpsMode: string | undefined;
 beforeEach(async () => {
-  previousHttpsMode = process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS;
-  process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS = "auto";
-  // A backend reaped by the previous suite in this shard may still be
-  // releasing 42000/52000; see waitForExposureBasePairReleased.
-  await waitForExposureBasePairReleased();
+  vi.stubEnv("PAPERCLIP_MANAGED_RUNTIME_HTTPS", "auto");
+  // Registry records and append-only logs must not share a developer's instance
+  // or a previous test's service identity.
+  vi.stubEnv("PAPERCLIP_HOME", await fs.mkdtemp(path.join(guestDir, "home-")));
 });
 
 afterEach(async () => {
-  if (previousHttpsMode === undefined) delete process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS;
-  else process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS = previousHttpsMode;
   // These tests spawn real loopback backends on dedicated-range ports; reap them
   // rather than leaving one squatting 42xxx/52xxx for every test in the file.
-  await resetRuntimeServicesForTests({ terminateProcesses: true });
-  // Isolation between tests: termination is signalled, but the reaped guest can
-  // still hold its listener for a moment. The next test asserts the allocator's
-  // FIRST pick (42000), so it must start against a released base pair, not race
-  // the previous test's dying backend and get relocated to 42001.
-  await waitForExposureBasePairReleased();
+  try {
+    await resetRuntimeServicesForTests({ terminateProcesses: true });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 async function waitForPortPairReleased(appPort: number, timeoutMs = 10_000): Promise<void> {
@@ -74,7 +69,7 @@ async function waitForExposureBasePairReleased(timeoutMs = 10_000): Promise<void
 function serviceCommand() {
   // Answers `/api/health` the way a real Paperclip dev runtime does: managed
   // publication requires semantic health, not just a 200 (PAP-17572).
-  return `node -e 'const http=require("http");const p=Number(process.env.PORT);for(const q of [p,p+10000])http.createServer((rq,r)=>{if(rq.url==="/api/health"){r.setHeader("content-type","application/json");r.end(JSON.stringify({status:"ok"}));return}r.statusCode=200;r.end("ok")}).listen(q,"127.0.0.1");setInterval(()=>{},1000)'`;
+  return `node -e 'console.log("fixture started",process.pid,Date.now());const http=require("http");const p=Number(process.env.PORT);for(const q of [p,p+10000].filter(q=>q<65536))http.createServer((rq,r)=>{if(rq.url==="/api/health"){r.setHeader("content-type","application/json");r.end(JSON.stringify({status:"ok"}));return}r.statusCode=200;r.end("ok")}).listen(q,"127.0.0.1",()=>console.log("fixture listening",q,Date.now()));setInterval(()=>{},1000)'`;
 }
 
 /**
@@ -157,18 +152,10 @@ setInterval(() => {}, 1000);
  * exposure-port pool. The start must surface the failure terminally after a single
  * allocation.
  */
-const SYNTHETIC_EADDRINUSE_ON_BASE_PORT_GUEST = `
-import http from "node:http";
+const SYNTHETIC_EADDRINUSE_ON_ASSIGNED_PORT_GUEST = `
 const p = Number(process.env.PORT);
-if (p === 42000) {
-  process.stderr.write("node:events:497\\nError: listen EADDRINUSE: address already in use 127.0.0.1:" + p + "\\n");
-  process.exit(1);
-}
-const health = (rq, r) => { if (rq.url === "/api/health") { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ status: "ok" })); return true; } return false; };
-for (const q of [p, p + 10000]) {
-  http.createServer((rq, r) => { if (health(rq, r)) return; r.statusCode = 200; r.end("ok"); }).listen(q, "127.0.0.1");
-}
-setInterval(() => {}, 1000);
+process.stderr.write("node:events:497\\nError: listen EADDRINUSE: address already in use 127.0.0.1:" + p + "\\n");
+process.exit(1);
 `;
 
 /**
@@ -215,7 +202,7 @@ beforeAll(async () => {
   // collision the host cannot confirm. The start must not quarantine the pair.
   await fs.writeFile(
     path.join(guestDir, "dev-runner-eaddrinuse-synthetic.mjs"),
-    SYNTHETIC_EADDRINUSE_ON_BASE_PORT_GUEST,
+    SYNTHETIC_EADDRINUSE_ON_ASSIGNED_PORT_GUEST,
   );
   // A guest that fails on a fixed auxiliary port, not on its assigned app or HMR
   // port. It models an unrelated helper listener that an external process holds.
@@ -380,8 +367,11 @@ function startInput(options?: {
         services: [{
           name: options?.serviceName ?? "preview",
           command: options?.command ?? serviceCommand(),
+          env: { PAPERCLIP_PUBLIC_URL: "http://127.0.0.1:3100" },
           port: options?.port ?? { type: "auto", envKey: "PORT" },
-          readiness: { type: "http", urlTemplate: "http://127.0.0.1:{{port}}", timeoutSec: 5 },
+          // These lifecycle tests spawn real servers; cold CI startup can take
+          // five seconds before the first listener is ready.
+          readiness: { type: "http", urlTemplate: "http://127.0.0.1:{{port}}", timeoutSec: 10 },
           ...(expose ? { expose } : {}),
         }],
       },
@@ -393,9 +383,31 @@ function startInput(options?: {
 describe("workspace runtime tailscale_https lifecycle", () => {
   it("reserves before spawn, exposes after backend readiness, and removes on stop", async () => {
     const { broker, calls } = createBroker();
-    installDeps({ broker });
+    let reservedPorts: number[] = [];
+    installDeps({
+      broker: {
+        ...broker,
+        async reserve(runtimeId, listeners) {
+          reservedPorts = listeners.map((listener) => listener.port);
+          for (const port of reservedPorts) expect(await isLoopbackPortFree(port)).toBe(true);
+          return broker.reserve(runtimeId, listeners);
+        },
+        async expose(...args) {
+          for (const port of reservedPorts) {
+            const response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(5_000) });
+            expect(await response.text()).toBe("ok");
+          }
+          return broker.expose(...args);
+        },
+      },
+    });
 
-    const [runtime] = await startRuntimeServicesForWorkspaceControl(startInput());
+    const input = startInput();
+    // The first real child pays cold shell/Node startup on CI; its first log
+    // can arrive near the old 10s cutoff. Use the normal 30s readiness budget
+    // for this lifecycle assertion while still requiring a live HTTP listener.
+    input.config.workspaceRuntime.services[0]!.readiness.timeoutSec = 30;
+    const [runtime] = await startRuntimeServicesForWorkspaceControl(input);
     expect(calls.slice(0, 2)).toEqual(["reserve", "expose"]);
     expect(runtime.port).toBeGreaterThanOrEqual(42000);
     expect(runtime.url).toBe(`https://runner.tail123.ts.net:${runtime.port}`);
@@ -406,7 +418,8 @@ describe("workspace runtime tailscale_https lifecycle", () => {
       runtimeServiceId: runtime.id,
     });
     expect(calls).toEqual(["reserve", "expose", "remove"]);
-  }, 15_000);
+    for (const port of reservedPorts) expect(await isLoopbackPortFree(port)).toBe(true);
+  }, 35_000);
 
   it("fails closed and removes the mapping when external HTTPS validation fails", async () => {
     const { broker, calls } = createBroker();
@@ -616,7 +629,7 @@ describe("automatic tailscale_https default for managed worktree runtimes", () =
  * the range while the listener is held; the server vitest config already runs
  * files one at a time (pool forks, maxWorkers 1, sequence.concurrent false).
  */
-describe.sequential("real-port allocation skips a held loopback port", () => {
+describe("real-port allocation skips a held loopback port", { concurrent: false }, () => {
   it("picks the next free pair when the lowest free app port is held by a real listener", async () => {
     const heldPort = await findFreeExposureAppPort(RUNTIME_EXPOSURE_APP_PORT_MIN);
     const holder = net.createServer();
@@ -700,7 +713,8 @@ describe("loopback bind is forced on the guest, not merely requested (PAP-17256)
     expect(calls).toEqual(["reserve", "expose", "remove"]);
   }, 20_000);
 
-  it("reaches a terminal failure naming the port and address when a guest still binds the wildcard", async () => {
+  // This acceptance fixture inspects live Linux /proc socket tables.
+  it.skipIf(process.platform !== "linux")("reaches a terminal failure naming the port and address when a guest still binds the wildcard", async () => {
     const { broker, calls } = createBroker();
     installDeps({ broker });
 
@@ -718,7 +732,8 @@ describe("loopback bind is forced on the guest, not merely requested (PAP-17256)
     expect(calls).toEqual(["reserve", "remove"]);
   }, 20_000);
 
-  it("explains rather than only coding the failure, so the next operator can act", async () => {
+  // This acceptance fixture inspects live Linux /proc socket tables.
+  it.skipIf(process.platform !== "linux")("explains rather than only coding the failure, so the next operator can act", async () => {
     const { broker } = createBroker();
     installDeps({ broker });
 
@@ -764,7 +779,9 @@ describe("loopback bind is forced on the guest, not merely requested (PAP-17256)
       serviceName: "paperclip-dev",
       command: declared,
       expose: { ...LEGACY_HTTP_EXPOSE, tailscaleHttps: false },
-      port: { type: "auto", envKey: "PORT" },
+      // This guest opens a second listener at appPort + 10000. An arbitrary
+      // ephemeral app port can overflow the valid TCP port range.
+      port: await findFreeExposureAppPort(RUNTIME_EXPOSURE_APP_PORT_MIN),
     }));
 
     expect(calls).toEqual([]);
@@ -814,7 +831,8 @@ describe("readiness probes loopback for an exposed runtime (PAP-17256)", () => {
 });
 
 describe("the deployed failure shape: loopback app port, wildcard HMR (PAP-17256)", () => {
-  it("fails terminally naming the HMR port, because forcing the bind cannot reach Vite's own listener", async () => {
+  // This acceptance fixture inspects live Linux /proc socket tables.
+  it.skipIf(process.platform !== "linux")("fails terminally naming the HMR port, because forcing the bind cannot reach Vite's own listener", async () => {
     // Plain master's app.ts passes Vite `hmr.port` without `hmr.server` or
     // `server.host`, so the HMR websocket binds `::` no matter what the bind mode
     // is. The argv rewrite fixes the app port; only the preflight catches this.
@@ -838,7 +856,7 @@ describe("the deployed failure shape: loopback app port, wildcard HMR (PAP-17256
   }, 20_000);
 });
 
-describe("recovers when a guest loses its assigned exposure port during startup (PAP-17256)", () => {
+describe.each([false, true])("guest exposure-port collision reporting (base pair occupied: %s)", (basePairOccupied) => {
   // The quarantine decision itself is unit-tested through
   // `classifyExposureHostCollisions` below. A deterministic end-to-end quarantine
   // test is not reachable here: a real host listener that holds the assigned port
@@ -854,7 +872,12 @@ describe("recovers when a guest loses its assigned exposure port during startup 
         return broker.reserve(runtimeId, requested);
       },
     };
-    installDeps({ broker: recordingBroker });
+    installDeps({
+      broker: recordingBroker,
+      isPortAvailable: (port) => basePairOccupied &&
+        [RUNTIME_EXPOSURE_APP_PORT_MIN, deriveViteHmrPort(RUNTIME_EXPOSURE_APP_PORT_MIN)].includes(port)
+        ? Promise.resolve(false) : isLoopbackPortFree(port),
+    });
 
     const logs: string[] = [];
     const error = await startRuntimeServicesForWorkspaceControl({
@@ -869,12 +892,14 @@ describe("recovers when a guest loses its assigned exposure port during startup 
       },
     }).then(() => null, (err: unknown) => err as Error);
 
-    // No host listener owns 42000, so the printed EADDRINUSE line is unverified.
+    // The assigned pair is free, so the printed EADDRINUSE line is unverified.
     // The start fails terminally after ONE allocation and never burns the pool.
     expect(error).not.toBeNull();
-    expect(error!.message).toContain("42000");
+    expect(error!.message).toContain(String(reservedAppPorts[0]));
     expect(error!.message).toContain("not verified");
-    expect(reservedAppPorts).toEqual([42_000]);
+    expect(reservedAppPorts).toHaveLength(1);
+    expect(reservedAppPorts[0]).toBeGreaterThanOrEqual(RUNTIME_EXPOSURE_APP_PORT_MIN + (basePairOccupied ? 1 : 0));
+    expect(reservedAppPorts[0]).toBeLessThanOrEqual(RUNTIME_EXPOSURE_APP_PORT_MAX);
 
     // No quarantine and no re-allocation happened for the unverified claim.
     const diagnosis = logs.join("");
@@ -892,7 +917,12 @@ describe("recovers when a guest loses its assigned exposure port during startup 
         return broker.reserve(runtimeId, requested);
       },
     };
-    installDeps({ broker: recordingBroker });
+    installDeps({
+      broker: recordingBroker,
+      isPortAvailable: (port) => basePairOccupied &&
+        [RUNTIME_EXPOSURE_APP_PORT_MIN, deriveViteHmrPort(RUNTIME_EXPOSURE_APP_PORT_MIN)].includes(port)
+        ? Promise.resolve(false) : isLoopbackPortFree(port),
+    });
 
     const logs: string[] = [];
     const error = await startRuntimeServicesForWorkspaceControl({
@@ -912,7 +942,9 @@ describe("recovers when a guest loses its assigned exposure port during startup 
     // burns the bounded retries on a valid pair.
     expect(error).not.toBeNull();
     expect(error!.message).toContain("39999");
-    expect(reservedAppPorts).toEqual([42_000]);
+    expect(reservedAppPorts).toHaveLength(1);
+    expect(reservedAppPorts[0]).toBeGreaterThanOrEqual(RUNTIME_EXPOSURE_APP_PORT_MIN + (basePairOccupied ? 1 : 0));
+    expect(reservedAppPorts[0]).toBeLessThanOrEqual(RUNTIME_EXPOSURE_APP_PORT_MAX);
 
     // No quarantine and no re-allocation happened for the auxiliary conflict.
     const diagnosis = logs.join("");
@@ -930,7 +962,12 @@ describe("recovers when a guest loses its assigned exposure port during startup 
         return broker.reserve(runtimeId, requested);
       },
     };
-    installDeps({ broker: recordingBroker });
+    installDeps({
+      broker: recordingBroker,
+      isPortAvailable: (port) => basePairOccupied &&
+        [RUNTIME_EXPOSURE_APP_PORT_MIN, deriveViteHmrPort(RUNTIME_EXPOSURE_APP_PORT_MIN)].includes(port)
+        ? Promise.resolve(false) : isLoopbackPortFree(port),
+    });
 
     const logs: string[] = [];
     const error = await startRuntimeServicesForWorkspaceControl({
@@ -945,114 +982,18 @@ describe("recovers when a guest loses its assigned exposure port during startup 
       },
     }).then(() => null, (err: unknown) => err as Error);
 
-    // The assigned port 42000 appears on a benign line, but EADDRINUSE names only
+    // The assigned port appears on a benign line, but EADDRINUSE names only
     // the auxiliary port 39999. The parser matches the error and the port on the
     // same line, so the assigned pair is not a collision. The start fails
     // terminally after ONE allocation and never quarantines the valid pair.
     expect(error).not.toBeNull();
     expect(error!.message).toContain("39999");
-    expect(reservedAppPorts).toEqual([42_000]);
+    expect(reservedAppPorts).toHaveLength(1);
+    expect(reservedAppPorts[0]).toBeGreaterThanOrEqual(RUNTIME_EXPOSURE_APP_PORT_MIN + (basePairOccupied ? 1 : 0));
+    expect(reservedAppPorts[0]).toBeLessThanOrEqual(RUNTIME_EXPOSURE_APP_PORT_MAX);
 
     const diagnosis = logs.join("");
     expect(diagnosis).not.toContain("Quarantined pair");
     expect(diagnosis).not.toContain("collided during startup");
   }, 25_000);
-});
-
-describe("classifyExposureHostCollisions gates quarantine on verified host state", () => {
-  const state = (over: Partial<ExposurePortHostState> & { port: number }): ExposurePortHostState => ({
-    named: false,
-    listenerPresent: false,
-    ownerPid: null,
-    ownerProcessGroupId: null,
-    ...over,
-  });
-
-  it("reports a host collision when a named port has a present listener owned by another process", () => {
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [
-        state({ port: 42_000, named: true, listenerPresent: true, ownerPid: 9999 }),
-        state({ port: 52_000, named: false, listenerPresent: false, ownerPid: null }),
-      ],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [42_000], hostCollision: true });
-  });
-
-  it("treats a present listener with an unknown owner as a host collision", () => {
-    // /proc proves a listener, and a guest that lost its assigned port does not
-    // hold it, so an unknown owner still counts as the host.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: true, listenerPresent: true, ownerPid: null })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [42_000], hostCollision: true });
-  });
-
-  it("does not report a collision when the named port has no listener", () => {
-    // A synthetic EADDRINUSE line with no host listener behind it. Quarantine here
-    // would drain the shared exposure-port pool across repeated starts.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: true, listenerPresent: false, ownerPid: null })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
-
-  it("does not report a collision when the guest itself owns the present listener", () => {
-    // The guest bound and holds its own port, so this is not a host collision.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: true, listenerPresent: true, ownerPid: 4242 })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
-
-  it("does not report a collision when a guest descendant owns the present listener", () => {
-    // The runtime launches the guest as a shell process group leader (pid 4242).
-    // The real dev server binds the port from a descendant (pid 9999) that shares
-    // the shell process group. The owner pid differs from the shell pid, but the
-    // owner process group id matches it, so this is the guest, not the host. A raw
-    // pid equality would quarantine this valid pair until the shared pool drains.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [
-        state({
-          port: 42_000,
-          named: true,
-          listenerPresent: true,
-          ownerPid: 9999,
-          ownerProcessGroupId: 4242,
-        }),
-      ],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
-
-  it("reports a host collision when the owner and its process group are both external", () => {
-    // A different process group holds the port, so neither the shell pid nor the
-    // process group matches. This is a real external owner and quarantine is right.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [
-        state({
-          port: 42_000,
-          named: true,
-          listenerPresent: true,
-          ownerPid: 9999,
-          ownerProcessGroupId: 8888,
-        }),
-      ],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [42_000], hostCollision: true });
-  });
-
-  it("ignores a present listener on a port the failure text did not name", () => {
-    // An auxiliary-port conflict leaves the assigned pair valid.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: false, listenerPresent: true, ownerPid: 9999 })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
 });

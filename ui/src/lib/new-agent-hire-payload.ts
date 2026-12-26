@@ -31,9 +31,10 @@ export function buildNewAgentHirePayload(input: {
     return {
       name: name.trim(), role: effectiveRole, ...(title?.trim() ? { title: title.trim() } : {}),
       ...(reportsTo ? { reportsTo } : {}), ...(idempotencyKey ? { idempotencyKey } : {}),
-      pausedSetup: true, adapterType: "process", adapterConfig: {}, defaultEnvironmentId: null,
+      pausedSetup: true, adapterType: "process", adapterConfig: {} as Record<string, unknown>, defaultEnvironmentId: null,
       runtimeConfig: { heartbeat: { enabled: false, intervalSec: 0, wakeOnDemand: false, wakeOnAssignment: false, wakeOnOnDemand: false, wakeOnAutomation: false, maxConcurrentRuns: 1 } },
       permissions: { canCreateAgents: false, canCreateSkills: false, canAssignTasks: false }, budgetMonthlyCents: 0,
+      runner: undefined as CreateConfigValues["runner"] | undefined,
     };
   }
   return {
@@ -44,13 +45,12 @@ export function buildNewAgentHirePayload(input: {
     ...(reportsTo ? { reportsTo } : {}),
     ...(selectedSkillKeys.length > 0 ? { desiredSkills: selectedSkillKeys } : {}),
     adapterType: configValues.adapterType,
+    ...(configValues.runner ? { runner: configValues.runner } : {}),
     defaultEnvironmentId: configValues.defaultEnvironmentId ?? null,
     adapterConfig,
     runtimeConfig: buildNewAgentRuntimeConfig({
       heartbeatEnabled: configValues.heartbeatEnabled,
       intervalSec: configValues.intervalSec,
-      cheapModel: configValues.cheapModel,
-      cheapModelEnabled: configValues.cheapModelEnabled,
     }),
     budgetMonthlyCents: 0,
     ...(permissions ? { permissions } : {}),

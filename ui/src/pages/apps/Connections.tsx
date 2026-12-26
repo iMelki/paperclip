@@ -1,6 +1,9 @@
+import { uiStyle } from "@/lib/ui-refresh";
+import { connectionRemovalToast, GOOGLE_CONTENT_DELETION_NOTICE } from "@/features/connections/googleAccessRemoval";
+import { isGoogleWorkspaceConnectionConfig, isRetiredComposioConnection, RETIRED_COMPOSIO_MESSAGE } from "@paperclipai/shared";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AppWindow, Loader2, ShieldAlert, ShieldQuestion, Trash2 } from "lucide-react";
+import { AppWindow, Loader2, ShieldAlert, ShieldCheck, ShieldQuestion, Trash2 } from "lucide-react";
 import type {
   ToolApplication,
   ToolConnection,
@@ -16,6 +19,9 @@ import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useToast } from "@/context/ToastContext";
 import { queryKeys } from "@/lib/queryKeys";
 import { toolsApi } from "@/api/tools";
+import { accessApi } from "@/api/access";
+import { useQueryView } from "@/components/QueryView";
+import { buildCompanyUserProfileMap } from "@/lib/company-members";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -31,33 +37,47 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { timeAgo } from "@/lib/timeAgo";
 import { AppLogo } from "./AppLogo";
+import { ConnectionProvenanceChip } from "./ConnectionProvenanceChip";
 import {
+  appApplicationSourceSlug,
+  appDefinitionDarkLogoUrl,
   appDefinitionLogoUrl,
   appDefinitionName,
   appDefinitionSlug,
   type AppGalleryDisplayEntry,
 } from "./app-definition-display";
 import { useReviewCount } from "./useReviewCount";
-import { AdvancedToolsLink } from "./store-cards";
+import { connectionNameForCredentialPolicy, connectionTypeLabel, isConnectionAvailableToAgents } from "./connection-identity";
+import {
+  ConnectionOwnerIdentity,
+  connectionDisplayNameForOwner,
+  connectionOwnerProfile,
+  type ConnectionOwnerProfile,
+} from "./connection-owner";
+import { describeError } from "@/api/errors";
+import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 
 const BROWSE_HREF = "/apps";
 
 type StatusFilter = "all" | "attention";
 
 type AppStatus = {
-  label: "Healthy" | "Needs attention" | "Paused" | "Not connected";
+  label: "Healthy" | "Needs attention" | "Setup incomplete" | "Paused" | "Not connected" | "Retired";
   tone: "connected" | "attention" | "paused" | "not_connected";
 };
 
 type AppRow = {
   application: ToolApplication;
-  primaryConnection: ToolConnection | null;
-  connectionCount: number;
-  agentAvailableConnectionCount: number;
+  connection: ToolConnection | null;
+  displayName: string;
+  brandKey: string;
+  owner: ConnectionOwnerProfile | null;
+  remainingAgentAvailableConnectionCount: number;
   status: AppStatus;
   actionCount: number;
   lastUsedAt: Date | string | null;
   logoUrl?: string | null;
+  darkLogoUrl?: string | null;
 };
 
 /**
@@ -66,8 +86,15 @@ type AppRow = {
  * pill's `attention` tone and the row highlight are now the *same* predicate.
  */
 function statusFor(application: ToolApplication, connections: ToolConnection[]): AppStatus {
+  if (connections.some(isRetiredComposioConnection)) return { label: "Retired", tone: "attention" };
   if (connections.length === 0) {
     return { label: "Not connected", tone: "not_connected" };
+  }
+  if (connections.every((connection) => connection.status === "draft" && (connection.firstSignInPending === true || connection.authKind !== "oauth"))) {
+    return { label: "Setup incomplete", tone: "attention" };
+  }
+  if (connections.every((connection) => connection.status === "draft")) {
+    return { label: "Needs attention", tone: "attention" };
   }
   if (
     application.status === "disabled" ||
@@ -88,8 +115,8 @@ function rowNeedsAttention(row: AppRow): boolean {
 }
 
 const STATUS_CLASS: Record<AppStatus["tone"], string> = {
-  connected: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  attention: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  connected: uiStyle("border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300", "border-success/30 bg-success-surface text-success"),
+  attention: uiStyle("border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300", "border-warning/30 bg-warning-surface text-warning"),
   paused: "border-border bg-muted text-muted-foreground",
   not_connected: "border-border bg-background text-muted-foreground",
 };
@@ -98,7 +125,7 @@ export function Connections() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
-  const { selectedCompany, selectedCompanyId } = useCompany();
+  const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const reviewCount = useReviewCount();
   const [filter, setFilter] = useState<StatusFilter>("all");
@@ -106,16 +133,16 @@ export function Connections() {
     id: string;
     appName: string;
     remainingConnectionCount: number;
+    googleWorkspace: boolean;
   } | null>(null);
 
   useEffect(() => {
     setBreadcrumbs([
-      { label: selectedCompany?.name ?? "Organization", href: "/dashboard" },
-      { label: "Apps", href: "/apps" },
+      { label: "Plugins", href: "/apps" },
       { label: "Connections" },
     ]);
     return () => setBreadcrumbs([]);
-  }, [setBreadcrumbs, selectedCompany?.name]);
+  }, [setBreadcrumbs]);
 
   const galleryQuery = useQuery({
     queryKey: queryKeys.apps.gallery(selectedCompanyId ?? "__none__"),
@@ -137,27 +164,37 @@ export function Connections() {
     queryFn: () => toolsApi.listProfiles(selectedCompanyId!),
     enabled: !!selectedCompanyId,
   });
+  const userDirectoryQuery = useQuery({
+    queryKey: queryKeys.access.companyUserDirectory(selectedCompanyId ?? "__none__"),
+    queryFn: () => accessApi.listUserDirectory(selectedCompanyId!),
+    enabled: !!selectedCompanyId,
+  });
+  const galleryView = useQueryView(galleryQuery);
+  const applicationsView = useQueryView(applicationsQuery);
+  const connectionsView = useQueryView(connectionsQuery);
 
   const deleteConnection = useMutation({
-    mutationFn: (target: { id: string; appName: string; remainingConnectionCount: number }) =>
+    mutationFn: (target: {
+      id: string;
+      appName: string;
+      remainingConnectionCount: number;
+
+    }) =>
       toolsApi.archiveConnection(target.id),
-    onSuccess: (_connection, target) => {
+    onSuccess: (removed, target) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.tools.connections(selectedCompanyId!) });
       queryClient.invalidateQueries({ queryKey: queryKeys.tools.applications(selectedCompanyId!) });
       queryClient.invalidateQueries({ queryKey: queryKeys.apps.attention(selectedCompanyId!) });
-      pushToast({
-        title: "Connection deleted",
-        body: target.remainingConnectionCount > 0
-          ? `${target.appName} still has ${target.remainingConnectionCount} active ${target.remainingConnectionCount === 1 ? "connection" : "connections"} available to agents.`
-          : `${target.appName} is no longer available to agents. You can connect it again later.`,
-        tone: "success",
-      });
+      const body = target.remainingConnectionCount > 0
+        ? `${target.appName} still has ${target.remainingConnectionCount} active ${target.remainingConnectionCount === 1 ? "connection" : "connections"} available to agents.`
+        : `${target.appName} is no longer available to agents and its credentials are deleted. Connecting it again needs a new sign-in or key.`;
+      pushToast(connectionRemovalToast({ title: "Connection deleted", body, providerAccess: removed?.removal?.providerAccess, signInRemoval: removed?.removal?.signInRemoval }));
       setConnectionToDelete(null);
     },
     onError: (error) =>
       pushToast({
         title: "Couldn't delete the connection",
-        body: error instanceof Error ? error.message : "Please try again.",
+        body: describeError(error).body,
         tone: "error",
       }),
   });
@@ -197,40 +234,65 @@ export function Connections() {
     }
     return map;
   }, [connections]);
+  const userProfileById = useMemo(
+    () => buildCompanyUserProfileMap(userDirectoryQuery.data?.users),
+    [userDirectoryQuery.data],
+  );
 
   const rows = useMemo<AppRow[]>(() => {
-    return applications.map((application) => {
+    return applications.flatMap((application): AppRow[] => {
       const appConnections = connectionsByApplication.get(application.id) ?? [];
-      const primaryConnection = appConnections[0] ?? null;
-      const actionCount = appConnections.reduce(
-        (sum, connection) => sum + (actionCountByConnection.get(`app:${connection.id}`) ?? 0),
-        0,
-      );
-      const lastUsedAt = appConnections.reduce<Date | string | null>((latest, connection) => {
-        if (!connection.lastUsedAt) return latest;
-        if (!latest) return connection.lastUsedAt;
-        return new Date(connection.lastUsedAt).getTime() > new Date(latest).getTime()
-          ? connection.lastUsedAt
-          : latest;
-      }, null);
-      const galleryEntry = application.applicationKey
-        ? logoByKey.get(application.applicationKey)
-        : undefined;
-      return {
-        application,
-        primaryConnection,
-        connectionCount: appConnections.length,
-        agentAvailableConnectionCount: appConnections.filter(
-          (connection) => connection.status === "active" && connection.enabled,
-        ).length,
-        status: statusFor(application, appConnections),
-        actionCount,
-        lastUsedAt,
-        logoUrl: appDefinitionLogoUrl(galleryEntry) ??
-          appDefinitionLogoUrl(logoByName.get(application.name.toLowerCase())),
-      };
+      const appSourceSlug = appApplicationSourceSlug(application);
+      const resolvedGalleryEntry = logoByKey.get(appSourceSlug ?? "") ??
+        logoByName.get(application.name.toLowerCase());
+      const logoUrl = appDefinitionLogoUrl(resolvedGalleryEntry);
+      const brandKey = appSourceSlug ?? application.name;
+      const darkLogoUrl = appDefinitionDarkLogoUrl(resolvedGalleryEntry);
+      const agentAvailableConnectionCount = appConnections.filter(isConnectionAvailableToAgents).length;
+      if (appConnections.length === 0) {
+        return [{
+          application,
+          connection: null,
+          displayName: application.name,
+          brandKey,
+          owner: null,
+          remainingAgentAvailableConnectionCount: 0,
+          status: statusFor(application, []),
+          actionCount: 0,
+          lastUsedAt: null,
+          logoUrl,
+          darkLogoUrl,
+        }];
+      }
+      return appConnections.map((connection) => {
+        const owner = connectionOwnerProfile(connection, userProfileById);
+        const type = connectionTypeLabel(connection.credentialPolicy);
+        const displayName = type === "Organization"
+          ? connectionNameForCredentialPolicy(
+              humanizeConnectionDisplayName(connection),
+              connection.credentialPolicy,
+            )
+          : connectionDisplayNameForOwner(connection, application.name, owner);
+        return {
+          application,
+          connection,
+          displayName,
+          brandKey,
+          owner,
+          remainingAgentAvailableConnectionCount: Math.max(
+            0,
+            agentAvailableConnectionCount -
+              (isConnectionAvailableToAgents(connection) ? 1 : 0),
+          ),
+          status: statusFor(application, [connection]),
+          actionCount: actionCountByConnection.get(`app:${connection.id}`) ?? 0,
+          lastUsedAt: connection.lastUsedAt ?? null,
+          logoUrl,
+          darkLogoUrl,
+        };
+      });
     });
-  }, [actionCountByConnection, applications, connectionsByApplication, logoByKey, logoByName]);
+  }, [actionCountByConnection, applications, connectionsByApplication, logoByKey, logoByName, userProfileById]);
 
   const rowsNeedingAttention = rows.filter(rowNeedsAttention);
   const visibleRows = filter === "attention" ? rowsNeedingAttention : rows;
@@ -239,10 +301,11 @@ export function Connections() {
     return <div className="p-6 text-sm text-muted-foreground">Select an organization to manage apps.</div>;
   }
 
-  const loading = applicationsQuery.isLoading || connectionsQuery.isLoading || galleryQuery.isLoading;
+  const loading = applicationsQuery.isLoading || connectionsQuery.isLoading || galleryQuery.isLoading
+    || [applicationsView, connectionsView, galleryView].some((view) => view.kind === "reconnecting");
 
   return (
-    <div className="max-w-5xl">
+    <div className="max-w-5xl space-y-5">
       {loading ? (
         <div className="space-y-3">
           <Skeleton className="h-8 w-40" />
@@ -280,18 +343,18 @@ export function Connections() {
             <button
               type="button"
               onClick={() => navigate("/apps/review")}
-              className="flex w-full items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left transition-colors hover:bg-amber-500/15"
+              className={`flex w-full items-center gap-3 rounded-xl border ${uiStyle("border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left transition-colors hover:bg-amber-500/15", "border-warning/30 bg-warning-surface px-4 py-3 text-left transition-colors hover:bg-warning/15")}`}
             >
-              <ShieldQuestion className="h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <ShieldQuestion className={uiStyle("h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400", "h-5 w-5 shrink-0 text-warning")} />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-amber-900 dark:text-amber-100">
+                <div className={uiStyle("text-sm font-semibold text-amber-900 dark:text-amber-100", "text-sm font-semibold text-warning")}>
                   {reviewCount} {reviewCount === 1 ? "action is" : "actions are"} waiting for your OK
                 </div>
-                <div className="truncate text-xs text-amber-700 dark:text-amber-300">
+                <div className={uiStyle("truncate text-xs text-amber-700 dark:text-amber-300", "truncate text-xs text-warning")}>
                   Your agents paused to check with you before making a change.
                 </div>
               </div>
-              <span className="shrink-0 text-xs font-semibold text-amber-800 dark:text-amber-200">Review →</span>
+              <span className={uiStyle("shrink-0 text-xs font-semibold text-amber-800 dark:text-amber-200", "shrink-0 text-xs font-semibold text-warning")}>Review →</span>
             </button>
           )}
 
@@ -299,26 +362,28 @@ export function Connections() {
             <button
               type="button"
               onClick={() => setFilter("attention")}
-              className="flex w-full items-center gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-left transition-colors hover:bg-red-500/15"
+              className={`flex w-full items-center gap-3 rounded-xl border ${uiStyle("border-red-500/40 bg-red-500/10 px-4 py-3 text-left transition-colors hover:bg-red-500/15", "border-destructive/30 bg-danger-surface px-4 py-3 text-left transition-colors hover:bg-destructive/15")}`}
             >
-              <ShieldAlert className="h-5 w-5 shrink-0 text-red-600 dark:text-red-400" />
+              <ShieldAlert className={uiStyle("h-5 w-5 shrink-0 text-red-600 dark:text-red-400", "h-5 w-5 shrink-0 text-destructive")} />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-red-900 dark:text-red-100">
-                  {rowsNeedingAttention.length} {rowsNeedingAttention.length === 1 ? "app needs" : "apps need"} attention
+                <div className={uiStyle("text-sm font-semibold text-red-900 dark:text-red-100", "text-sm font-semibold text-destructive")}>
+                  {rowsNeedingAttention.length} {rowsNeedingAttention.length === 1 ? "connection needs" : "connections need"} attention
                 </div>
-                <div className="truncate text-xs text-red-700 dark:text-red-300">
+                <div className={uiStyle("truncate text-xs text-red-700 dark:text-red-300", "truncate text-xs text-destructive")}>
                   {floatSummary(rowsNeedingAttention)}
                 </div>
               </div>
-              <span className="shrink-0 text-xs font-semibold text-red-800 dark:text-red-200">Fix →</span>
+              <span className={uiStyle("shrink-0 text-xs font-semibold text-red-800 dark:text-red-200", "shrink-0 text-xs font-semibold text-destructive")}>Fix →</span>
             </button>
           )}
 
-          <div className="overflow-hidden rounded-lg border border-border">
+          <div className={cn("max-w-full overflow-x-auto rounded-lg border border-border", ANALYTICS_MASK_CLASS)}>
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-border bg-muted/40 text-left text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-2.5">App</th>
+                  <th className="px-4 py-2.5">Connection</th>
+                  <th className="px-4 py-2.5">Type</th>
+                  <th className="px-4 py-2.5">Connected by</th>
                   <th className="px-4 py-2.5">Status</th>
                   <th className="px-4 py-2.5">Actions</th>
                   <th className="px-4 py-2.5">Last used</th>
@@ -327,51 +392,66 @@ export function Connections() {
               </thead>
               <tbody>
                 {visibleRows.map((row) => {
-                  const { application, primaryConnection, status } = row;
+                  const { application, connection, status } = row;
                   const attention = rowNeedsAttention(row);
                   const hint =
+                    connection && isRetiredComposioConnection(connection) ? RETIRED_COMPOSIO_MESSAGE :
                     status.tone === "attention"
-                      ? primaryConnection?.authKind === "oauth"
+                      ? connection?.authKind === "oauth"
                         ? "Reconnect required — sign in again to restore access."
                         : "The key stopped working — reconnect to fix."
                       : status.tone === "paused"
                         ? "Paused — agents can’t use it right now."
                         : status.tone === "not_connected"
                           ? "Connect it so agents can use it."
-                          : row.connectionCount > 1
-                            ? `${row.connectionCount} connections`
+                          : row.displayName !== application.name
+                            ? application.name
                             : null;
-                  const appHref = `/apps/app/${application.id}/setup`;
-                  const actionLabel = !primaryConnection
+                  const appHref = connection
+                    ? `/apps/${connection.id}/permissions`
+                    : `/apps/app/${application.id}/permissions`;
+                  const actionLabel = !connection
                     ? "Connect"
+                    : connection && isRetiredComposioConnection(connection) ? "Review"
                     : status.tone === "attention"
                       ? "Reconnect"
-                      : "Open";
+                      : "Permissions";
                   return (
                     <tr
-                      key={application.id}
+                      key={connection?.id ?? application.id}
                       onClick={() => navigate(appHref)}
                       className={cn(
                         "cursor-pointer border-b border-border transition-colors last:border-0 hover:bg-muted/30",
-                        attention && "bg-amber-500/[0.06]",
+                        attention && uiStyle("bg-amber-500/[0.06]", "bg-warning-surface"),
                       )}
                     >
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
                           <AppLogo
-                            name={application.name}
+                            name={row.displayName}
+                            brandKey={row.brandKey}
                             logoUrl={row.logoUrl}
+                            darkLogoUrl={row.darkLogoUrl}
                             size={32}
                           />
                           <div className="min-w-0">
-                            <div className="font-medium text-foreground">
-                              {application.name}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={cn("font-medium text-foreground", ANALYTICS_MASK_CLASS)}>{row.displayName}</span>
+                              <ConnectionProvenanceChip connection={row.connection} />
                             </div>
                             {hint && (
                               <div className="truncate text-xs text-muted-foreground">{hint}</div>
                             )}
                           </div>
                         </div>
+                      </td>
+                      <td className="px-4 py-3">
+                        <span className="text-xs font-medium text-foreground">
+                          {connection ? connectionTypeLabel(connection.credentialPolicy) : "—"}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <ConnectionOwnerIdentity owner={row.owner} />
                       </td>
                       <td className="px-4 py-3">
                         <span
@@ -403,22 +483,20 @@ export function Connections() {
                           >
                             {actionLabel}
                           </Button>
-                          {primaryConnection && (
+                          {connection && (
                             <Button
                               variant="ghost"
                               size="icon-sm"
                               className="text-muted-foreground hover:text-destructive"
-                              aria-label={`Delete ${application.name} connection`}
+                              aria-label={`Delete ${row.displayName} connection`}
                               onClick={(event) => {
                                 event.stopPropagation();
                                 setConnectionToDelete({
-                                  id: primaryConnection.id,
+                                  id: connection.id,
                                   appName: application.name,
-                                  remainingConnectionCount: Math.max(
-                                    0,
-                                    row.agentAvailableConnectionCount -
-                                      (primaryConnection.status === "active" && primaryConnection.enabled ? 1 : 0),
-                                  ),
+                                  remainingConnectionCount: row.remainingAgentAvailableConnectionCount,
+                                  googleWorkspace: isGoogleWorkspaceConnectionConfig(connection.config, connection.transportConfig, application.metadata),
+
                                 });
                               }}
                             >
@@ -434,11 +512,10 @@ export function Connections() {
             </table>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <p className="text-xs text-muted-foreground">
               Apps you connect become available to every agent unless you change “Who can use it”.
             </p>
-            <AdvancedToolsLink />
           </div>
         </div>
       )}
@@ -449,15 +526,16 @@ export function Connections() {
           if (!open && !deleteConnection.isPending) setConnectionToDelete(null);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent className={ANALYTICS_MASK_CLASS}>
           <AlertDialogHeader>
             <AlertDialogTitle>
               Delete {connectionToDelete?.appName ?? "this"} connection?
             </AlertDialogTitle>
             <AlertDialogDescription>
               {connectionToDelete && connectionToDelete.remainingConnectionCount > 0
-                ? `This connection will be removed. Agents can still use ${connectionToDelete.appName} through ${connectionToDelete.remainingConnectionCount} other active ${connectionToDelete.remainingConnectionCount === 1 ? "connection" : "connections"}.`
-                : "Agents will lose access immediately. You can connect it again later."}
+                ? `This connection's saved credentials are deleted and agents lose access through it immediately. Agents can still use ${connectionToDelete.appName} through ${connectionToDelete.remainingConnectionCount} other active ${connectionToDelete.remainingConnectionCount === 1 ? "connection" : "connections"}.`
+                : "The saved credentials are deleted and agents lose access immediately. Connecting it again later needs a new sign-in or key."}
+              {connectionToDelete?.googleWorkspace ? ` ${GOOGLE_CONTENT_DELETION_NOTICE}` : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -503,7 +581,7 @@ function FilterChip({
         disabled && "cursor-not-allowed opacity-50",
         active
           ? tone === "danger"
-            ? "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
+            ? uiStyle("border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300", "border-destructive/30 bg-danger-surface text-destructive")
             : "border-foreground/30 bg-foreground/[0.06] text-foreground"
           : "border-border bg-background text-muted-foreground hover:border-foreground/30 hover:text-foreground",
       )}

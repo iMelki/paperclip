@@ -112,6 +112,7 @@ export function buildOnboardingAgentUpdatePatch(
       : buildSameAdapterOverlay(existingConfig, adapterConfig, intent),
     heartbeat: {},
     runtime: {},
+    debug: {},
   });
 }
 

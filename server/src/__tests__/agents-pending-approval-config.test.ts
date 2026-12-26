@@ -1,3 +1,5 @@
+import { agentRecords } from "../modules/agent-lifecycle/adapters/records.js";
+import { createAgentLifecycle, createAgentLifecycleEffects } from "../services/agent-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
@@ -9,6 +11,7 @@ import {
   companies,
   createDb,
   environments,
+  principalPermissionGrants,
 } from "@paperclipai/db";
 import {
   EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
@@ -19,6 +22,7 @@ import { agentService } from "../services/agents.ts";
 import { approvalService } from "../services/approvals.ts";
 import { redactHireApprovalConfigForPersistence } from "../services/hire-approval-payload.ts";
 import { REDACTED_EVENT_VALUE } from "../redaction.ts";
+import { paperclipRunnerSupportsPlatform } from "@paperclipai/shared";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -42,6 +46,13 @@ function pauseApprovalUpdateBeforeReturning(
 ) {
   return new Proxy(source, {
     get(target, property, receiver) {
+      if (property === "transaction") {
+        return async (cb: (tx: unknown) => Promise<unknown>) => {
+          reachedUpdate.resolve();
+          await releaseUpdate.promise;
+          return target.transaction(cb);
+        };
+      }
       if (property !== "update") {
         const value = Reflect.get(target, property, receiver);
         return typeof value === "function" ? value.bind(target) : value;
@@ -96,6 +107,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
 
   afterEach(async () => {
     await db.delete(activityLog);
+    await db.delete(principalPermissionGrants);
     await db.delete(budgetPolicies);
     await db.delete(approvals);
     await db.delete(agents);
@@ -118,17 +130,44 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     return companyId;
   }
 
-  it("preserves the empty Codex API key and reapplies the frozen approval snapshot", async () => {
+  it("resolves internal Codex creation once and preserves legacy agents through ordinary edits", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const lifecycle = createAgentLifecycle(db);
+    const native = await lifecycle.requestHire(companyId, { name: "New Codex", adapterType: "codex_local", adapterConfig: { modelReasoningEffort: "high" }, status: "pending_approval" });
+    const legacy = await lifecycle.requestHire(companyId, { name: "Legacy Codex", adapterType: "codex_local", runner: "legacy", adapterConfig: { extraArgs: ["--search"] }, status: "pending_approval" });
+    const reviewedLegacy = await lifecycle.requestHire(companyId, { name: "Historical approved hire", adapterType: "codex_local", adapterConfig: {}, status: "pending_approval" }, { runnerResolved: true });
+    if (paperclipRunnerSupportsPlatform("codex_local", process.platform, process.arch)) {
+      expect(native).toMatchObject({ adapterType: "paperclip_runner", adapterConfig: { provider: "codex", modelReasoningEffort: "high" } });
+    } else {
+      expect(native).toMatchObject({ adapterType: "codex_local", adapterConfig: { modelReasoningEffort: "high" } });
+    }
+    expect(legacy.adapterType).toBe("codex_local");
+    expect(reviewedLegacy.adapterType).toBe("codex_local");
+    for (const agent of [native, legacy, reviewedLegacy]) {
+      expect(agent).not.toHaveProperty("runner");
+      await lifecycle.approveHire(agent.id);
+      await service.update(agent.id, { title: "Updated title" });
+      const saved = await service.getById(agent.id);
+      expect(saved?.adapterType).toBe(agent.adapterType);
+      expect(saved?.adapterConfig).toEqual(agent.adapterConfig);
+    }
+  });
+
+  it("freezes generic pending hire config and reapplies the approval snapshot on activation", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
+    const agentSvcLifecycle = createAgentLifecycle(db);
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentSvcLifecycle.requestHire(companyId, {
       name: "Pending Coder",
       role: "engineer",
       title: "Software Engineer",
       icon: "code",
       capabilities: "Writes code",
       adapterType: "codex_local",
+      runner: "legacy",
       adapterConfig: {
         command: "echo safe",
         env: { OPENAI_API_KEY: { type: "plain", value: "" } },
@@ -162,6 +201,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
         budgetMonthlyCents: 1234,
         metadata: { source: "hire-form" },
         agentId: pending.id,
+        appearance: pending.appearance,
       },
       decisionNote: null,
       decidedByUserId: null,
@@ -171,7 +211,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
 
     expect(approval.payload).toMatchObject({
       permissions: {
-        canCreateAgents: false,
+        canCreateAgents: true,
         canCreateSkills: true,
       },
     });
@@ -212,7 +252,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     await approvalSvc.approve(approval.id, "board-user", "Approved generic hire");
 
     await expect(agentSvc.getById(pending.id)).resolves.toMatchObject({
-      status: "idle",
+      status: "paused",
+      lifecycleState: "preparing",
+      appearance: pending.appearance,
       name: "Pending Coder",
       role: "engineer",
       title: "Software Engineer",
@@ -227,7 +269,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
       budgetMonthlyCents: 1234,
       metadata: { source: "hire-form" },
       permissions: {
-        canCreateAgents: false,
+        canCreateAgents: true,
         canCreateSkills: true,
       },
     });
@@ -236,8 +278,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("rejects a permission snapshot that differs from the pending agent", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentRecs.create(companyId, {
       name: "Frozen Permissions",
       role: "engineer",
       adapterType: "process",
@@ -279,8 +322,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("persists redacted pending-baseline secrets across create and resubmit, then restores them", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentRecs.create(companyId, {
       name: "Baseline Custodian",
       role: "engineer",
       adapterType: "codex_local",
@@ -346,7 +390,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
 
     await approvalSvc.approve(approval.id, "board-user", "Approve restored baseline");
     await expect(agentSvc.getById(pending.id)).resolves.toMatchObject({
-      status: "idle",
+      lifecycleState: "preparing",
       adapterConfig: {
         env: {
           EMPTY_API_KEY: { type: "plain", value: "" },
@@ -455,10 +499,10 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   ])("rejects a %s pending baseline without persisting an approval", async (_case, mode) => {
     const companyId = await seedCompany();
     const approvalSvc = approvalService(db);
-    let agentId = randomUUID();
+    let agentId: string = randomUUID();
     if (mode === "other-company") {
       const otherCompanyId = await seedCompany();
-      const otherAgent = await agentService(db).create(otherCompanyId, {
+      const otherAgent = await agentRecords(db, createAgentLifecycleEffects()).create(otherCompanyId, {
         name: "Other tenant pending",
         role: "engineer",
         adapterType: "codex_local",
@@ -502,8 +546,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("rolls approval, activation, and budget back together when budget persistence fails", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentRecs.create(companyId, {
       name: "Transactional Codex",
       role: "engineer",
       adapterType: "codex_local",
@@ -633,13 +678,14 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const [created] = await db.select().from(agents).where(eq(agents.companyId, companyId));
 
     expect(result.applied).toBe(true);
+    const expectedPermissions = { ...permissions, canCreateAgents: true };
     expect(created).toMatchObject({
       icon: "code",
       runtimeConfig,
       defaultEnvironmentId: environmentId,
-      permissions,
+      permissions: expectedPermissions,
     });
-    expect(created.permissions).toEqual(permissions);
+    expect(created.permissions).toEqual(expectedPermissions);
   });
 
   it("lets an approved decision win over a stale resubmit at the database compare-and-set", async () => {
@@ -696,5 +742,36 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
       releaseUpdate.resolve();
       await secondConnection.$client.end({ timeout: 0 });
     }
+  });
+
+  it("keeps a CEO's hiring authority as saved when another permission changes", async () => {
+    const companyId = await seedCompany();
+    const service = agentService(db);
+    const insertCeo = (permissions: Record<string, unknown>) => db.insert(agents).values({
+      companyId, name: `CEO ${randomUUID()}`, role: "ceo", permissions,
+      adapterType: "process", adapterConfig: {}, runtimeConfig: {},
+    }).returning().then(rows => rows[0]!);
+    const stored = (id: string) => db.select().from(agents).where(eq(agents.id, id)).then(rows => rows[0]!.permissions as Record<string, unknown>);
+
+    const legacy = await insertCeo({});
+    await service.updatePermissions(legacy.id, { canCreateSkills: false } as never);
+    expect(await stored(legacy.id)).toMatchObject({ canCreateAgents: true, canCreateSkills: false });
+
+    const unrecorded = await insertCeo({ canCreateAgents: false, canCreateSkills: true });
+    await service.updatePermissions(unrecorded.id, { canCreateSkills: false } as never);
+    expect(await stored(unrecorded.id)).toMatchObject({ canCreateAgents: true, canCreateSkills: false });
+
+    const denial = { actorType: "user", actorId: "board-user", at: "2026-11-08T00:00:00.000Z" };
+    const denied = await insertCeo({ canCreateAgents: false, canCreateSkills: true, ceoHiringDeniedBy: denial });
+    await service.updatePermissions(denied.id, { canCreateSkills: false } as never);
+    expect(await stored(denied.id)).toMatchObject({ canCreateAgents: false, canCreateSkills: false, ceoHiringDeniedBy: denial });
+
+    // An import update whose manifest omits the field keeps the board's denial,
+    // and a supplied denial record is never taken from input.
+    await service.update(denied.id, { permissions: {} } as never);
+    expect(await stored(denied.id)).toMatchObject({ canCreateAgents: false, ceoHiringDeniedBy: denial });
+    const open = await insertCeo({ canCreateAgents: true });
+    await service.update(open.id, { permissions: { canCreateAgents: false, ceoHiringDeniedBy: denial } } as never);
+    expect(await stored(open.id)).not.toHaveProperty("ceoHiringDeniedBy");
   });
 });

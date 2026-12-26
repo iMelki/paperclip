@@ -1,3 +1,7 @@
+import { connectionAgentInstructionsSchema } from "../connection-instructions.js";
+import { isRemoteMcpConnectorMethod } from "../remote-mcp-connectors.js";
+import { isGoogleWorkspaceUnifiedSlug } from "../google-workspace-connectors.js";
+import { APP_DEFINITIONS } from "../app-definitions.generated.js";
 import { z } from "zod";
 import {
   hasInvalidStaticHeaderValueCharacters,
@@ -34,18 +38,63 @@ import {
   TOOL_RUNTIME_KINDS,
   TOOL_RUNTIME_SLOT_STATUSES,
 } from "../constants.js";
-import { jsonSchemaSchema } from "./plugin.js";
+import {
+  checkMcpRemoteHeaderName,
+  checkMcpRemoteHeaderValue,
+  mcpRemoteHeaderNameFromConfigPath,
+  mcpRemoteHeaderRejectionMessage,
+} from "../mcp-remote-headers.js";
+import { jsonSchemaSchema } from "./json-schema.js";
+import { objectWithoutDefaults } from "./partial.js";
+import {
+  CONNECTION_GRANT_KINDS,
+  CONNECTION_GRANT_MEMBER_SUBJECT_TYPES,
+  TOOL_CONNECTION_INSTALL_TARGET_TYPES,
+} from "../types/tool-access.js";
 
 export const toolApplicationTypeSchema = z.enum(TOOL_APPLICATION_TYPES);
 export const toolApplicationStatusSchema = z.enum(TOOL_APPLICATION_STATUSES);
-export const toolConnectionTransportSchema = z.enum(["mcp_remote", "rest_api", "local_stdio"]);
+export const toolConnectionTransportSchema = z.enum(["mcp_remote", "rest_api", "local_stdio", "chat_sdk", "voice"]);
+export const toolConnectionPurposeSchema = z.enum(["tool", "channel"]);
 export const toolConnectionAuthKindSchema = z.enum(["oauth", "api_key", "none"]);
 export const toolConnectionOwnershipSchema = z.enum(["platform_shared", "platform_provisioned", "customer", "dcr"]);
-export const connectionGrantKindSchema = z.enum(["workspace", "user"]);
+export const toolConnectionCredentialSourceSchema = z.enum(["paperclip_vault", "vercel_connect"]);
+export const vercelConnectCredentialSummarySchema = z.object({
+  provider: z.literal("vercel_connect"),
+  connectorId: z.string().trim().min(1).max(255),
+  connectorUid: z.string().trim().min(1).max(255),
+  service: z.string().trim().min(1).max(255),
+  connectorType: z.string().trim().min(1).max(255),
+  principalMode: z.enum(["app", "user"]),
+  headerName: z.string().trim().min(1).max(160),
+  headerPrefix: z.string().max(120).nullable().optional(),
+  scopes: z.array(z.string().trim().min(1).max(500)).max(50),
+}).strict();
+export const vercelConnectGrantSummarySchema = z.object({
+  provider: z.literal("vercel_connect"),
+  subjectType: z.enum(["app", "user"]),
+  installationId: z.string().trim().min(1).max(255).optional(),
+  tenantId: z.string().trim().min(1).max(255).optional(),
+  tokenId: z.string().trim().min(1).max(255).optional(),
+  expiresAt: z.string().datetime({ offset: true }).optional(),
+  lastVerifiedAt: z.string().datetime({ offset: true }).optional(),
+}).strict();
+export const connectionGrantKindSchema = z.enum(CONNECTION_GRANT_KINDS);
+export const connectionGrantMemberSubjectTypeSchema = z.enum(CONNECTION_GRANT_MEMBER_SUBJECT_TYPES);
 export const connectionGrantStatusSchema = z.enum(["active", "revoked", "expired", "needs_reauthorization"]);
+export const createConnectionGrantDelegationSchema = z.object({
+  agentId: z.string().guid(),
+});
+export type CreateConnectionGrantDelegation = z.infer<typeof createConnectionGrantDelegationSchema>;
+export const DEDICATED_ACCOUNT_SHARE_LIMIT = 1000;
+export const replaceDedicatedAccountAgentsSchema = z.object({
+  agentIds: z.array(z.string().guid()).max(DEDICATED_ACCOUNT_SHARE_LIMIT),
+}).strict();
+export type ReplaceDedicatedAccountAgents = z.infer<typeof replaceDedicatedAccountAgentsSchema>;
+export const toolConnectionCredentialPolicySchema = z.enum(["shared", "per_user", "per_user_with_fallback", "per_agent"]);
 export const toolConnectionStatusSchema = z.enum(["draft", "active", "disabled", "archived"]);
-export const toolConnectionInstallTargetTypeSchema = z.enum(["company", "agent"]);
-export const toolCredentialPlacementSchema = z.enum(["header", "env"]);
+export const toolConnectionInstallTargetTypeSchema = z.enum(TOOL_CONNECTION_INSTALL_TARGET_TYPES);
+export const toolCredentialPlacementSchema = z.enum(["header", "env", "url"]);
 export const toolConnectionKindSchema = z.enum(TOOL_CONNECTION_KINDS);
 export const toolConnectionHealthStatusSchema = z.enum(TOOL_CONNECTION_HEALTH_STATUSES);
 export const toolCatalogEntryKindSchema = z.enum(TOOL_CATALOG_ENTRY_KINDS);
@@ -84,6 +133,14 @@ const sensitiveStaticHeaderNames = new Set([
   "set-cookie",
   "x-paperclip-tool-gateway-token",
 ]);
+
+/** Minted-credential methods (AWS role) save a draft first: the provider must trust a connection that already exists. */
+function methodMintsCredentials(galleryKey: unknown, methodKey: unknown): boolean {
+  if (typeof galleryKey !== "string" || typeof methodKey !== "string") return false;
+  return Boolean(APP_DEFINITIONS.find((app) => app.slug === galleryKey)?.methods
+    .find((method) => method.key === methodKey)?.credentialMinter);
+}
+
 function rejectSensitiveConfigKeys(value: unknown, ctx: z.RefinementCtx, path: Array<string | number> = []) {
   if (!value || typeof value !== "object") return;
   if (Array.isArray(value)) {
@@ -206,6 +263,33 @@ export const toolCredentialSecretRefSchema = z.object({
   expiresAt: z.string().datetime({ offset: true }).optional(),
 });
 
+/** The account's display name and provider id are all a caller may set. Paperclip writes everything else. */
+export const createConnectionInstallationSchema = z.object({
+  kind: z.enum(["organization", "team"]).optional(),
+  subjectTeamId: z.string().guid().optional().nullable(),
+  providerTenant: z.object({
+    name: z.string().trim().min(1).max(200).optional(),
+    externalId: z.string().trim().min(1).max(400).optional(),
+  }).strict().optional(),
+  credentialSecretRefs: z.array(toolCredentialSecretRefSchema).max(50).optional(),
+  isDefault: z.boolean().optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.kind === "team" && !value.subjectTeamId) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["subjectTeamId"],
+      message: "Team connection grants require subjectTeamId",
+    });
+  }
+  if (value.kind !== "team" && value.subjectTeamId) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["subjectTeamId"],
+      message: "subjectTeamId is only allowed when kind is 'team'",
+    });
+  }
+});
+
 export const mcpConnectionCredentialRefSchema = z.object({
   name: z.string().trim().min(1).max(120),
   secretId: z.string().guid(),
@@ -250,16 +334,20 @@ export const updateToolApplicationSchema = createToolApplicationSchema.partial()
 export type UpdateToolApplication = z.infer<typeof updateToolApplicationSchema>;
 
 export const createToolConnectionSchema = z.object({
+  agentInstructions: connectionAgentInstructionsSchema.nullable().optional(),
   applicationId: z.string().guid().optional(),
   applicationName: z.string().trim().min(1).max(160).optional(),
   name: z.string().trim().min(1).max(160),
+  connectionPurpose: toolConnectionPurposeSchema.default("tool"),
   transport: toolConnectionTransportSchema.optional(),
   authKind: toolConnectionAuthKindSchema.default("none"),
+  credentialPolicy: toolConnectionCredentialPolicySchema.optional(),
   ownership: toolConnectionOwnershipSchema.default("customer"),
   status: toolConnectionStatusSchema.optional(),
   connectionKind: toolConnectionKindSchema.default("managed"),
   config: toolTransportConfigSchema.optional(),
-  transportConfig: toolTransportConfigSchema.default({}),
+  // No default: when the caller omits it, the service stores `config` here.
+  transportConfig: toolTransportConfigSchema.optional(),
   credentialRefs: z.array(mcpConnectionCredentialRefSchema).optional(),
   credentialSecretRefs: z.array(toolCredentialSecretRefSchema).default([]),
   enabled: z.boolean().optional(),
@@ -288,11 +376,44 @@ export const connectionGrantSchema = z.object({
   connectionId: z.string().guid(),
   kind: connectionGrantKindSchema,
   subjectUserId: z.string().nullable(),
+  subjectAgentId: z.string().guid().nullable().optional(),
+  subjectTeamId: z.string().guid().nullable().optional(),
   providerTenant: z.object({
     name: z.string().trim().min(1).max(200).optional(),
     externalId: z.string().trim().min(1).max(400).optional(),
+    oauth: z.object({
+      strategy: z.string().trim().min(1).max(100).optional(),
+      accessTokenExpiresAt: z.string().datetime().nullable().optional(),
+      scopes: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+      scopeSource: z.enum(["provider", "requested_fallback"]).optional(),
+      unrequestedScopes: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+      requestedScopes: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+      tokenType: z.string().trim().min(1).max(100).optional(),
+      refreshTokenExpiresAt: z.string().datetime().optional(),
+      refreshedAt: z.string().datetime().optional(),
+    }).optional(),
+    github: z.object({
+      userId: z.string().regex(/^[1-9][0-9]{0,30}$/),
+      login: z.string().trim().min(1).max(100),
+      avatarUrl: z.string().url().max(2000).optional(),
+      installationCount: z.number().int().nonnegative(),
+      repositoryCount: z.number().int().nonnegative(),
+      repositorySelection: z.enum(["all", "selected", "mixed", "none"]),
+      installationIds: z.array(z.string().regex(/^[1-9][0-9]{0,30}$/)).max(100),
+      installationOwnerLogins: z.array(z.string().trim().min(1).max(100)).max(100),
+      suspendedInstallationOwnerLogins: z.array(z.string().trim().min(1).max(100)).max(100).optional(),
+      installationUrl: z.string().url().max(2000).optional(),
+      managementUrl: z.string().url().max(2000).optional(),
+      appSlug: z.string().regex(/^[a-z0-9-]{1,100}$/).optional(),
+      lastAccessRefreshAt: z.string().datetime().optional(),
+      bindingSync: z.object({ id: z.string().uuid(), removeInstallationIds: z.array(z.string().regex(/^[1-9][0-9]{0,30}$/)).max(100) }).optional(),
+      continuityRetry: z.object({ at: z.string().datetime(), attempts: z.number().int().min(1).max(16), revision: z.string().max(2000) }).optional(),
+      lastWebhookAt: z.string().datetime().optional(),
+      webhookHealth: z.enum(["pending", "healthy", "unhealthy"]).optional(),
+    }).optional(),
   }).nullable(),
   credentialSecretRefs: z.array(toolCredentialSecretRefSchema),
+  externalCredential: vercelConnectGrantSummarySchema.nullable().optional(),
   status: connectionGrantStatusSchema,
   isDefault: z.boolean(),
   createdByAgentId: z.string().guid().nullable(),
@@ -304,8 +425,15 @@ export const connectionGrantSchema = z.object({
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 }).superRefine((grant, ctx) => {
-  if ((grant.kind === "user") !== Boolean(grant.subjectUserId)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["subjectUserId"], message: "User grants require a subject user; workspace grants must not have one" });
+  const validSubject = (grant.kind === "user" && Boolean(grant.subjectUserId) && !grant.subjectAgentId && !grant.subjectTeamId)
+    || (grant.kind === "agent" && Boolean(grant.subjectAgentId) && !grant.subjectUserId && !grant.subjectTeamId)
+    || (grant.kind === "team" && Boolean(grant.subjectTeamId) && !grant.subjectUserId && !grant.subjectAgentId)
+    || (grant.kind === "organization" && !grant.subjectUserId && !grant.subjectAgentId && !grant.subjectTeamId);
+  if (!validSubject) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["kind"], message: "User, agent, and team grants require exactly their matching subject; organization grants cannot have a subject" });
+  }
+  if (grant.externalCredential && grant.credentialSecretRefs.length > 0) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["credentialSecretRefs"], message: "External grants cannot also contain Paperclip secret references" });
   }
 });
 
@@ -346,6 +474,31 @@ export const reviewToolConnectionCatalogSchema = z.object({
 });
 
 export type ReviewToolConnectionCatalog = z.infer<typeof reviewToolConnectionCatalogSchema>;
+/**
+ * Audience replacement for an organization grant (PAP-17835). An empty array is
+ * the canonical encoding of "all organization members" — the UI never exposes
+ * "empty list" as the mental model, so the wire format carries the emptiness and
+ * the copy layer translates it.
+ */
+export const connectionGrantMemberSpecSchema = z.object({
+  subjectType: z.enum(["user", "agent", "team"]),
+  subjectId: z.string().trim().min(1).max(500),
+}).strict();
+
+export const replaceConnectionGrantMembersSchema = z.object({
+  memberUserIds: z.array(z.string().trim().min(1).max(500)).max(1000).optional(),
+  members: z.array(connectionGrantMemberSpecSchema).max(1000).optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.memberUserIds === undefined && value.members === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["memberUserIds"],
+      message: "Provide either memberUserIds or members",
+    });
+  }
+});
+
+export type ReplaceConnectionGrantMembersInput = z.infer<typeof replaceConnectionGrantMembersSchema>;
 
 export const connectionTokenIssuancePathSchema = z.enum(CONNECTION_TOKEN_ISSUANCE_PATHS);
 
@@ -402,8 +555,126 @@ export const disableToolStdioCommandTemplateSchema = z.object({
 
 export type DisableToolStdioCommandTemplate = z.infer<typeof disableToolStdioCommandTemplateSchema>;
 
+/**
+ * How an operator says a generic remote MCP endpoint authenticates (PAP-17087).
+ *
+ * `auto` is the default and the only value the simple path sends: Paperclip
+ * probes the endpoint and branches on what it finds. The rest are the explicit
+ * choices behind the sign-in Change control, where the operator already knows.
+ */
+export const GENERIC_MCP_AUTH_MODES = ["auto", "none", "bearer", "custom_headers", "oauth"] as const;
+
+export const genericMcpAuthModeSchema = z.enum(GENERIC_MCP_AUTH_MODES);
+
+export type GenericMcpAuthMode = z.infer<typeof genericMcpAuthModeSchema>;
+
+/**
+ * A preregistered OAuth client an operator pasted in because the authorization
+ * server supports neither CIMD nor dynamic registration. The secret is write-only:
+ * it becomes a Paperclip secret ref and is never read back.
+ */
+export const genericMcpOAuthClientSchema = z.object({
+  clientId: z.string().trim().min(1).max(4096),
+  clientSecret: z.string().min(1).max(16384).optional(),
+}).strict();
+
+export type GenericMcpOAuthClient = z.infer<typeof genericMcpOAuthClientSchema>;
+
+/**
+ * Machine sign-in (MCP OAuth client credentials) for organization-owned
+ * connections. "paperclip_key" means Paperclip holds a signing key and the admin
+ * registers its public half with the provider; "client_secret" stores a secret
+ * the provider issued. Secret values are write-only.
+ */
+export const MACHINE_SIGN_IN_METHODS = ["paperclip_key", "client_secret"] as const;
+export const machineSignInMethodSchema = z.enum(MACHINE_SIGN_IN_METHODS);
+export type MachineSignInMethod = z.infer<typeof machineSignInMethodSchema>;
+
+const machineSignInScopesSchema = z.string().trim().max(2048)
+  .refine((value) => !/[\u0000-\u001f"\\]/.test(value), "Scopes can only contain letters, numbers and punctuation, separated by spaces.");
+
+export const createMachineSignInSchema = z.object({
+  link: z.string().trim().url("Enter the server's full address, starting with https://").max(4096),
+  name: z.string().trim().min(1).max(160).optional(),
+  /** The sign-in service's address, or its token URL. Omitted means "find it from the server". */
+  authorizationServer: z.string().trim().url("Enter the sign-in service's full address, starting with https://").max(4096).optional(),
+  method: machineSignInMethodSchema,
+  clientId: z.string().trim().min(1).max(4096).optional(),
+  clientSecret: z.string().min(1).max(16384).optional(),
+  scopes: machineSignInScopesSchema.optional(),
+  applicationId: z.string().uuid().optional(),
+}).strict();
+export type CreateMachineSignIn = z.infer<typeof createMachineSignInSchema>;
+
+export const testMachineSignInSchema = z.object({
+  clientId: z.string().trim().min(1).max(4096).optional(),
+  clientSecret: z.string().min(1).max(16384).optional(),
+  scopes: machineSignInScopesSchema.optional(),
+}).strict();
+export type TestMachineSignIn = z.infer<typeof testMachineSignInSchema>;
+
+export const rotateMachineSignInSchema = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("paperclip_key") }).strict(),
+  z.object({ method: z.literal("client_secret"), clientSecret: z.string().min(1).max(16384) }).strict(),
+]);
+export type RotateMachineSignIn = z.infer<typeof rotateMachineSignInSchema>;
+
+/**
+ * Reject `headers.*` credential paths whose header name Paperclip refuses to
+ * send, and any value that could split the outbound request. This runs at the
+ * API boundary so both the guided wizard and normalized paste-config go through
+ * exactly one gate; the service re-checks when it projects the headers.
+ */
+function rejectUnsafeHeaderCredentials(
+  credentialValues: Record<string, string>,
+  ctx: z.RefinementCtx,
+  path: (string | number)[],
+) {
+  for (const [configPath, value] of Object.entries(credentialValues)) {
+    const headerName = mcpRemoteHeaderNameFromConfigPath(configPath);
+    if (configPath.startsWith("headers.") && !headerName) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...path, configPath],
+        message: "Header names cannot be blank.",
+      });
+      continue;
+    }
+    if (!headerName) continue;
+    const nameCheck = checkMcpRemoteHeaderName(headerName);
+    if (!nameCheck.ok) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...path, configPath],
+        message: mcpRemoteHeaderRejectionMessage(headerName, nameCheck.reason!),
+      });
+      continue;
+    }
+    const valueCheck = checkMcpRemoteHeaderValue(value);
+    if (!valueCheck.ok) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [...path, configPath],
+        message: mcpRemoteHeaderRejectionMessage(headerName, valueCheck.reason!),
+      });
+    }
+  }
+}
+
+export const googleWorkspaceServiceSelectionSchema = z.object({
+  gmail: z.enum(["read", "write"]).optional(),
+  drive: z.enum(["read", "write"]).optional(),
+  calendar: z.enum(["read", "write"]).optional(),
+}).strict().refine(value => Object.keys(value).length > 0, "Select at least one Google service");
+
 export const connectToolAppSchema = z.object({
-  galleryKey: z.string().trim().min(1).max(120).optional(),
+  workspaceServices: googleWorkspaceServiceSelectionSchema.optional(),
+  agentInstructions: connectionAgentInstructionsSchema.nullable().optional(),
+  galleryKey: z.string().trim().min(1).max(300).optional(),
+  connectionMethodKey: z.string().trim().min(1).max(120).optional(),
+  /** Per-connection settings of a plugin-served connector, checked against its `settingsSchema`. */
+  settings: z.record(z.string(), z.unknown()).optional(),
+  /** Fork: explicit gallery connection method (see refine below). */
   methodKey: z.string().trim().min(1).max(120).optional(),
   link: z.string().trim().url().max(2000).optional(),
   name: z.string().trim().min(1).max(160).optional(),
@@ -411,15 +682,77 @@ export const connectToolAppSchema = z.object({
   credentialSecretRefs: z.array(toolCredentialSecretRefSchema).max(1).optional(),
   configValues: toolAppConfigValuesSchema.optional(),
   applicationId: z.string().guid().optional(),
+  /** Pending connection request this setup should resolve after authorization. */
+  interactionId: z.string().uuid().optional(),
+  /** Exact draft to continue after an interrupted setup. */
+  resumeConnectionId: z.string().guid().optional(),
+  /** Exact configured connection to reauthorize without replacing its identity. */
+  reconnectConnectionId: z.string().guid().optional(),
+  saveDraft: z.boolean().optional(),
+  authMode: genericMcpAuthModeSchema.optional(),
+  oauthClient: genericMcpOAuthClientSchema.optional(),
+  credentialSource: z.enum(["paperclip_vault", "vercel_connect"]).optional(),
+  vercelConnect: z.object({ connector: z.string().trim().min(1).max(255) }).strict().optional(),
+  /**
+   * Which identity this credential becomes (PAP-17835). `user` means "Just me":
+   * the credential is committed to the caller's own personal grant and never to
+   * the connection row's shared secret refs or the default organization grant.
+   * Omitted keeps the historical shared-credential behaviour.
+   */
+  grantKind: connectionGrantKindSchema.optional(),
+  /** Same-company agent that owns a dedicated provider identity. */
+  subjectAgentId: z.string().guid().optional(),
+}).superRefine((value, ctx) => {
+  if (value.workspaceServices && !isGoogleWorkspaceUnifiedSlug(value.galleryKey)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["workspaceServices"], message: "Service selection requires Google Workspace" });
+  }
+  if (value.configValues) rejectSensitiveConfigKeys(value.configValues, ctx, ["configValues"]);
+  if (value.credentialValues) rejectUnsafeHeaderCredentials(value.credentialValues, ctx, ["credentialValues"]);
+  if ((value.grantKind === "agent") !== Boolean(value.subjectAgentId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["subjectAgentId"], message: "subjectAgentId is required exactly for an agent grant" });
+  }
+  if (value.saveDraft && !isRemoteMcpConnectorMethod(value.galleryKey, value.connectionMethodKey)
+    && !methodMintsCredentials(value.galleryKey, value.connectionMethodKey)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["saveDraft"], message: "Draft saving requires a remote MCP connector or a method with minted credentials" });
+  }
+  if (value.authMode && value.galleryKey && !isRemoteMcpConnectorMethod(value.galleryKey, value.connectionMethodKey)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["authMode"],
+      message: "Authentication mode selection applies to a pasted URL, not a gallery app",
+    });
+  }
+  if (value.resumeConnectionId && value.reconnectConnectionId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["reconnectConnectionId"], message: "Choose resume or reconnect, not both" });
+  }
+  const source = value.credentialSource ?? "paperclip_vault";
+  if (source === "vercel_connect") {
+    if (!value.vercelConnect) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["vercelConnect"], message: "A Vercel connector UID is required" });
+    }
+    if (value.credentialValues && Object.keys(value.credentialValues).length > 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["credentialValues"], message: "Vercel-backed connections cannot include provider credentials" });
+    }
+    if (value.oauthClient) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["oauthClient"], message: "Vercel-backed connections cannot include OAuth client credentials" });
+    }
+  } else if (value.vercelConnect) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["vercelConnect"], message: "Vercel connector metadata requires the vercel_connect credential source" });
+  }
 }).refine(
-  (value) => Boolean(value.galleryKey) !== Boolean(value.link),
-  { message: "Provide exactly one of galleryKey or link" },
+  (value) => Boolean(value.galleryKey) || Boolean(value.link),
+  { message: "Provide a galleryKey or link" },
 ).refine(
   (value) => !value.methodKey || Boolean(value.galleryKey),
   { message: "An explicit connection method requires a gallery app" },
 );
 
 export type ConnectToolApp = z.infer<typeof connectToolAppSchema>;
+
+export const probeGenericMcpSchema = z.object({
+  link: z.string().trim().url().max(2000),
+});
+export type ProbeGenericMcp = z.infer<typeof probeGenericMcpSchema>;
 
 export const reconnectToolAppSchema = z.object({
   credentialValues: z.record(z.string().trim().min(1).max(200), z.string().min(1)),
@@ -428,16 +761,51 @@ export const reconnectToolAppSchema = z.object({
 export type ReconnectToolApp = z.infer<typeof reconnectToolAppSchema>;
 
 export const finishToolAppSchema = z.object({
+  agentInstructions: connectionAgentInstructionsSchema.nullable().optional(),
+  /** Task setup adds access while preserving existing assignments and action policies. */
+  preserveExistingAccess: z.boolean().optional(),
   enabledCatalogEntryIds: z.array(z.string().guid()).max(500).default([]),
   askFirstCatalogEntryIds: z.array(z.string().guid()).max(500).default([]),
   reviewedCatalogEntryIds: z.array(z.string().guid()).max(500).optional(),
   access: z.union([
     z.literal("all_agents"),
-    z.object({ agentIds: z.array(z.string().guid()).min(1).max(250) }),
+    // Choosing specific agents may intentionally leave the connection unassigned.
+    z.object({ agentIds: z.array(z.string().guid()).max(250) }),
   ]),
 });
 
 export type FinishToolApp = z.infer<typeof finishToolAppSchema>;
+
+/**
+ * Legacy promotion boundary retained for connection-intent flows. Interactive
+ * app setup chooses identity before OAuth and writes the token directly to that
+ * credential scope.
+ */
+export const finalizeOAuthAccessSchema = z.object({
+  grantKind: connectionGrantKindSchema,
+}).strict();
+
+export type FinalizeOAuthAccess = z.infer<typeof finalizeOAuthAccessSchema>;
+
+export const startToolOAuthSchema = z.object({
+  workspaceServices: googleWorkspaceServiceSelectionSchema.optional(),
+  asCurrentUser: z.boolean().optional(),
+  asAgentId: z.string().uuid().optional(),
+  interactionId: z.string().uuid().optional(),
+}).strict().superRefine((value, ctx) => {
+  if (value.asCurrentUser && value.asAgentId) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["asAgentId"], message: "Choose either the current user or one dedicated agent" });
+  }
+}).default({});
+
+export type StartToolOAuth = z.infer<typeof startToolOAuthSchema>;
+
+export const completeToolOAuthCodeSchema = z.object({
+  input: z.string().trim().min(1, "Paste an authorization code or callback URL").max(8192),
+  state: z.string().trim().min(1).max(512).optional(),
+}).strict();
+
+export type CompleteToolOAuthCode = z.infer<typeof completeToolOAuthCodeSchema>;
 
 export const upsertToolCatalogEntrySchema = z.object({
   applicationId: z.string().guid(),
@@ -671,7 +1039,7 @@ export const createToolMcpGatewayTokenSchema = z.object({
   subjectType: toolMcpGatewayTokenSubjectTypeSchema.default("gateway_client").optional(),
   subjectId: z.string().trim().min(1).max(240).optional().nullable(),
   clientLabel: z.string().trim().min(1).max(160),
-  ownerNote: z.string().trim().min(1).max(1000),
+  ownerNote: z.string().trim().max(1000).default(""),
   allowedActions: z.array(toolMcpGatewayTokenActionSchema).min(1).max(TOOL_MCP_GATEWAY_TOKEN_ACTIONS.length).default(["tools/list", "tools/call"]).optional(),
   expiresAt: z.coerce.date().optional().nullable(),
   expiryOverrideReason: z.string().trim().min(1).max(1000).optional().nullable(),
@@ -930,6 +1298,7 @@ export const toolTrustRuleBatchApprovalSchema = z.object({
 });
 
 export const createToolTrustRuleFromActionRequestSchema = z.object({
+  argumentMode: z.enum(["exact", "action"]).optional(),
   name: z.string().trim().min(1).max(160).optional(),
   description: z.string().max(4000).optional().nullable(),
   priority: z.number().int().min(0).max(10000).default(40),

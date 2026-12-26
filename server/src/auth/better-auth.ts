@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from "express";
 import type { IncomingHttpHeaders } from "node:http";
+import { isIP } from "node:net";
 import { betterAuth, type Auth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { toNodeHandler } from "better-auth/node";
@@ -11,7 +12,17 @@ import {
   authVerifications,
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
+import { isPasswordAuthDisabled } from "./password-auth-policy.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import {
+  prepareAuthMutationInvalidation,
+  registerBetterAuthSessionCache,
+  resolveCachedBetterAuthSessionFromHeaders,
+  sessionCookieNamesForPrefix,
+  type BetterAuthSessionResolver,
+  type BetterAuthSessionResult,
+  type BetterAuthSessionUser,
+} from "./session-cache.js";
 import {
   workspaceLoginHandoffPlugin,
   type WorkspaceHandoffExpectedIdentity,
@@ -23,31 +34,51 @@ import {
   resolveWorkspaceHandoffLocalWorkspaceId,
 } from "./workspace-login-handoff.js";
 
-export type BetterAuthSessionUser = {
-  id: string;
-  email?: string | null;
-  name?: string | null;
-};
-
-export type BetterAuthSessionResult = {
-  session: { id: string; userId: string } | null;
-  user: BetterAuthSessionUser | null;
-};
-
-type BetterAuthGetSessionApi = {
-  getSession?: (input: { headers: Headers }) => Promise<unknown>;
-};
+export type { BetterAuthSessionResult, BetterAuthSessionUser };
 
 type BetterAuthHandlerTarget = Extract<Parameters<typeof toNodeHandler>[0], { handler: Auth["handler"] }>;
-
-type BetterAuthSessionResolver = {
-  api?: BetterAuthGetSessionApi;
-};
 
 type BetterAuthInstance = BetterAuthHandlerTarget & BetterAuthSessionResolver;
 
 const AUTH_COOKIE_PREFIX_FALLBACK = "default";
 const AUTH_COOKIE_PREFIX_INVALID_SEGMENTS_RE = /[^a-zA-Z0-9_-]+/g;
+export const PAPERCLIP_VERIFIED_CLIENT_IP_HEADER = "x-paperclip-verified-client-ip";
+
+function defaultSessionCookieNames(): string[] {
+  return [
+    ...sessionCookieNamesForPrefix(deriveAuthCookiePrefix()),
+    ...sessionCookieNamesForPrefix(null),
+  ];
+}
+
+export function normalizeClientIpForBetterAuth(rawIp: string | undefined | null): string | null {
+  if (typeof rawIp !== "string") return null;
+  let candidate = rawIp.trim();
+  if (!candidate) return null;
+  const zoneIdx = candidate.indexOf("%");
+  if (zoneIdx > 0) {
+    candidate = candidate.slice(0, zoneIdx);
+  }
+  const v4Mapped = candidate.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (v4Mapped?.[1]) {
+    candidate = v4Mapped[1];
+  }
+  return isIP(candidate) !== 0 ? candidate : null;
+}
+
+export function resolveVerifiedClientIpFromRequest(
+  req: Pick<Request, "ip" | "socket">,
+): string | null {
+  return (
+    normalizeClientIpForBetterAuth(req.ip)
+    ?? normalizeClientIpForBetterAuth(req.socket?.remoteAddress)
+  );
+}
+
+export function legacyAccountIssuerForCreate(account: { providerId: string; issuer?: unknown }): string | null {
+  if (typeof account.issuer === "string" && account.issuer.trim()) return account.issuer;
+  return account.providerId === "credential" ? "local:credential" : null;
+}
 
 export function deriveAuthCookiePrefix(instanceId = resolvePaperclipInstanceId()): string {
   const scopedInstanceId = instanceId
@@ -61,6 +92,9 @@ export function buildBetterAuthAdvancedOptions(input: { disableSecureCookies: bo
   return {
     cookiePrefix: deriveAuthCookiePrefix(),
     ...(input.disableSecureCookies ? { useSecureCookies: false } : {}),
+    ipAddress: {
+      ipAddressHeaders: [PAPERCLIP_VERIFIED_CLIENT_IP_HEADER],
+    },
   };
 }
 
@@ -92,11 +126,21 @@ export function shouldDisableSecureAuthCookies(input: {
   authBaseUrlMode: Config["authBaseUrlMode"];
   authPublicBaseUrl: string | undefined;
   publicUrl?: string | undefined;
+  managedRuntimePublicUrl?: string | undefined;
+  requestUrl?: string | undefined;
 }): boolean {
   const publicUrl = (
     input.publicUrl?.trim() ||
     (input.authBaseUrlMode === "explicit" ? input.authPublicBaseUrl?.trim() : "")
   );
+  if (
+    input.deploymentMode === "authenticated" &&
+    isHttpsUrl(publicUrl) &&
+    isHttpsUrl(input.managedRuntimePublicUrl) &&
+    isHttpLoopbackUrl(input.requestUrl)
+  ) {
+    return true;
+  }
   if (publicUrl) return publicUrl.startsWith("http://");
 
   return (
@@ -106,6 +150,52 @@ export function shouldDisableSecureAuthCookies(input: {
       input.deploymentExposure === undefined
     )
   );
+}
+
+function isHttpsUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "[::1]" ||
+    normalized === "::1"
+  );
+}
+
+function isHttpLoopbackUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && isLoopbackHostname(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function requestUrlFromHeaders(headers: Headers): string | undefined {
+  const host = headers.get("host")?.trim();
+  if (!host) return undefined;
+
+  const forwardedProtocol = headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim().toLowerCase();
+  const protocol = forwardedProtocol === "http" || forwardedProtocol === "https"
+    ? forwardedProtocol
+    : (() => {
+      try {
+        return isLoopbackHostname(new URL(`http://${host}`).hostname) ? "http" : "https";
+      } catch {
+        return "https";
+      }
+    })();
+  return `${protocol}://${host}`;
 }
 
 function headersFromNodeHeaders(rawHeaders: IncomingHttpHeaders): Headers {
@@ -122,7 +212,13 @@ function headersFromNodeHeaders(rawHeaders: IncomingHttpHeaders): Headers {
 }
 
 function headersFromExpressRequest(req: Request): Headers {
-  return headersFromNodeHeaders(req.headers);
+  const headers = headersFromNodeHeaders(req.headers);
+  headers.delete(PAPERCLIP_VERIFIED_CLIENT_IP_HEADER);
+  const verifiedIp = resolveVerifiedClientIpFromRequest(req);
+  if (verifiedIp) {
+    headers.set(PAPERCLIP_VERIFIED_CLIENT_IP_HEADER, verifiedIp);
+  }
+  return headers;
 }
 
 export function deriveAuthTrustedOrigins(config: Config, opts?: { listenPort?: number }): string[] {
@@ -185,6 +281,7 @@ export function resolveWorkspaceHandoffIdentity(
 export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins: string[]): BetterAuthInstance {
   const baseUrl = config.authBaseUrlMode === "explicit" ? config.authPublicBaseUrl : undefined;
   const publicUrl = process.env.PAPERCLIP_PUBLIC_URL?.trim() || baseUrl;
+  const managedRuntimePublicUrl = process.env.PAPERCLIP_MANAGED_RUNTIME_PUBLIC_URL?.trim() || undefined;
   const secret = process.env.BETTER_AUTH_SECRET ?? process.env.PAPERCLIP_AGENT_JWT_SECRET;
   if (!secret) {
     throw new Error(
@@ -213,8 +310,22 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
         verification: authVerifications,
       },
     }),
+    account: {
+      additionalFields: {
+        issuer: { type: "string" as const, required: false, input: false, returned: false },
+      },
+    },
+    databaseHooks: {
+      account: {
+        create: {
+          before: async (account: { providerId: string; issuer?: unknown }) => ({
+            data: { ...account, issuer: legacyAccountIssuerForCreate(account) },
+          }),
+        },
+      },
+    },
     emailAndPassword: {
-      enabled: true,
+      enabled: !isPasswordAuthDisabled(),
       requireEmailVerification: false,
       disableSignUp: config.authDisableSignUp,
     },
@@ -252,13 +363,100 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     delete (authConfig as { baseURL?: string }).baseURL;
   }
 
-  return betterAuth(authConfig);
+  const sessionCookieNames = sessionCookieNamesForPrefix(authConfig.advanced.cookiePrefix);
+  const defaultAuth = betterAuth(authConfig);
+  const supportsManagedLoopbackAuth = Boolean(
+    !disableSecureCookies &&
+    isHttpsUrl(publicUrl) &&
+    isHttpsUrl(managedRuntimePublicUrl),
+  );
+  if (!supportsManagedLoopbackAuth) {
+    registerBetterAuthSessionCache(defaultAuth, { db, sessionCookieNames });
+    return defaultAuth;
+  }
+
+  // Better Auth fixes both the Secure attribute and the __Secure- name prefix
+  // when an instance is created. Keep the public instance unchanged and route
+  // only managed HTTP-loopback requests through a cookie-compatible instance.
+  const loopbackAuth = betterAuth({
+    ...authConfig,
+    advanced: buildBetterAuthAdvancedOptions({ disableSecureCookies: true }),
+  });
+  const cookieSecurityInput = {
+    deploymentMode: config.deploymentMode,
+    deploymentExposure: config.deploymentExposure,
+    authBaseUrlMode: config.authBaseUrlMode,
+    authPublicBaseUrl: config.authPublicBaseUrl,
+    publicUrl,
+    managedRuntimePublicUrl,
+  };
+
+  const compositeAuth: BetterAuthInstance = {
+    handler: (request) => {
+      const auth = shouldDisableSecureAuthCookies({
+        ...cookieSecurityInput,
+        requestUrl: request.url,
+      }) ? loopbackAuth : defaultAuth;
+      return auth.handler(request);
+    },
+    api: {
+      getSession: (input) => {
+        const auth = shouldDisableSecureAuthCookies({
+          ...cookieSecurityInput,
+          requestUrl: requestUrlFromHeaders(input.headers),
+        }) ? loopbackAuth : defaultAuth;
+        return auth.api.getSession(input);
+      },
+    },
+  };
+  registerBetterAuthSessionCache(compositeAuth, { db, sessionCookieNames });
+  return compositeAuth;
 }
 
 export function createBetterAuthHandler(auth: BetterAuthHandlerTarget): RequestHandler {
   const handler = toNodeHandler(auth);
   return (req, res, next) => {
-    void Promise.resolve(handler(req, res)).catch(next);
+    for (const key of Object.keys(req.headers)) {
+      if (key.toLowerCase() === PAPERCLIP_VERIFIED_CLIENT_IP_HEADER) {
+        delete req.headers[key];
+      }
+    }
+    const verifiedIp = resolveVerifiedClientIpFromRequest(req);
+    if (verifiedIp) {
+      req.headers[PAPERCLIP_VERIFIED_CLIENT_IP_HEADER] = verifiedIp;
+    }
+    const invalidation = prepareAuthMutationInvalidation(auth, req, defaultSessionCookieNames());
+    invalidation?.onBefore();
+    let finalized = false;
+    const finalizeAfter = (statusCode: number, succeeded: boolean) => {
+      if (finalized) return;
+      finalized = true;
+      invalidation?.onAfter(statusCode, succeeded);
+    };
+    const origEnd = res.end.bind(res);
+    res.end = ((...args: Parameters<typeof res.end>) => {
+      finalizeAfter(res.statusCode, true);
+      return origEnd(...args);
+    }) as typeof res.end;
+    let handlerPromise: Promise<unknown>;
+    try {
+      handlerPromise = Promise.resolve(handler(req, res));
+    } catch (error) {
+      res.end = origEnd;
+      finalizeAfter(res.statusCode, false);
+      next(error);
+      return;
+    }
+    void handlerPromise.then(
+      () => {
+        finalizeAfter(res.statusCode, true);
+      },
+      (error) => {
+        res.end = origEnd;
+        finalizeAfter(res.statusCode, false);
+        next(error);
+      },
+    );
   };
 }
 
@@ -266,31 +464,10 @@ export async function resolveBetterAuthSessionFromHeaders(
   auth: BetterAuthSessionResolver,
   headers: Headers,
 ): Promise<BetterAuthSessionResult | null> {
-  const api = auth.api;
-  if (!api?.getSession) return null;
-
-  const sessionValue = await api.getSession({
-    headers,
+  return resolveCachedBetterAuthSessionFromHeaders(auth, headers, {
+    isLoopback: isHttpLoopbackUrl(requestUrlFromHeaders(headers)),
+    fallbackCookieNames: defaultSessionCookieNames(),
   });
-  if (!sessionValue || typeof sessionValue !== "object") return null;
-
-  const value = sessionValue as {
-    session?: { id?: string; userId?: string } | null;
-    user?: { id?: string; email?: string | null; name?: string | null } | null;
-  };
-  const session = value.session?.id && value.session.userId
-    ? { id: value.session.id, userId: value.session.userId }
-    : null;
-  const user = value.user?.id
-    ? {
-        id: value.user.id,
-        email: value.user.email ?? null,
-        name: value.user.name ?? null,
-      }
-    : null;
-
-  if (!session || !user) return null;
-  return { session, user };
 }
 
 export async function resolveBetterAuthSession(

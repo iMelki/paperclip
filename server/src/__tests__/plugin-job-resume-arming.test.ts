@@ -171,7 +171,7 @@ async function createApp(world: ReturnType<typeof makeWorld>) {
   return app;
 }
 
-describe.sequential("resume arms the schedule safely", { timeout: 30_000 }, () => {
+describe("resume arms the schedule safely", { concurrent: false, timeout: 30_000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRegistry.getById.mockResolvedValue({
