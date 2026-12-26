@@ -71,6 +71,13 @@ This file is the durable local index for active `paperclip` issues.
     POSIX separator form and added a cross-host regression; this removes the
     deterministic Windows `release-package-map list/check` mismatch. The
     remaining lifecycle, pack, full-matrix, and process-cleanup gates stay open.
+  - 2026-08-12: replaced the nine published-package `rm`/`cp`/`mv` lifecycle
+    fragments with shared Node prepare/restore helpers. Collision, generator
+    failure, byte-preserving restore, and manifest wiring tests pass. Server
+    `bash`/cleanup scripts and the remaining full pack matrix are separate gates.
+  - 2026-08-12: fixed two Windows baseline regressions found by the normal hook:
+    exact-case `SKILL.md` directory detection and host-native Codex sandbox
+    home separators. Existing focused suites cover both paths.
 
 - [#19 - Make headless onboarding and doctor failures automation-safe](https://github.com/iMelki/paperclip/issues/19)
   - Implemented explicit config-only `onboard --yes --no-run` behavior and
