@@ -259,6 +259,7 @@ const DECLARED_SOURCE_TESTS = new Map([
   ["server/src/services/issue-assignment-wakeup.ts", ["server/src/__tests__/routines-service.test.ts", "server/src/__tests__/heartbeat-refused-assignment-wake.test.ts"]],
   ["server/src/services/plugin-job-scheduler-legacy.ts", ["server/src/__tests__/plugin-company-job-scheduler.test.ts", "server/src/__tests__/plugin-job-resume-arming.test.ts"]],
   ["server/src/services/recovery/service.ts", ["server/src/__tests__/issue-recovery-actions.test.ts"]],
+  ["server/src/services/recovery/run-result-read.ts", ["server/src/__tests__/issue-recovery-actions.test.ts"]],
   ["server/src/services/tool-access/catalog/descriptors.ts", ["server/src/__tests__/tool-access-service.test.ts", "server/src/__tests__/github-oauth-connection.test.ts"]],
   ["server/src/services/tool-access/catalog/discovery.ts", ["server/src/__tests__/tool-access-service.test.ts"]],
   ["server/src/services/tool-access/catalog/health.ts", ["server/src/__tests__/tool-access-service.test.ts"]],
