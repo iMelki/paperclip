@@ -48,6 +48,8 @@ import {
   createEmbeddedPostgresLogBuffer,
   formatEmbeddedPostgresError,
   prepareEmbeddedPostgresNativeRuntime,
+  waitForEmbeddedPostgresReady,
+  type EmbeddedPostgresStartupIdentity,
 } from "@paperclipai/db";
 import type { Command } from "commander";
 import { ensureAgentJwtSecret, loadPaperclipEnvFile, mergePaperclipEnvEntries, readPaperclipEnvEntries, resolvePaperclipEnvFile } from "../config/env.js";
@@ -176,6 +178,7 @@ type EmbeddedPostgresCtor = new (opts: {
 
 type EmbeddedPostgresHandle = {
   port: number;
+  identity: EmbeddedPostgresStartupIdentity;
   startedByThisProcess: boolean;
   stop: () => Promise<void>;
 };
@@ -1100,8 +1103,16 @@ async function ensureEmbeddedPostgres(dataDir: string, preferredPort: number): P
   const postmasterPidFile = path.resolve(dataDir, "postmaster.pid");
   const runningPid = readRunningPostmasterPid(postmasterPidFile);
   if (runningPid) {
+    const runningPort = readPidFilePort(postmasterPidFile) ?? preferredPort;
+    const identity = await waitForEmbeddedPostgresReady(
+      `postgres://paperclip:paperclip@127.0.0.1:${runningPort}/postgres`,
+      postmasterPidFile,
+      dataDir,
+      runningPort,
+    );
     return {
-      port: readPidFilePort(postmasterPidFile) ?? preferredPort,
+      port: runningPort,
+      identity,
       startedByThisProcess: false,
       stop: async () => {},
     };
@@ -1142,8 +1153,22 @@ async function ensureEmbeddedPostgres(dataDir: string, preferredPort: number): P
     });
   }
 
+  let identity: EmbeddedPostgresStartupIdentity;
+  try {
+    identity = await waitForEmbeddedPostgresReady(
+      `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`,
+      postmasterPidFile,
+      dataDir,
+      port,
+    );
+  } catch (error) {
+    await instance.stop().catch(() => undefined);
+    throw error;
+  }
+
   return {
     port,
+    identity,
     startedByThisProcess: true,
     stop: async () => {
       await instance.stop();
@@ -1336,7 +1361,7 @@ async function seedWorktreeDatabase(input: {
         input.sourceConfig.database.embeddedPostgresPort,
       );
       const sourceAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${sourceHandle.port}/postgres`;
-      await ensurePostgresDatabase(sourceAdminConnectionString, "paperclip");
+      await ensurePostgresDatabase(sourceAdminConnectionString, "paperclip", sourceHandle.identity);
     }
     const sourceConnectionString = resolveSourceConnectionString(
       input.sourceConfig,

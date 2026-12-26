@@ -4,6 +4,7 @@ import path from "node:path";
 import { ensurePostgresDatabase, getPostgresDataDirectory } from "./client.js";
 import { createEmbeddedPostgresLogBuffer, formatEmbeddedPostgresError } from "./embedded-postgres-error.js";
 import { resolveEmbeddedPostgresLock } from "./embedded-postgres-lock.js";
+import { waitForEmbeddedPostgresReady } from "./embedded-postgres-readiness.js";
 import { prepareEmbeddedPostgresNativeRuntime } from "./embedded-postgres-native.js";
 import { resolveDatabaseTarget } from "./runtime-config.js";
 
@@ -83,7 +84,7 @@ async function ensureEmbeddedPostgresConnection(
   const preferredAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${preferredPort}/postgres`;
   const logBuffer = createEmbeddedPostgresLogBuffer();
 
-  if (lockState.state !== "running" && existsSync(pgVersionFile)) {
+  if (lockState.state === "missing" && existsSync(pgVersionFile)) {
     let actualDataDir: string | null = null;
     try {
       actualDataDir = await getPostgresDataDirectory(preferredAdminConnectionString);
@@ -91,15 +92,9 @@ async function ensureEmbeddedPostgresConnection(
       // A failed probe is not evidence that PostgreSQL is stopped.
     }
     if (typeof actualDataDir === "string" && path.resolve(actualDataDir) === path.resolve(dataDir)) {
-      await ensurePostgresDatabase(preferredAdminConnectionString, "paperclip");
-      process.emitWarning(
-        `Adopting an existing PostgreSQL instance on port ${preferredPort} for embedded data dir ${dataDir} because postmaster.pid is missing.`,
+      throw new Error(
+        `PostgreSQL is reachable on port ${preferredPort} for ${dataDir}, but postmaster.pid does not prove a live owner; refusing database access`,
       );
-      return {
-        connectionString: `postgres://paperclip:paperclip@127.0.0.1:${preferredPort}/paperclip`,
-        source: `embedded-postgres@${preferredPort}`,
-        stop: async () => {},
-      };
     }
     if (selectedPort !== preferredPort && typeof actualDataDir !== "string") {
       throw new Error(
@@ -111,10 +106,28 @@ async function ensureEmbeddedPostgresConnection(
   if (lockState.state === "running") {
     const port = lockState.port;
     const adminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`;
-    await ensurePostgresDatabase(adminConnectionString, "paperclip");
+    const identity = await waitForEmbeddedPostgresReady(adminConnectionString, postmasterPidFile, dataDir, port);
+    await ensurePostgresDatabase(adminConnectionString, "paperclip", identity);
     return {
       connectionString: `postgres://paperclip:paperclip@127.0.0.1:${port}/paperclip`,
       source: `embedded-postgres@${port}`,
+      stop: async () => {},
+    };
+  }
+
+  if (lockState.state === "starting") {
+    const adminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${lockState.port}/postgres`;
+    const identity = await waitForEmbeddedPostgresReady(
+      adminConnectionString,
+      postmasterPidFile,
+      dataDir,
+      lockState.port,
+      { previousPid: lockState.pid },
+    );
+    await ensurePostgresDatabase(adminConnectionString, "paperclip", identity);
+    return {
+      connectionString: `postgres://paperclip:paperclip@127.0.0.1:${lockState.port}/paperclip`,
+      source: `embedded-postgres@${lockState.port}`,
       stop: async () => {},
     };
   }
@@ -151,7 +164,14 @@ async function ensureEmbeddedPostgresConnection(
   }
 
   const adminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${selectedPort}/postgres`;
-  await ensurePostgresDatabase(adminConnectionString, "paperclip");
+  const identity = await waitForEmbeddedPostgresReady(
+    adminConnectionString,
+    postmasterPidFile,
+    dataDir,
+    selectedPort,
+    { previousPid: lockState.state === "stale" ? lockState.pid : undefined },
+  );
+  await ensurePostgresDatabase(adminConnectionString, "paperclip", identity);
 
   return {
     connectionString: `postgres://paperclip:paperclip@127.0.0.1:${selectedPort}/paperclip`,

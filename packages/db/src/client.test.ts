@@ -3,11 +3,17 @@ import fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import postgres from "postgres";
 import {
+  __ensurePostgresDatabaseForTests,
+  ensurePostgresDatabase,
   applyPendingMigrations,
+  getPostgresServerIdentity,
   inspectMigrations,
   resetPostgresDatabase,
 } from "./client.js";
 import {
+  __startEmbeddedPostgresAtPortForTests,
+  __startEmbeddedPostgresWithRetryForTests,
+  __stopEmbeddedPostgresBoundedForTests,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./test-embedded-postgres.js";
@@ -90,6 +96,101 @@ if (!embeddedPostgresSupport.supported) {
 }
 
 describeEmbeddedPostgres("resetPostgresDatabase", () => {
+  it("pins database creation to the verified PostgreSQL session identity", async () => {
+    const connectionString = await createTempDatabase();
+    const adminUrl = new URL(connectionString);
+    adminUrl.pathname = "/postgres";
+    const adminConnectionString = adminUrl.toString();
+    const identity = await getPostgresServerIdentity(adminConnectionString);
+    expect(identity).not.toBeNull();
+
+    const expected = { ...identity!, postmasterStartTime: "not-this-server" };
+    await expect(ensurePostgresDatabase(adminConnectionString, "paperclip_identity_guard", expected))
+      .rejects.toThrow("identity changed before database access");
+    const tlsUrl = new URL(adminConnectionString);
+    tlsUrl.searchParams.set("sslmode", "require");
+    await expect(ensurePostgresDatabase(tlsUrl.toString(), "paperclip_identity_guard", identity!))
+      .rejects.toThrow("does not support TLS connection options");
+
+    await expect(ensurePostgresDatabase(adminConnectionString, "paperclip_identity_guard", identity!))
+      .resolves.toBe("created");
+    await expect(ensurePostgresDatabase(adminConnectionString, "paperclip_identity_guard", identity!))
+      .resolves.toBe("exists");
+  }, 30_000);
+
+  it("does not create a database on a replacement server bound to the same port", async () => {
+    const serverA = await __startEmbeddedPostgresWithRetryForTests("paperclip-db-rebind-a-");
+    const adminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${serverA.port}/postgres`;
+    let serverAStopped = false;
+    type TestServer = Awaited<ReturnType<typeof __startEmbeddedPostgresAtPortForTests>>;
+    const serverBRef: { current?: TestServer } = {};
+    let replacementStartError: unknown;
+    try {
+      const identityA = await getPostgresServerIdentity(adminConnectionString);
+      expect(identityA).not.toBeNull();
+
+      let ensureError: unknown;
+      try {
+        await __ensurePostgresDatabaseForTests(adminConnectionString, "paperclip_rebind_guard", identityA!, {
+          afterFinalIdentityCheck: async () => {
+            await serverA.instance.stop();
+            serverAStopped = true;
+            try {
+              serverBRef.current = await __startEmbeddedPostgresAtPortForTests("paperclip-db-rebind-b-", serverA.port);
+            } catch (error) {
+              replacementStartError = error;
+              throw error;
+            }
+          },
+        });
+      } catch (error) {
+        ensureError = error;
+      }
+
+      if (!serverBRef.current) {
+        throw new Error(`Replacement PostgreSQL server did not start: ${String(replacementStartError)}`);
+      }
+      const serverB = serverBRef.current;
+      expect(ensureError).toBeInstanceOf(Error);
+      expect((ensureError as Error).message).toMatch(/refusing database (access|creation)/i);
+
+      const replacementIdentity = await getPostgresServerIdentity(adminConnectionString);
+      expect(replacementIdentity?.dataDirectory.replaceAll("\\", "/").toLowerCase())
+        .toBe(serverB.dataDir.replaceAll("\\", "/").toLowerCase());
+      expect(replacementIdentity?.postmasterStartTime).not.toBe(identityA!.postmasterStartTime);
+
+      const verify = postgres(adminConnectionString, { max: 1, onnotice: () => {} });
+      try {
+        const rows = await verify<{ one: number }[]>`
+          select 1 as one from pg_database where datname = 'paperclip_rebind_guard'
+        `;
+        expect(rows).toHaveLength(0);
+      } finally {
+        await verify.end();
+      }
+    } finally {
+      if (serverBRef.current) {
+        const serverB = serverBRef.current;
+        await __stopEmbeddedPostgresBoundedForTests(
+          serverB.instance,
+          serverB.dataDir,
+          () => fs.rmSync(serverB.dataDir, { recursive: true, force: true }),
+          { stopTimeoutMs: 30_000 },
+        );
+      }
+      if (serverAStopped) {
+        fs.rmSync(serverA.dataDir, { recursive: true, force: true });
+      } else {
+        await __stopEmbeddedPostgresBoundedForTests(
+          serverA.instance,
+          serverA.dataDir,
+          () => fs.rmSync(serverA.dataDir, { recursive: true, force: true }),
+          { stopTimeoutMs: 30_000 },
+        );
+      }
+    }
+  }, 120_000);
+
   it("recreates an existing database so stale tables are removed", async () => {
     const connectionString = await createTempDatabase();
     const adminUrl = new URL(connectionString);

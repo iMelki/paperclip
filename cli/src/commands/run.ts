@@ -195,7 +195,10 @@ async function importServerEntry(): Promise<StartedServer> {
 
   // Production mode: import the published @paperclipai/server package
   try {
-    const mod = await import("@paperclipai/server");
+    // Keep this runtime-loaded package behind the CLI's existing unknown-module contract.
+    // The server is typechecked separately; resolving its implementation here duplicates that graph.
+    const serverPackage: string = "@paperclipai/server";
+    const mod: unknown = await import(serverPackage);
     return await startServerFromModule(mod, "@paperclipai/server");
   } catch (err) {
     const missingSpecifier = getMissingModuleSpecifier(err);

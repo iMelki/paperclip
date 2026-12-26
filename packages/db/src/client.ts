@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { drizzle as drizzlePg } from "drizzle-orm/postgres-js";
 import { migrate as migratePg } from "drizzle-orm/postgres-js/migrator";
 import { readFile, readdir } from "node:fs/promises";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import * as schema from "./schema/index.js";
@@ -10,8 +11,225 @@ const MIGRATIONS_FOLDER = fileURLToPath(new URL("./migrations", import.meta.url)
 const DRIZZLE_MIGRATIONS_TABLE = "__drizzle_migrations";
 const MIGRATIONS_JOURNAL_JSON = fileURLToPath(new URL("./migrations/meta/_journal.json", import.meta.url));
 
-function createUtilitySql(url: string) {
-  return postgres(url, { max: 1, onnotice: () => {} });
+type SingleSocketProvider = {
+  provide: () => Promise<net.Socket>;
+  isClosed: () => boolean;
+  destroy: () => void;
+};
+
+type EnsurePostgresDatabaseTestHooks = {
+  afterFinalIdentityCheck?: () => void | Promise<void>;
+};
+
+function createSingleSocketProvider(
+  url: string,
+  timeoutMs: number,
+): SingleSocketProvider {
+  const target = new URL(url);
+  const hostname = target.hostname.replace(/^\[|\]$/g, "");
+  if (!new Set(["127.0.0.1", "localhost", "::1"]).has(hostname.toLowerCase())) {
+    throw new Error("A single-socket PostgreSQL identity check requires a loopback endpoint");
+  }
+  if (["ssl", "sslmode", "sslrootcert"].some((key) => target.searchParams.has(key))) {
+    throw new Error("A single-socket PostgreSQL identity check does not support TLS connection options");
+  }
+  const inheritedSsl = process.env.PGSSL?.trim().toLowerCase();
+  if (inheritedSsl && !new Set(["false", "0", "no", "disable"]).has(inheritedSsl)) {
+    throw new Error("A single-socket PostgreSQL identity check does not support inherited PGSSL settings");
+  }
+  const port = Number(target.port || 5432);
+  let provided = false;
+  let socketClosed = false;
+  let socket: net.Socket | null = null;
+
+  return {
+    isClosed: () => socketClosed,
+    destroy: () => {
+      socketClosed = true;
+      socket?.destroy();
+    },
+    provide: async () => {
+      if (provided || socketClosed) {
+        throw new Error("Refusing to reconnect the PostgreSQL identity-check session");
+      }
+      provided = true;
+
+      socket = net.createConnection({ host: hostname, port });
+      const connectedSocket = socket;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const finish = (error?: Error) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            connectedSocket.off("connect", onConnect);
+            connectedSocket.off("close", onCloseBeforeConnect);
+            if (error) {
+              socketClosed = true;
+              connectedSocket.destroy();
+              reject(error);
+            } else {
+              resolve();
+            }
+          };
+          const timer = setTimeout(() => {
+            finish(new Error(`PostgreSQL socket connection exceeded ${timeoutMs}ms`));
+          }, timeoutMs);
+          const onConnect = () => {
+            connectedSocket.once("close", () => {
+              socketClosed = true;
+            });
+            finish();
+          };
+          const onCloseBeforeConnect = () => {
+            finish(new Error("PostgreSQL socket closed before connecting"));
+          };
+          connectedSocket.on("error", (error) => {
+            if (!settled) finish(error);
+            else socketClosed = true;
+          });
+          connectedSocket.once("connect", onConnect);
+          connectedSocket.once("close", onCloseBeforeConnect);
+        });
+        return connectedSocket;
+      } catch (error) {
+        socketClosed = true;
+        connectedSocket.destroy();
+        throw error;
+      }
+    },
+  };
+}
+
+function createUtilitySql(url: string, timeoutMs?: number, singleSocketProvider?: SingleSocketProvider) {
+  let sql: ReturnType<typeof postgres>;
+  const options = {
+    max: 1,
+    onnotice: () => {},
+    ...(singleSocketProvider ? {
+      onclose: () => {
+        void sql.end({ timeout: 0 }).catch(() => {});
+      },
+    } : {}),
+    ...(timeoutMs === undefined ? {} : {
+      connect_timeout: Math.max(1, Math.ceil(timeoutMs / 1000)),
+      connection: { statement_timeout: timeoutMs },
+    }),
+    ...(singleSocketProvider ? {
+      socket: singleSocketProvider.provide,
+      ssl: false,
+    } : {}),
+  };
+  sql = postgres(url, options as never);
+  return sql;
+}
+
+async function awaitUtilityQuery<T>(
+  sql: ReturnType<typeof createUtilitySql>,
+  operation: PromiseLike<T>,
+  timeoutMs: number,
+  label: string,
+  onTimeout?: () => void,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      onTimeout?.();
+      void sql.end({ timeout: 0 }).catch(() => {});
+      reject(new Error(`${label} exceeded ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve(operation), deadline]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function ensurePostgresDatabaseOnVerifiedServer(
+  url: string,
+  databaseName: string,
+  expectedIdentity: PostgresServerIdentity,
+  testHooks?: EnsurePostgresDatabaseTestHooks,
+): Promise<"created" | "exists"> {
+  const operationTimeoutMs = 15_000;
+  const singleSocket = createSingleSocketProvider(url, 5_000);
+  const sql = createUtilitySql(url, 5_000, singleSocket);
+  let deadlineTimer: NodeJS.Timeout | undefined;
+
+  const work = (async () => {
+    const run = <T>(label: string, operation: PromiseLike<T>) => {
+      if (singleSocket.isClosed()) {
+        throw new Error("PostgreSQL identity-check session closed; refusing database access");
+      }
+      return awaitUtilityQuery(sql, operation, 5_000, label, singleSocket.destroy);
+    };
+    const assertExpectedIdentity = async () => {
+      const rows = await run("PostgreSQL identity check", sql<{
+        data_directory: string | null;
+        port: number | null;
+        postmaster_start_time: string | null;
+      }[]>`
+        SELECT current_setting('data_directory', true) AS data_directory,
+          inet_server_port() AS port,
+          pg_postmaster_start_time()::text AS postmaster_start_time
+      `);
+      const actual = rows[0];
+      const expectedDataDirectory = process.platform === "win32"
+        ? expectedIdentity.dataDirectory.replaceAll("/", "\\").toLowerCase()
+        : expectedIdentity.dataDirectory;
+      const actualDataDirectory = typeof actual?.data_directory === "string"
+        ? process.platform === "win32"
+          ? actual.data_directory.replaceAll("/", "\\").toLowerCase()
+          : actual.data_directory
+        : null;
+      if (actualDataDirectory !== expectedDataDirectory ||
+          actual.port !== expectedIdentity.port ||
+          actual.postmaster_start_time !== expectedIdentity.postmasterStartTime) {
+        throw new Error("PostgreSQL server identity changed before database access; refusing database creation");
+      }
+    };
+
+    try {
+      await assertExpectedIdentity();
+      const existing = await run("PostgreSQL database-existence check", sql<{ one: number }[]>`
+        select 1 as one from pg_database where datname = ${databaseName} limit 1
+      `);
+      if (existing.length > 0) return "exists" as const;
+
+      await assertExpectedIdentity();
+      await testHooks?.afterFinalIdentityCheck?.();
+      if (singleSocket.isClosed()) {
+        throw new Error("PostgreSQL identity-check session closed; refusing database creation");
+      }
+      await run(
+        "PostgreSQL database creation",
+        sql.unsafe(`create database "${databaseName}" encoding 'UTF8' lc_collate 'C' lc_ctype 'C' template template0`),
+      );
+      return "created" as const;
+    } finally {
+      try {
+        await sql.end({ timeout: 1 });
+      } finally {
+        singleSocket.destroy();
+      }
+    }
+  })();
+
+  const deadline = new Promise<never>((_resolve, reject) => {
+    deadlineTimer = setTimeout(() => {
+      singleSocket.destroy();
+      void sql.end({ timeout: 0 }).catch(() => {});
+      reject(new Error(`PostgreSQL identity-bound database creation exceeded ${operationTimeoutMs}ms`));
+    }, operationTimeoutMs);
+  });
+
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    if (deadlineTimer) clearTimeout(deadlineTimer);
+  }
 }
 
 function isSafeIdentifier(value: string): boolean {
@@ -114,19 +332,58 @@ export function createDb(url: string, options?: DatabaseClientOptions) {
   return drizzlePg(sql, { schema });
 }
 
-export async function getPostgresDataDirectory(url: string): Promise<string | null> {
-  const sql = createUtilitySql(url);
+export type PostgresServerIdentity = {
+  dataDirectory: string;
+  port: number;
+  postmasterStartTime: string;
+};
+
+export function __createSingleSocketProviderForTests(url: string, timeoutMs = 5_000): SingleSocketProvider {
+  return createSingleSocketProvider(url, timeoutMs);
+}
+
+export async function getPostgresServerIdentity(
+  url: string,
+  timeoutMs = 1_000,
+): Promise<PostgresServerIdentity | null> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return null;
+  const sql = createUtilitySql(url, timeoutMs);
+  let timer: NodeJS.Timeout | undefined;
   try {
-    const rows = await sql<{ data_directory: string | null }[]>`
-      SELECT current_setting('data_directory', true) AS data_directory
-    `;
-    const actual = rows[0]?.data_directory;
-    return typeof actual === "string" && actual.length > 0 ? actual : null;
+    const query = sql<{
+      data_directory: string | null;
+      port: number | null;
+      postmaster_start_time: string | null;
+    }[]>`
+      SELECT current_setting('data_directory', true) AS data_directory,
+        inet_server_port() AS port,
+        pg_postmaster_start_time()::text AS postmaster_start_time
+    `.execute();
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        void sql.end({ timeout: 0 }).catch(() => {});
+        reject(new Error(`PostgreSQL identity query exceeded ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    const rows = await Promise.race([query, timeout]);
+    const row = rows[0];
+    if (typeof row?.data_directory !== "string" || !row.data_directory ||
+        typeof row.port !== "number" || typeof row.postmaster_start_time !== "string") return null;
+    return {
+      dataDirectory: row.data_directory,
+      port: row.port,
+      postmasterStartTime: row.postmaster_start_time,
+    };
   } catch {
     return null;
   } finally {
-    await sql.end();
+    if (timer) clearTimeout(timer);
+    await sql.end({ timeout: 0 });
   }
+}
+
+export async function getPostgresDataDirectory(url: string, timeoutMs = 1_000): Promise<string | null> {
+  return (await getPostgresServerIdentity(url, timeoutMs))?.dataDirectory ?? null;
 }
 
 async function listMigrationFiles(): Promise<string[]> {
@@ -875,25 +1132,70 @@ export async function migratePostgresIfEmpty(url: string): Promise<MigrationBoot
   }
 }
 
+export async function __ensurePostgresDatabaseForTests(
+  url: string,
+  databaseName: string,
+  expectedIdentity: PostgresServerIdentity,
+  testHooks: EnsurePostgresDatabaseTestHooks,
+): Promise<"created" | "exists"> {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(databaseName)) {
+    throw new Error(`Unsafe database name: ${databaseName}`);
+  }
+  return ensurePostgresDatabaseOnVerifiedServer(url, databaseName, expectedIdentity, testHooks);
+}
+
 export async function ensurePostgresDatabase(
   url: string,
   databaseName: string,
+  expectedIdentity?: PostgresServerIdentity,
 ): Promise<"created" | "exists"> {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(databaseName)) {
     throw new Error(`Unsafe database name: ${databaseName}`);
   }
 
-  const sql = createUtilitySql(url);
+  if (expectedIdentity) {
+    return await ensurePostgresDatabaseOnVerifiedServer(url, databaseName, expectedIdentity);
+  }
+
+  const sql = createUtilitySql(url, 5_000);
+  let reserveTimedOut = false;
+  let reserveTimer: NodeJS.Timeout | undefined;
+  const reservePromise = sql.reserve();
+  void reservePromise.then((lateReserved) => {
+    if (reserveTimedOut) lateReserved.release();
+  }, () => {});
+  const reserveDeadline = new Promise<never>((_resolve, reject) => {
+    reserveTimer = setTimeout(() => {
+      reserveTimedOut = true;
+      void sql.end({ timeout: 0 }).catch(() => {});
+      reject(new Error("Timed out acquiring a PostgreSQL connection for database identity verification"));
+    }, 5_000);
+  });
+  let reserved: Awaited<typeof reservePromise>;
   try {
-    const existing = await sql<{ one: number }[]>`
+    reserved = await Promise.race([reservePromise, reserveDeadline]);
+  } catch (error) {
+    await sql.end({ timeout: 0 });
+    throw error;
+  } finally {
+    if (reserveTimer) clearTimeout(reserveTimer);
+  }
+  try {
+    const existing = await awaitUtilityQuery(sql, reserved<{ one: number }[]>`
       select 1 as one from pg_database where datname = ${databaseName} limit 1
-    `;
+    `, 5_000, "PostgreSQL database-existence check");
     if (existing.length > 0) return "exists";
 
-    await sql.unsafe(`create database "${databaseName}" encoding 'UTF8' lc_collate 'C' lc_ctype 'C' template template0`);
+    await awaitUtilityQuery(
+      sql,
+      reserved.unsafe(`create database "${databaseName}" encoding 'UTF8' lc_collate 'C' lc_ctype 'C' template template0`).execute(),
+      5_000,
+      "PostgreSQL database creation",
+    );
     return "created";
   } finally {
-    await sql.end();
+    reserved.release();
+    await sql.end({ timeout: 1 });
   }
 }
 

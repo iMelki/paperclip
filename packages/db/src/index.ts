@@ -1,5 +1,6 @@
 export {
   createDb,
+  getPostgresServerIdentity,
   getPostgresDataDirectory,
   ensurePostgresDatabase,
   resetPostgresDatabase,
@@ -7,6 +8,7 @@ export {
   applyPendingMigrations,
   reconcilePendingMigrationHistory,
   type MigrationState,
+  type PostgresServerIdentity,
   type MigrationHistoryReconcileResult,
   migratePostgresIfEmpty,
   type MigrationBootstrapResult,
@@ -45,6 +47,11 @@ export {
   type EmbeddedPostgresLockOperations,
   type EmbeddedPostgresLockResult,
 } from "./embedded-postgres-lock.js";
+export {
+  waitForEmbeddedPostgresReady,
+  type EmbeddedPostgresReadinessOptions,
+  type EmbeddedPostgresStartupIdentity,
+} from "./embedded-postgres-readiness.js";
 export {
   ensureLinuxSharedLibraryAliases,
   prepareEmbeddedPostgresNativeRuntime,

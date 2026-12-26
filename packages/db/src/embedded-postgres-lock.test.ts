@@ -32,6 +32,16 @@ describe("resolveEmbeddedPostgresLock", () => {
     expect(f.readFile).toHaveBeenCalledTimes(2);
   });
 
+  it("classifies an identity-verified server with a dead old PID as still starting", async () => {
+    const f = fixture({
+      probeProcess: vi.fn(() => "stale" as const),
+      probePort: vi.fn(async () => "open" as const),
+      getDataDirectory: vi.fn(async () => "C:/paperclip/db"),
+    });
+    await expect(resolveEmbeddedPostgresLock("postmaster.pid", "C:/paperclip/db", f.operations))
+      .resolves.toEqual({ state: "starting", pid: 123, port: 54329 });
+  });
+
   it.each([
     ["unreadable lock", { readFile: vi.fn(() => { throw Object.assign(new Error("denied"), { code: "EACCES" }); }) }],
     ["malformed lock", { readFile: vi.fn(() => "not-a-pid\n") }],

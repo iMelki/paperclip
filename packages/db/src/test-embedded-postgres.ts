@@ -100,9 +100,9 @@ async function getAvailablePort(): Promise<number> {
   );
 }
 
-async function createEmbeddedPostgresTestInstance(tempDirPrefix: string) {
+async function createEmbeddedPostgresTestInstance(tempDirPrefix: string, requestedPort?: number) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), tempDirPrefix));
-  const port = await getAvailablePort();
+  const port = requestedPort ?? await getAvailablePort();
   const EmbeddedPostgres = await getEmbeddedPostgresCtor();
   const logBuffer = createEmbeddedPostgresLogBuffer();
   const instance = new EmbeddedPostgres({
@@ -343,6 +343,33 @@ async function startEmbeddedPostgresWithRetry(tempDirPrefix: string): Promise<{
 
 export const __startEmbeddedPostgresWithRetryForTests = startEmbeddedPostgresWithRetry;
 export const __embeddedPostgresStartMaxAttemptsForTests = EMBEDDED_POSTGRES_START_MAX_ATTEMPTS;
+
+export async function __startEmbeddedPostgresAtPortForTests(
+  tempDirPrefix: string,
+  port: number,
+): Promise<{
+  port: number;
+  dataDir: string;
+  instance: EmbeddedPostgresInstance;
+  getRecentLogs: () => string[];
+}> {
+  const created = await createEmbeddedPostgresTestInstance(tempDirPrefix, port);
+  try {
+    await created.instance.initialise();
+    await created.instance.start();
+    return created;
+  } catch (error) {
+    const stopped = await stopEmbeddedPostgresBounded(created.instance, created.dataDir, () => {
+      cleanupEmbeddedPostgresTestDirs(created.dataDir);
+    });
+    if (!stopped) {
+      throw new Error(`Replacement PostgreSQL fixture cleanup unresolved; data preserved at ${created.dataDir}`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
 
 function formatEmbeddedPostgresError(error: unknown, recentLogs: string[] = []): string {
   return formatEmbeddedPostgresErrorDetails(error, {

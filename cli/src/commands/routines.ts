@@ -10,6 +10,8 @@ import {
   ensurePostgresDatabase,
   formatEmbeddedPostgresError,
   prepareEmbeddedPostgresNativeRuntime,
+  waitForEmbeddedPostgresReady,
+  type EmbeddedPostgresStartupIdentity,
   routines,
 } from "@paperclipai/db";
 import { eq, inArray } from "drizzle-orm";
@@ -50,6 +52,7 @@ type EmbeddedPostgresCtor = new (opts: {
 
 type EmbeddedPostgresHandle = {
   port: number;
+  identity: EmbeddedPostgresStartupIdentity;
   startedByThisProcess: boolean;
   stop: () => Promise<void>;
 };
@@ -122,8 +125,16 @@ async function ensureEmbeddedPostgres(dataDir: string, preferredPort: number): P
   const postmasterPidFile = path.resolve(dataDir, "postmaster.pid");
   const runningPid = readRunningPostmasterPid(postmasterPidFile);
   if (runningPid) {
+    const runningPort = readPidFilePort(postmasterPidFile) ?? preferredPort;
+    const identity = await waitForEmbeddedPostgresReady(
+      `postgres://paperclip:paperclip@127.0.0.1:${runningPort}/postgres`,
+      postmasterPidFile,
+      dataDir,
+      runningPort,
+    );
     return {
-      port: readPidFilePort(postmasterPidFile) ?? preferredPort,
+      port: runningPort,
+      identity,
       startedByThisProcess: false,
       stop: async () => {},
     };
@@ -166,8 +177,22 @@ async function ensureEmbeddedPostgres(dataDir: string, preferredPort: number): P
     });
   }
 
+  let identity: EmbeddedPostgresStartupIdentity;
+  try {
+    identity = await waitForEmbeddedPostgresReady(
+      `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`,
+      postmasterPidFile,
+      dataDir,
+      port,
+    );
+  } catch (error) {
+    await instance.stop().catch(() => undefined);
+    throw error;
+  }
+
   return {
     port,
+    identity,
     startedByThisProcess: true,
     stop: async () => {
       await instance.stop();
@@ -196,7 +221,7 @@ async function openConfiguredDb(configPath: string): Promise<{
         config.database.embeddedPostgresPort,
       );
       const adminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${embeddedHandle.port}/postgres`;
-      await ensurePostgresDatabase(adminConnectionString, "paperclip");
+      await ensurePostgresDatabase(adminConnectionString, "paperclip", embeddedHandle.identity);
       const connectionString = `postgres://paperclip:paperclip@127.0.0.1:${embeddedHandle.port}/paperclip`;
       await applyPendingMigrations(connectionString);
       const db = createDb(connectionString) as ClosableDb;
@@ -259,7 +284,7 @@ export async function disableAllRoutinesInConfig(
         config.database.embeddedPostgresPort,
       );
       const adminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${embeddedHandle.port}/postgres`;
-      await ensurePostgresDatabase(adminConnectionString, "paperclip");
+      await ensurePostgresDatabase(adminConnectionString, "paperclip", embeddedHandle.identity);
       const connectionString = `postgres://paperclip:paperclip@127.0.0.1:${embeddedHandle.port}/paperclip`;
       await applyPendingMigrations(connectionString);
       db = createDb(connectionString) as ClosableDb;

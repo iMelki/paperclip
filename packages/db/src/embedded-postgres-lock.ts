@@ -5,6 +5,7 @@ import path from "node:path";
 export type EmbeddedPostgresLockResult =
   | { state: "missing" }
   | { state: "stale"; pid: number; port: number }
+  | { state: "starting"; pid: number; port: number }
   | { state: "running"; pid: number; port: number };
 
 export type EmbeddedPostgresLockOperations = {
@@ -116,7 +117,7 @@ export async function resolveEmbeddedPostgresLock(
     const actualDataDir = await ops.getDataDirectory(lock.port);
     if (actualDataDir && samePath(actualDataDir, expectedDataDir)) {
       assertLockUnchanged();
-      return { state: "running", pid: lock.pid, port: lock.port };
+      return { state: "starting", pid: lock.pid, port: lock.port };
     }
     throw new Error("Embedded PostgreSQL lock is stale but its port is occupied by an unverified server; preserving state and refusing startup");
   }

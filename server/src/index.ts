@@ -21,6 +21,7 @@ import {
   applyPendingMigrations,
   createEmbeddedPostgresLogBuffer,
   resolveEmbeddedPostgresLock,
+  waitForEmbeddedPostgresReady,
   prepareEmbeddedPostgresNativeRuntime,
   reconcilePendingMigrationHistory,
   formatDatabaseBackupResult,
@@ -420,9 +421,28 @@ export async function startServer(): Promise<StartedServer> {
       ),
     });
 
+    let embeddedIdentity: Awaited<ReturnType<typeof waitForEmbeddedPostgresReady>>;
     if (lockState.state === "running") {
       port = lockState.port;
+      const runningAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`;
+      embeddedIdentity = await waitForEmbeddedPostgresReady(
+        runningAdminConnectionString,
+        postmasterPidFile,
+        dataDir,
+        port,
+      );
       logger.warn(`Embedded PostgreSQL already running; reusing verified process (pid=${lockState.pid}, port=${port})`);
+    } else if (lockState.state === "starting") {
+      port = lockState.port;
+      const startingAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`;
+      embeddedIdentity = await waitForEmbeddedPostgresReady(
+        startingAdminConnectionString,
+        postmasterPidFile,
+        dataDir,
+        port,
+        { previousPid: lockState.pid },
+      );
+      logger.warn(`Embedded PostgreSQL startup completed and identity was verified (port=${port})`);
     } else {
       const configuredAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${configuredPort}/postgres`;
       let actualDataDir: string | null = null;
@@ -432,9 +452,8 @@ export async function startServer(): Promise<StartedServer> {
         // A failed probe is not evidence that PostgreSQL is stopped.
       }
       if (typeof actualDataDir === "string" && resolve(actualDataDir) === resolve(dataDir)) {
-        await ensurePostgresDatabase(configuredAdminConnectionString, "paperclip");
-        logger.warn(
-          `Embedded PostgreSQL appears to already be reachable without a pid file; reusing existing server on configured port ${configuredPort}`,
+        throw new Error(
+          `PostgreSQL is reachable on configured port ${configuredPort}, but postmaster.pid does not prove a live owner; refusing database access`,
         );
       } else {
         const detectedPort = await detectPort(configuredPort);
@@ -483,11 +502,19 @@ export async function startServer(): Promise<StartedServer> {
           });
         }
         embeddedPostgresStartedByThisProcess = true;
+        const embeddedAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`;
+        embeddedIdentity = await waitForEmbeddedPostgresReady(
+          embeddedAdminConnectionString,
+          postmasterPidFile,
+          dataDir,
+          port,
+          { previousPid: lockState.state === "stale" ? lockState.pid : undefined },
+        );
       }
     }
   
     const embeddedAdminConnectionString = `postgres://paperclip:paperclip@127.0.0.1:${port}/postgres`;
-    const dbStatus = await ensurePostgresDatabase(embeddedAdminConnectionString, "paperclip");
+    const dbStatus = await ensurePostgresDatabase(embeddedAdminConnectionString, "paperclip", embeddedIdentity);
     if (dbStatus === "created") {
       logger.info("Created embedded PostgreSQL database: paperclip");
     }

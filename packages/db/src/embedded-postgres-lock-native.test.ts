@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getPostgresDataDirectory } from "./client.js";
 import { resolveEmbeddedPostgresLock } from "./embedded-postgres-lock.js";
+import { waitForEmbeddedPostgresReady } from "./embedded-postgres-readiness.js";
 import {
   __startEmbeddedPostgresWithRetryForTests,
   __stopEmbeddedPostgresBoundedForTests,
@@ -20,16 +21,6 @@ async function waitForPostmasterPid(pidFile: string, stalePid: number, timeoutMs
       // PostgreSQL can briefly remove or replace postmaster.pid during startup.
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return null;
-}
-
-async function waitForDataDirectory(url: string, timeoutMs: number): Promise<string | null> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const dataDir = await getPostgresDataDirectory(url);
-    if (dataDir !== null) return dataDir;
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return null;
 }
@@ -56,12 +47,16 @@ describe("embedded PostgreSQL native stale-lock recovery", () => {
         .resolves.toEqual({ state: "stale", pid: SYNTHETIC_STALE_PID, port: cluster.port });
 
       await cluster.instance.start();
-      const postmasterPid = await waitForPostmasterPid(pidFile, SYNTHETIC_STALE_PID, 15_000);
-      expect(postmasterPid).not.toBeNull();
-
-      const activeDataDir = await waitForDataDirectory(
+      const activeServer = await waitForEmbeddedPostgresReady(
         `postgres://paperclip:paperclip@127.0.0.1:${cluster.port}/postgres`,
-        15_000,
+        pidFile,
+        cluster.dataDir,
+        cluster.port,
+        { previousPid: SYNTHETIC_STALE_PID },
+      );
+      expect(activeServer.pid).not.toBe(SYNTHETIC_STALE_PID);
+      const activeDataDir = await getPostgresDataDirectory(
+        `postgres://paperclip:paperclip@127.0.0.1:${cluster.port}/postgres`,
       );
       expect(activeDataDir).not.toBeNull();
       const normalizeDataDir = (value: string) => {

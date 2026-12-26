@@ -2,6 +2,18 @@
 
 > GitHub issues are the authoritative tracker. This file is a convenience index and can lag behind GitHub.
 
+**2026-10-18 private qualification admission incident:** a second standalone
+same-port A→B Vitest run was started after the latest RAM sample read 92.0%,
+above the 90% new-work ceiling. It passed technically but is excluded from
+policy-compliant validation. The exact command/result and missing raw receipt
+are recorded in [the private admission incident packet](doc/evidence/project12-resource-admission-incident-20261018.md).
+Do not repeat it or count it as compliant. Correction: bounded owner lookup
+found no generic callable RAM gate or saved Paperclip qualification launcher;
+the test was invoked directly as PowerShell command execution → Node/Vitest.
+Do not invent a second runner. Chief/CTO are resolving finite process custody
+and full-descendant appointment separately. No public issue/comment, runtime
+change, or process stop was made.
+
 ## Current private installation repair — 2026-10-15
 
 **2026-10-16 current correction:** the existing old GitHub plugin is disabled,
@@ -1103,3 +1115,59 @@ This file is the durable local index for active `paperclip` issues.
 - Private receipts and existing #1620 connect these gaps to the owning queue.
   Finish source51 and full19 closure before apply/install. Project12 binding,
   consent and live imports remain0; Authorize stays human-only after readiness.
+
+### Focused private Project12 acceptance — 2026-10-20 17:42 UTC
+
+- Paperclip #126/#129 / private agent-settings #1620: exact pinned plugin OS
+  worker → paired SDK → native host/disposable PostgreSQL test passed1 selected
+  case (1451ms); existing20 cases filtered, not newly replayed/passed. Two imports
+  kept task/membership/journal IDs; zero assignment/wake/run effects. Missing-user
+  negative refused. Independent non-author source/112-pin/result review accepted.
+- Native exit0/31532ms, root/Job0/tree, complete healthy captures/drop0; RAMpeak81.4102%.
+  Fixture initdb/readiness/stop passed, final status3/notrunning. No live data,
+  credentials, provider calls, app restart/installation or public write.
+- Private receipt/ledger retained under the existing Project12 progress folder,
+  actual-worker-20261020/run8 and RUN-LEDGER.private.md. Earlier setup failures and
+  interrupted run7 remain retained; run7 has unknown execution outcome with
+  postdeadline absence/no-overlap proof, not a native cleanup/pass claim.
+- Next: same-instance host/UI adoption and verified rollback, then dormant plugin
+  installation, human-only Authorize and actual Project12/MemSys two-pass import.
+
+## Current full21 acceptance — 2026-10-20
+
+Paperclip #126/#129: current native board suite executed21passed/0failed/0skipped,
+including actual pinned worker->SDK->host/disposableDB import twice, stable IDs,
+null assignee/execution fields and no agent wakes/runs. TestSHA025fe1e5f7e93a6555477d1063dc6db69ed797b12e25d1f4140afe694122a9f7.
+Separate report consumer rejected0pass/21skipped with exit1 and accepted restored
+21pass/0skip with exit0. Independent pin/result/cleanup review accepted; no live
+OAuth/import proof. Private progress root holds FINAL-ACCEPTANCE.private.json,
+RUN-LEDGER.private.md and .gate-evidence.json.
+
+Private Cloud normal-hook commit of only two feature files is in progress.
+Current proof loaded dirty DB client code; clean-generation21case replay remains
+necessary, not evidence to sweep unrelated DB/CLI/startup WIP into installation.
+No public write, restart, install, consent or live import performed.
+
+### Clean committed release and postboot repair — 2026-10-20 20:14 UTC
+
+- Paperclip #126/#129: private ordinary-hook commit3721d3b is strictly imported
+  into an isolated clean local release; original dirty work/index/refs preserved.
+- Fresh offline/frozen/scripts-disabled pnpm install passed1166packages/0downloads,
+  native exit0/52.472s/rootJob0. Clean workspace/DB links and accepted SDK68/UI203
+  output hashes verified. These reused UI outputs qualify the Project12 cohort,
+  not a new whole-tree build.
+- Clean release native21 replay13 passed21/0failed/0skipped, native0/34.417s,
+  complete captures/drop0/rootJob0. Real pinned worker, synthetic pages/credential,
+  disposable DB, repeated stable import and no agent dispatch. Interrupted replay12
+  remains unknown and is not counted as passing.
+- Natural Windows reboot19:42:54.5Z; existing e226 sign-in startup failed during
+  interrupted PostgreSQL recovery: active PGDATA/server.log sharing violation +
+  retry consumed pg_ctl60s. Existing app is down, not fixed by3721 alone.
+- Existing private Cloud source owner completed narrow log-retention repair
+  commit395dbb23666ab5bb27a61a32cd84539e309aed01:20tests, attributed old negative,
+  normal hooks and frozen offline install passed. Private exact transfer pending.
+- Stopped-instance installation delta is under independent review; inherited
+  File.Replace null binding and successor recovery attribution are being fixed
+  with focused fixtures. No live ACL, selector, launcher, task or DB mutation.
+- Full private receipts/checkpoint are retained in the current Project12 progress
+  folder. Live OAuth/Project12 binding/import still0; Authorize remains human-only.
