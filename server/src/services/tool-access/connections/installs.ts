@@ -129,7 +129,13 @@ export function createConnectionInstalls(db: Db, { now, getConnectionRow, assert
     connectionId: string,
     companyId?: string,
   ): Promise<ToolConnectionInstallSnapshot> {
-    const connection = await getConnectionRow(connectionId, companyId);
+    // The installs GET is already authorized against the canonical connection
+    // id and company. Reloading that row repeats a query the guard just made.
+    const connection =
+      companyId &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(connectionId)
+        ? { id: connectionId, companyId }
+        : await getConnectionRow(connectionId, companyId);
     const installs = await readConnectionInstallRows(db, connection.companyId, connection.id);
     const [appProfile] = await db
       .select()
