@@ -1,3 +1,4 @@
+import { isNativeGitHubOAuthConnection } from "../../github-oauth-transport.js";
 import { destinationsAfterDiscovery, lockConnectionAddress } from "../../connection-credential-destination.js";
 import type { ActorInfo } from "../types.js";
 import { createOAuthClientProtocol } from "./client.js";
@@ -467,6 +468,13 @@ function canRegisterOAuthClientDynamically(
           input.clientIdMetadataDocumentUrl,
         )
       : null;
+    if (isNativeGitHubOAuthConnection(input.connection)) {
+      const ghClient = await oauthClientForConnection(input.connection, input.endpoints.provider, input.endpoints.tokenUrl, input.actor);
+      if (!ghClient.clientId) {
+        throw unprocessable("OAuth client id is not configured for " + input.endpoints.provider, { code: "oauth_client_not_configured" });
+      }
+      return { connection: input.connection, client: ghClient, source: "manual" as const };
+    }
     // 2. Client material already bound to this issuer/resource/callback/company.
     if (
       oauthClientBindingMatches(

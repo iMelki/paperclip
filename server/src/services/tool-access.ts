@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
+import { createGitHubOAuthProviderConfig, GITHUB_OAUTH_METHOD_KEY, githubPrivateRepoAccessOptIn } from "@paperclipai/shared/github-oauth";
+import { GITHUB_OAUTH_ACCESS_PATHS, GITHUB_OAUTH_IDENTITY_CONFIG_KEYS, GITHUB_OAUTH_PROTECTED_CONFIG_KEYS } from "./tool-access/github-oauth-helpers.js";
 import { githubStoredPrivateRepoAccessOptIn } from "@paperclipai/shared/github-oauth";
 import { isNativeGitHubOAuthConnection, getGitHubOAuthToolDescriptor,
   verifyGitHubOAuthAccount, executeGitHubOAuthTool as dispatchGitHubOAuthTool } from "./github-oauth-transport.js";
@@ -165,6 +168,7 @@ import {
   splitRemoteUrlCredential,
 } from "./remote-url-credentials.js";
 import { secretService } from "./secrets.js";
+import { readRemoteMcpHeaderPolicy, RemoteMcpHeaderValidationError } from "./remote-mcp-headers.js";
 import { connectionCredentialConfigPath as credentialRefConfigPath, validateConnectionGrantSecretOwnership, writeConnectionCredential } from "./connection-credentials.js";
 
 import type { ConfigureRailwaySsh, RailwaySshSetup } from "@paperclipai/shared";
@@ -1131,7 +1135,7 @@ export function toolAccessService(
     ),
   });
   const { requestClientCredentialsToken } = clientCredentials;
-  const maybeRefreshOAuthCredentials = createLegacyOAuthRefresh(db, { now, secrets, store: credentialStore, leases: refreshLeases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken });
+  const maybeRefreshOAuthCredentials = createLegacyOAuthRefresh(db, { now, secrets, store: credentialStore, leases: refreshLeases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken, fetchRemoteHttpUrl });
   const refreshOAuthGrantCredentials = createOAuthGrantRefresh(db, { now, store: credentialStore, leases: refreshLeases, currentCloudConnector, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken });
   const { refreshManagedGitHubGrantAccess, syncGitHubGrantBindings, sweepGitHubConnectionContinuity, nextGitHubConnectionContinuityAt, githubConnectionContinuitySchedule } = createGitHubGrantContinuity(db, { now, currentCloudConnector, refreshOAuthGrantCredentials, resolveOAuthGrantSecret });
   const vercelCredentials = createVercelCredentialService(db, now, vercelConnect);
@@ -1145,7 +1149,7 @@ export function toolAccessService(
   const { ensureRuntimeSlot } = runtimeSlots;
   const defaultCatalogAccess = createCatalogDefaultAccess(db);
   const { enableCatalogEntriesByDefault, upsertAskFirstPolicies } = defaultCatalogAccess;
-  const catalogDiscovery = createToolCatalogDiscovery(db, { now, audit, secrets, credentials: credentialAccess, vercel: vercelCredentials, vercelConnect, setupPolicy, requestRemoteHttpEndpoint, resolveOAuthGrantSecret, discoverOAuthEndpoints, localTools });
+  const catalogDiscovery = createToolCatalogDiscovery(db, { now, audit, secrets, credentials: credentialAccess, vercel: vercelCredentials, vercelConnect, setupPolicy, requestRemoteHttpEndpoint, resolveOAuthGrantSecret, discoverOAuthEndpoints, localTools, checkGitHubOAuthAccount: (c) => checkGitHubOAuthAccount(c) });
   const connectionHealth = createConnectionHealth(db, { now, audit, getConnectionRow, discovery: catalogDiscovery, setupPolicy, resolveCredentialHeaders, vaultGrantForConnection, refreshManagedGitHubGrantAccess, ensureRuntimeSlot, stdioTemplateId });
   const { updateConnectionHealth, checkConnectionHealth, sweepConnectionHealth } = connectionHealth;
   const publishCatalog = createToolCatalogPublication(db, { now, audit, getConnectionRow, discoverTools: catalogDiscovery.discoverTools, discoverSkills: catalogDiscovery.discoverSkills, assertConnectorConnectionSetupEnabled, updateConnectionHealth, vaultGrantForConnection, ensureRuntimeSlot, enableCatalogEntriesByDefault });
@@ -1163,7 +1167,7 @@ export function toolAccessService(
   const { peekOAuthState } = oauthState;
   const finishOAuthCatalogWithRecommendedDefaults = createOAuthCatalogCompletion(db, finishGalleryAppConnection);
   const startOAuth = createOAuthAuthorizationStart(db, { now, getConnectionRow, setupPolicy, fixedPersonalIdentityForReconnect, currentCloudConnector, currentMcpOAuthRelay, vercelConnect, ensureOAuthClient, oauthEndpointsForConnection, assertOAuthEndpointUrl });
-  const completeOAuthCallback = createDirectOAuthCallback(db, { now, getConnectionRow, state: oauthState, store: credentialStore, setupPolicy, refreshCatalog, finishOAuthCatalogWithRecommendedDefaults, checkConnectionHealth, ensureDefaultOrganizationGrant, oauthEndpointsForConnection, exchangeOAuthToken, currentCloudConnector });
+  const completeOAuthCallback = createDirectOAuthCallback(db, { now, getConnectionRow, state: oauthState, store: credentialStore, setupPolicy, refreshCatalog, finishOAuthCatalogWithRecommendedDefaults, checkConnectionHealth, ensureDefaultOrganizationGrant, oauthEndpointsForConnection, exchangeOAuthToken, currentCloudConnector, fetchRemoteHttpUrl, secrets });
   const completePaperclipCloudConnectorCallback = createCloudOAuthCallback(db, { now, getConnectionRow, state: oauthState, store: credentialStore, refreshCatalog, finishOAuthCatalogWithRecommendedDefaults, currentCloudConnector, syncGitHubGrantBindings });
   const completeVercelConnectCallback = createVercelOAuthCallback(db, { now, getConnectionRow, state: oauthState, refreshCatalog, finishOAuthCatalogWithRecommendedDefaults, vercelConnect });
   const finalizeOAuthAccess = createOAuthAccessFinalization(db, { getConnectionRow, secrets, store: credentialStore, assertAgentsInCompany, finishGalleryAppConnection });
@@ -2213,13 +2217,16 @@ export function toolAccessService(
       defaultLinkName(input.link ?? "");
     // Compatibility for the original Sheets robot flow, whose clients predate
     // method selection and identify the method by its spreadsheet allowlist.
+    const requestedMethodKey = input.connectionMethodKey ?? (input as { methodKey?: string }).methodKey;
     const inferredMethodKey =
-      !input.connectionMethodKey &&
+      !requestedMethodKey &&
       galleryEntry?.slug === "google-sheets" &&
       Array.isArray(input.configValues?.allowedSpreadsheetIds)
         ? "local"
-        : input.connectionMethodKey;
-    if (!galleryEntry && input.connectionMethodKey)
+        : !requestedMethodKey && galleryEntry?.slug === "github" && Boolean(input.credentialValues?.["credentials.authorization"])
+          ? "mcp-key"
+          : requestedMethodKey;
+    if (!galleryEntry && requestedMethodKey)
       throw badRequest("Connection method selection requires a gallery app");
     if (
       galleryEntry &&
@@ -2656,13 +2663,75 @@ export function toolAccessService(
         scopes: [...reviewed.scopes],
       };
     }
+    const githubOAuth = galleryEntry?.slug === "github" && method?.key === GITHUB_OAUTH_METHOD_KEY;
+    if ((input.credentialSecretRefs?.length ?? 0) > 0 && !githubOAuth) {
+      throw badRequest("Secret-reference setup is supported only for the dedicated GitHub OAuth connector");
+    }
+    if (githubOAuth && existingApplication && existingApplication.type !== "rest_api") {
+      throw conflict("Keep the existing GitHub connection. Create a separate OAuth connection.");
+    }
+    let githubOAuthConfigOverride: Record<string, unknown> | null = null;
+    let githubOAuthSecretRefs: CreateToolConnection["credentialSecretRefs"] = [];
+    if (githubOAuth) {
+      const suppliedGhConfig = input.configValues ?? {};
+      const expectedLogin = suppliedGhConfig.expectedGitHubLogin;
+      if (typeof expectedLogin !== "string" || !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(expectedLogin)) {
+        throw badRequest("Enter the GitHub account you intend to connect");
+      }
+      const privateRepoAccess = githubPrivateRepoAccessOptIn(suppliedGhConfig);
+      const refs = input.credentialSecretRefs ?? [];
+      if (refs.length !== 1 || refs[0].configPath !== "oauth.client_secret") {
+        throw badRequest("Select one company-scoped OAuth client secret");
+      }
+      const [clientSecret] = await db.select({ id: companySecrets.id }).from(companySecrets).where(and(
+        eq(companySecrets.id, refs[0].secretId), eq(companySecrets.companyId, companyId),
+        eq(companySecrets.status, "active"), isNull(companySecrets.deletedAt),
+      )).limit(1);
+      if (!clientSecret) {
+        throw unprocessable("Select an active OAuth client secret saved in this company", { code: "github_oauth_client_secret_invalid" });
+      }
+      githubOAuthSecretRefs = refs;
+      githubOAuthConfigOverride = {
+        sourceTemplateKey: "github",
+        methodKey: GITHUB_OAUTH_METHOD_KEY,
+        connectionMethodKey: GITHUB_OAUTH_METHOD_KEY,
+        serverUrl: method?.defaults?.serverUrl,
+        url: method?.defaults?.serverUrl,
+        expectedGitHubLogin: expectedLogin,
+        quarantineNewEntries: true,
+        safeDefault: true,
+        githubPrivateRepoAccess: privateRepoAccess,
+        oauth: createGitHubOAuthProviderConfig(input.credentialValues?.["credentials.clientId"] ?? "", privateRepoAccess),
+      };
+    }
     const isGoogleSheetsRobotMethod =
       galleryEntry?.slug === GOOGLE_SHEETS_GALLERY_KEY &&
       method?.key === "local";
+    const rawGalleryConfigValues = input.configValues ?? asRecord(asRecord(retainedConnection?.config).methodConfig);
+    if (input.configValues && Object.prototype.hasOwnProperty.call(input.configValues, "headerPolicy")) {
+      try {
+        readRemoteMcpHeaderPolicy({
+          config: { headerPolicy: input.configValues.headerPolicy },
+          transportConfig: { headerPolicy: input.configValues.headerPolicy },
+        });
+      } catch (error) {
+        if (error instanceof RemoteMcpHeaderValidationError) {
+          throw badRequest(error.message, { code: error.code, reason: error.reason });
+        }
+        throw error;
+      }
+    }
+    const methodConfigValues = (() => {
+      const copy = { ...rawGalleryConfigValues };
+      delete copy.headerPolicy;
+      delete copy.url;
+      delete copy.quarantineNewEntries;
+      return copy;
+    })();
     const normalizedMethodConfig =
-      isGoogleSheetsRobotMethod || !method
+      isGoogleSheetsRobotMethod || githubOAuth || !method
         ? null
-        : normalizeConnectionMethodConfig(method, input.configValues ?? asRecord(asRecord(retainedConnection?.config).methodConfig));
+        : normalizeConnectionMethodConfig(method, methodConfigValues);
     const remoteUrlCredential =
       transport === "mcp_remote" && input.link
         ? splitRemoteUrlCredential(input.link)
@@ -2760,6 +2829,7 @@ export function toolAccessService(
                 },
               }
             : {}),
+          ...(input.configValues && input.configValues.headerPolicy !== undefined ? { headerPolicy: input.configValues.headerPolicy } : {}),
         }
       : {
           ...baseConfig,
@@ -2777,6 +2847,7 @@ export function toolAccessService(
             return typeof namespace === "string" ? { paperclipPeerToolNamespace: namespace } : {};
           })(),
         };
+    if (githubOAuthConfigOverride) config = githubOAuthConfigOverride;
     if (method && isPaperclipCloudConnectorStrategy(method.oauthStrategy)) {
       const connectorProfile = method.connectorProfile;
       const profile = managedConnectorProfile(connectorProfile);
@@ -2870,8 +2941,7 @@ export function toolAccessService(
             : Object.keys(credentialValues).length > 0
               ? "api_key"
               : "none");
-    const credentialSecretRefs: CreateToolConnection["credentialSecretRefs"] =
-      [];
+    const credentialSecretRefs: CreateToolConnection["credentialSecretRefs"] = [...githubOAuthSecretRefs];
     const credentialRefs: McpConnectionCredentialRef[] = [];
     const createdSecretIds: string[] = [];
     const createdDefinitionIds: string[] = [];
@@ -2950,7 +3020,7 @@ export function toolAccessService(
 
     try {
       const credentialFields =
-        credentialSource === "vercel_connect"
+        credentialSource === "vercel_connect" || githubOAuth
           ? []
           : galleryEntry && !remoteMcpConnector
             ? credentialFieldsFor(galleryEntry, method?.key)
@@ -3366,7 +3436,7 @@ export function toolAccessService(
           });
           if (revivedConnectionPrevious) revivedGrantMutation = mutation;
         }
-      } else {
+      } else if (!githubOAuth) {
         const organizationGrant = await ensureDefaultOrganizationGrant(
           connectionRow,
           db,
@@ -3456,7 +3526,7 @@ export function toolAccessService(
           connection: toConnection(connectionRow),
           catalog: [],
           actions: { readOnly: [], canMakeChanges: [] },
-          suggestedDefaults: dedicatedAgentId
+          suggestedDefaults: githubOAuth ? { access: { agentIds: [] }, askFirstRiskLevels: ["write", "destructive"] } : dedicatedAgentId
             ? { ...suggestedDefaults, access: { agentIds: [dedicatedAgentId] } }
             : suggestedDefaults,
           auth: { kind: "oauth", startUrl: null },
@@ -6109,6 +6179,7 @@ export function toolAccessService(
     ...toolActivity,
 
     listConnectionInstalls,
+    getConnectionInstallSnapshot: connectionInstalls.getConnectionInstallSnapshot,
     putConnectionInstalls: connectionInstalls.putConnectionInstalls,
     ensureAgentConnectionInstalls: connectionInstalls.ensureAgentConnectionInstalls,
 
@@ -6125,9 +6196,30 @@ export function toolAccessService(
         });
       }
       if (existing.connectionPurpose === "ai" && (input.config || input.transportConfig || input.credentialRefs || input.credentialSecretRefs || (input.credentialPolicy && input.credentialPolicy !== existing.credentialPolicy))) throw badRequest("Use AI account reconnect to change credentials. Provider, sign-in method, and ownership cannot be changed.");
-      const config = normalizeGoogleSheetsConnectionConfig(
+      let config = normalizeGoogleSheetsConnectionConfig(
         input.config ?? input.transportConfig ?? existing.config,
       );
+      if (existing.config.methodKey === GITHUB_OAUTH_METHOD_KEY) {
+        for (const candidate of [input.config, input.transportConfig]) {
+          if (!candidate) continue;
+          const record = asRecord(candidate);
+          const pick = (value: unknown, path: string[]) => path.reduce<unknown>((node, key) =>
+            node !== null && typeof node === "object" && !Array.isArray(node) ? (node as Record<string, unknown>)[key] : undefined, value);
+          const changed = (path: string[]) => path[0] in record && !isDeepStrictEqual(pick(record, path), pick(existing.config, path));
+          const malformed = (key: string) => key in record && key !== "githubPrivateRepoAccess"
+            && (record[key] === null || typeof record[key] !== "object" || Array.isArray(record[key]));
+          const identityChanged = GITHUB_OAUTH_IDENTITY_CONFIG_KEYS.some((key) => key in record && record[key] !== existing.config[key]);
+          if (identityChanged || GITHUB_OAUTH_ACCESS_PATHS.some(changed) || GITHUB_OAUTH_PROTECTED_CONFIG_KEYS.some(malformed)) {
+            throw badRequest("GitHub private repository access and OAuth settings cannot be changed here. Change private repository access by reconnecting.", { code: "github_oauth_config_immutable" });
+          }
+        }
+        const next: Record<string, unknown> = { ...config };
+        for (const key of [...GITHUB_OAUTH_PROTECTED_CONFIG_KEYS, ...GITHUB_OAUTH_IDENTITY_CONFIG_KEYS]) {
+          if (key in existing.config) next[key] = existing.config[key];
+          else delete next[key];
+        }
+        config = next;
+      }
       if (input.config?.methodConfig !== undefined && typeof config.sourceTemplateKey === "string") {
         const app = getConnectableAppDefinition(config.sourceTemplateKey);
         if (app) normalizeConnectionMethodConfig(connectionMethodForConnection(app, { ...existing, config }), asRecord(config.methodConfig));

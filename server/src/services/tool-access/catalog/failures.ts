@@ -8,9 +8,10 @@ import { CREDENTIAL_DESTINATION_CHANGED } from "../../connection-credential-dest
 import { mcpConnectionFailureReason, retainMcpConnectionFailure } from "../../mcp-connection-failure.js";
 import type { ActorInfo } from "../types.js";
 
-const PRESERVED_UPSTREAM_FAILURE_CODES: ReadonlySet<string> = new Set(
-  UPSTREAM_MCP_OAUTH_FAILURE_CODES,
-);
+const PRESERVED_UPSTREAM_FAILURE_CODES: ReadonlySet<string> = new Set([
+  ...UPSTREAM_MCP_OAUTH_FAILURE_CODES,
+  "mcp_remote_redirect_rejected",
+]);
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value))

@@ -1,3 +1,4 @@
+import { GITHUB_OAUTH_METHOD_KEY, getGitHubOAuthConnectionMethod } from "@paperclipai/shared/github-oauth";
 import { parseRemoteHttpEndpoint } from "../remote-http-endpoint-guard.js";
 import type { AppDefinition, ConnectionMethodDef, ToolConnectionTransport } from "@paperclipai/shared";
 import {
@@ -16,6 +17,7 @@ import { honchoManagedArguments } from "../honcho-connection.js";
 import { assertGoogleChatToolArgumentsSupported, googleChatToolInputSchema } from "../google-chat-tool-policy.js";
 import { gmailArchiveToolInputSchema } from "../gmail-archive-tool-policy.js";
 import { githubOwnerToolInputSchema } from "./github-default-owner.js";
+import { buildRemoteMcpHeaders, RemoteMcpHeaderValidationError } from "../remote-mcp-headers.js";
 
 type ConnectionSettings = {
   config: Record<string, unknown>;
@@ -53,6 +55,9 @@ export function connectionMethodFor(app: AppDefinition, methodKey?: string | nul
     throw unprocessable(
       "This app does not have an available connection method",
     );
+  if (app.slug === "github" && method.key === GITHUB_OAUTH_METHOD_KEY && !getGitHubOAuthConnectionMethod(app)) {
+    throw unprocessable("GitHub OAuth definition is invalid");
+  }
   return method;
 }
 
@@ -304,6 +309,28 @@ export function projectedConnectionHeaders(
         method,
         asRecord(connection.config.methodConfig),
       ).headers);
+    }
+  }
+  if (
+    connection.transport === "mcp_remote" &&
+    (connection.config.headerPolicy !== undefined || connection.transportConfig?.headerPolicy !== undefined)
+  ) {
+    try {
+      const built = buildRemoteMcpHeaders({
+        connection,
+        credentialHeaders: {},
+        preserveCredentialHeaderCase: true,
+      });
+      for (const [name, value] of Object.entries(built.headers)) {
+        const lower = name.toLowerCase();
+        if (lower === "accept" || lower === "content-type") continue;
+        headers[name] = value;
+      }
+    } catch (error) {
+      if (error instanceof RemoteMcpHeaderValidationError) {
+        throw badRequest(error.message, { code: error.code, reason: error.reason });
+      }
+      throw error;
     }
   }
   if (

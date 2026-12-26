@@ -34,6 +34,9 @@ const OAUTH_PROVIDER_ERROR_CODES = new Set([
   "invalid_client",
   "invalid_grant",
   "unsupported_grant_type",
+  // GitHub OAuth Apps token endpoint.
+  "bad_verification_code",
+  "bad_refresh_token",
   // RFC 7591 §3.2.2 — dynamic client registration.
   "invalid_client_metadata",
   "invalid_redirect_uri",

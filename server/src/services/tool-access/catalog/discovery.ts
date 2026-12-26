@@ -1,3 +1,4 @@
+import { isNativeGitHubOAuthConnection, githubOAuthToolDescriptors } from "../../github-oauth-transport.js";
 import { assertSupportedConnection } from "../connections/setup-policy.js";
 import { isAwsMcpConnection } from "../../connectors/aws/mcp-credentials.js";
 import { isGitHubAppConnection } from "../../connectors/github/app-credentials.js";
@@ -100,6 +101,7 @@ type DiscoveryDependencies = {
   resolveOAuthGrantSecret: OAuthCredentialStore["resolveOAuthGrantSecret"];
   discoverOAuthEndpoints: ReturnType<typeof createOAuthDiscovery>["discoverOAuthEndpoints"];
   localTools(connection: typeof toolConnections.$inferSelect): Promise<McpToolDescriptor[]>;
+  checkGitHubOAuthAccount?: (connection: typeof toolConnections.$inferSelect) => Promise<unknown>;
 };
 
 /** Fresh `tools/list` results, honoring the server's `ttlMs` and `cacheScope`. */
@@ -116,7 +118,7 @@ export function forgetRemoteToolListCache(connectionId: string) {
 const MAX_SKILL_LIST_PAGES = 50;
 const MAX_LISTED_SKILLS = 5_000;
 
-export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, credentials, vercel, vercelConnect, setupPolicy, requestRemoteHttpEndpoint, resolveOAuthGrantSecret, discoverOAuthEndpoints, localTools }: DiscoveryDependencies) {
+export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, credentials, vercel, vercelConnect, setupPolicy, requestRemoteHttpEndpoint, resolveOAuthGrantSecret, discoverOAuthEndpoints, localTools, checkGitHubOAuthAccount }: DiscoveryDependencies) {
   const { vaultGrantForConnection, resolveCredentialHeaders, resolvedRemoteEndpoint } = credentials;
   const { resolveVercelCredentialHeaders, vercelGrantForConnection } = vercel;
   const { assertConnectorConnectionSetupEnabled } = setupPolicy;
@@ -211,7 +213,16 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
     // PAP-17098 closed for the OAuth endpoints.
     let listRequestId = "paperclip-catalog-refresh";
     let sessionHeaders = headers;
-    const sendRemote = (init: RequestInit) => withMcpConnectionFailure(() => requestRemoteHttpEndpoint(new URL(endpoint), init));
+    const sendRemote = (init: RequestInit) => withMcpConnectionFailure(async () => {
+      const response = await requestRemoteHttpEndpoint(new URL(endpoint), init);
+      if (response.status === 301 || response.status === 302 || response.status === 303 || response.status === 307 || response.status === 308) {
+        throw new HttpError(502, "Remote app redirected unexpectedly", {
+          code: "mcp_remote_redirect_rejected",
+          status: response.status,
+        });
+      }
+      return response;
+    });
     const sendToolsList = (requestHeaders: Record<string, string>, cursor?: string) => {
       sessionHeaders = requestHeaders;
       return sendRemote(mcpHttpRequestInit(requestHeaders, { id: listRequestId, method: "tools/list", params: cursor ? { cursor } : {} }, {
@@ -673,6 +684,10 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
     assertSupportedConnection(connection);
     await assertConnectorConnectionSetupEnabled(connection);
     if (connection.connectionPurpose === "ai") throw unprocessable("AI connections provide runtime authentication, not tool actions");
+    if (isNativeGitHubOAuthConnection(connection)) {
+      if (checkGitHubOAuthAccount) await checkGitHubOAuthAccount(connection);
+      return githubOAuthToolDescriptors();
+    }
     const restConnector = restConnectorFor(connection);
     if (restConnector) {
       const headers = credentialHeaders ?? await resolveCredentialHeaders(connection, actor);

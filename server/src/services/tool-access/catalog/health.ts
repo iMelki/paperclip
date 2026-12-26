@@ -1,3 +1,5 @@
+import { isNativeGitHubOAuthConnection } from "../../github-oauth-transport.js";
+import { buildRemoteMcpHeaders } from "../../remote-mcp-headers.js";
 import { notifyChatConnectionObservation } from "../../chat-channels/configuration-work-notifications.js";
 import { assertPluginConnectionWorker, PLUGIN_CONNECTOR_UNAVAILABLE_CODE } from "../../plugin-connector-runtime.js";
 import { findPluginWorkerUnavailableError } from "../../plugin-worker-unavailable-error.js";
@@ -257,7 +259,7 @@ export function createConnectionHealth(db: Db, { now, audit, getConnectionRow, d
         for (const grant of grantsToCheck)
           await refreshManagedGitHubGrantAccess(connection, grant, actor, undefined,
             actor?.actorType === "system" ? "changed" : "always");
-      } else if (isBrowserUseConnection(connection) || nativeProviderCatalogFor(connection) || restConnectorFor(connection)
+      } else if (isBrowserUseConnection(connection) || nativeProviderCatalogFor(connection) || restConnectorFor(connection) || isNativeGitHubOAuthConnection(connection)
         || connection.transport === "plugin") {
         // A plugin-served connector is healthy when its tools can be listed
         // and its plugin's worker is running to serve them.
@@ -324,7 +326,18 @@ export function createConnectionHealth(db: Db, { now, audit, getConnectionRow, d
         action: "tool_connection.health_check",
         outcome: "success",
         actor,
-        details: { transport: connection.transport },
+        details: {
+          transport: connection.transport,
+          ...(connection.transport === "mcp_remote" && (connection.config.headerPolicy !== undefined || connection.transportConfig?.headerPolicy !== undefined)
+            ? {
+                remoteMcpHeaderSummary: buildRemoteMcpHeaders({
+                  connection,
+                  credentialHeaders: connection.credentialSecretRefs.some((ref) => ref.configPath === "credentials.authorization" || ref.configPath.toLowerCase() === "headers.authorization") ? { Authorization: "REDACTED" } : {},
+                  preserveCredentialHeaderCase: true,
+                }).summary,
+              }
+            : {}),
+        },
       });
       return { connection: toConnection(updated), runtimeSlot };
     } catch (error) {
@@ -369,6 +382,7 @@ export function createConnectionHealth(db: Db, { now, audit, getConnectionRow, d
         setupUrl: failure.code === CREDENTIAL_DESTINATION_CHANGED ? ADD_APP_URL : connectionSetupUrl(connection),
         reconnectUrl: connectionReconnectUrl(connection),
         ...githubRecovery,
+        ...(failure.code === "mcp_remote_redirect_rejected" && error instanceof HttpError ? { status: asRecord(error.details).status } : {}),
         ...unreachableServerRemediation(error, actor),
       }));
     }

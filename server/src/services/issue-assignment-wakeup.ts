@@ -21,6 +21,7 @@ export interface IssueAssignmentWakeupDeps {
       durableChatRequest?: DurableChatWakeupRequest;
     },
   ) => Promise<unknown>;
+  resumeQueuedRuns?: (opts?: { agentIds?: string[] }) => Promise<unknown>;
 }
 
 export function queueIssueAssignmentWakeup(input: {

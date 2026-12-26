@@ -1,3 +1,7 @@
+import { githubOAuthRequestedScopes, githubStoredPrivateRepoAccessOptIn } from "@paperclipai/shared/github-oauth";
+import { bindGitHubOAuthState } from "../../github-oauth-state.js";
+import { isNativeGitHubOAuthConnection } from "../../github-oauth-transport.js";
+import { gitHubConnectionSnapshot } from "../github-oauth-helpers.js";
 import { assertCredentialDestination, assertSignInServer, destinationsAfterDiscovery } from "../../connection-credential-destination.js";
 import { notifyIssueReviewState } from "../../issue-review-state-notifications.js";
 import { vercelConnectHttpError, vercelCredentialFor, vercelConnectResourcesFor } from "../vercel-credentials.js";
@@ -122,6 +126,10 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
     const galleryMethod = galleryEntry
       ? connectionMethodForConnection(galleryEntry, connection)
       : null;
+    const githubOAuth = isNativeGitHubOAuthConnection(connection);
+    if (githubOAuth && (input.subjectUserId || input.actor.actorType !== "user")) {
+      throw badRequest("GitHub OAuth must be authorized by a signed-in user for the company connection");
+    }
     const starterBinding = actorBinding(input.actor);
     const fixedPersonalIdentity = await fixedPersonalIdentityForReconnect(
       connection,
@@ -653,6 +661,18 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
         brokerId: relayConnector?.brokerId,
       });
     }
+    if (githubOAuth) {
+      const ghScopes = githubOAuthRequestedScopes(githubStoredPrivateRepoAccessOptIn(connection.config));
+      authorizationScopes.length = 0;
+      authorizationScopes.push(...ghScopes);
+      storedCodeVerifier = bindGitHubOAuthState({
+        verifier: codeVerifier,
+        clientId: client.clientId,
+        redirectUri: effectiveRedirectUri,
+        expectedLogin: typeof connection.config.expectedGitHubLogin === "string" ? connection.config.expectedGitHubLogin : "",
+        scopes: ghScopes,
+      });
+    }
     await db.insert(toolOauthStates).values({
       state,
       companyId,
@@ -700,6 +720,9 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
     // against which it could safely judge the caller's requested scope.
     if (authorizationScopes.length > 0)
       authorizationUrl.searchParams.set("scope", authorizationScopes.join(" "));
+    if (githubOAuth && typeof connection.config.expectedGitHubLogin === "string" && connection.config.expectedGitHubLogin) {
+      authorizationUrl.searchParams.set("login", connection.config.expectedGitHubLogin);
+    }
     if (galleryMethod && isGoogleWorkspaceUnifiedSlug(connection.config.sourceTemplateKey))
       authorizationUrl.searchParams.set("enable_granular_consent", "true");
     const reviewedAuthorizationParams =
@@ -841,6 +864,10 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
       const [saved] = await tx.select().from(toolConnections).where(and(
         eq(toolConnections.id, connection.id), eq(toolConnections.companyId, companyId),
       )).for("no key update");
+      if (githubOAuth) {
+        const [matched] = await tx.select({ id: toolConnections.id }).from(toolConnections).where(and(eq(toolConnections.id, connection.id), eq(toolConnections.companyId, companyId), ...gitHubConnectionSnapshot(connection))).limit(1);
+        if (!matched) throw conflict("GitHub setup changed before sign-in started. Reconnect.", { code: "github_oauth_target_changed" });
+      }
       if (!saved) throw notFound("Tool connection not found");
       assertOAuthClientBindingUnchanged(connection, saved, endpoints, effectiveRedirectUri);
       const oauth = {

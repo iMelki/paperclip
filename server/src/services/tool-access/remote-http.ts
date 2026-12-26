@@ -90,7 +90,7 @@ async function fetchRemoteHttpUrl(
       const location = REMOTE_HTTP_REDIRECT_STATUSES.has(response.status)
         ? (response.headers?.get?.("location") ?? null)
         : null;
-      if (!location) return response;
+      if (!location || requestInit.redirect === "manual") return response;
       if (method !== "GET" && method !== "HEAD") {
         throw new HttpError(
           502,

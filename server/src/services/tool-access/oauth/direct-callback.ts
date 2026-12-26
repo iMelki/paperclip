@@ -1,3 +1,9 @@
+import { logger } from "../../../middleware/logger.js";
+import { githubOAuthRequestedScopes, githubStoredPrivateRepoAccessOptIn } from "@paperclipai/shared/github-oauth";
+import { isBoundGitHubOAuthState, verifyGitHubOAuthState } from "../../github-oauth-state.js";
+import { isNativeGitHubOAuthConnection, verifyGitHubOAuthAuthorization } from "../../github-oauth-transport.js";
+import { recordNativeGitHubConsent } from "../../native-github-consent-receipt.js";
+import { adoptGitHubOAuthConnection, gitHubGrantExpectation } from "../github-oauth-helpers.js";
 import { assertSignInServerUnchanged, destinationsAfterDiscovery } from "../../connection-credential-destination.js";
 import { notifyIssueReviewState } from "../../issue-review-state-notifications.js";
 import { notifyToolConnectionHealth } from "../../tool-connection-health-notifications.js";
@@ -17,7 +23,7 @@ import type { Db } from "@paperclipai/db";
 import { connectionGrants, companyMemberships, principalPermissionGrants, issueThreadInteractions, toolApplications, toolConnections } from "@paperclipai/db";
 import type { ConnectToolAppResult } from "@paperclipai/shared";
 import { getConnectableAppDefinition, recommendedDefaultsForApp } from "@paperclipai/shared";
-import { badRequest, forbidden, HttpError, unprocessable } from "../../../errors.js";
+import { badRequest, conflict, forbidden, HttpError, unprocessable } from "../../../errors.js";
 import { lockConnectionForSignIn } from "../connections/first-sign-in.js";
 import { secretService } from "../../secrets.js";
 
@@ -54,10 +60,12 @@ type Dependencies = {
   oauthEndpointsForConnection: ReturnType<typeof createOAuthDiscovery>["oauthEndpointsForConnection"];
   exchangeOAuthToken: ReturnType<typeof createOAuthClientProtocol>["exchangeOAuthToken"];
   currentCloudConnector?: (companyId?: string, pinnedBrokerId?: string) => PaperclipCloudConnector | null | Promise<PaperclipCloudConnector | null>;
+  fetchRemoteHttpUrl?: (url: string, init?: RequestInit) => Promise<Response>;
+  secrets?: ReturnType<typeof secretService>;
 };
 
 export function createDirectOAuthCallback(db: Db, dependencies: Dependencies) {
-  const { now, getConnectionRow, state, store, setupPolicy, refreshCatalog, finishOAuthCatalogWithRecommendedDefaults, checkConnectionHealth, ensureDefaultOrganizationGrant, oauthEndpointsForConnection, exchangeOAuthToken, currentCloudConnector } = dependencies;
+  const { now, getConnectionRow, state, store, setupPolicy, refreshCatalog, finishOAuthCatalogWithRecommendedDefaults, checkConnectionHealth, ensureDefaultOrganizationGrant, oauthEndpointsForConnection, exchangeOAuthToken, currentCloudConnector, fetchRemoteHttpUrl, secrets } = dependencies;
   const { validateOAuthState, consumeOAuthState, rejectPendingOAuthInteraction } = state;
   const { createOrRotateOAuthSecret, oauthClientForConnection, syncCredentialBindings } = store;
   const { assertConnectorConnectionSetupEnabled } = setupPolicy;
@@ -132,6 +140,12 @@ export function createDirectOAuthCallback(db: Db, dependencies: Dependencies) {
         code: "oauth_relay_mode_mismatch",
       });
     }
+    {
+      const preConn = await getConnectionRow(validatedState.connectionId, validatedState.companyId);
+      if ((isNativeGitHubOAuthConnection(preConn) || isBoundGitHubOAuthState(validatedState.codeVerifier)) && (validatedState.subjectUserId || validatedState.createdByActorType !== "user" || !validatedState.createdByActorId)) {
+        throw forbidden("GitHub OAuth must be started and completed by a signed-in user");
+      }
+    }
     const stateRow = await consumeOAuthState(input.state, input.actor);
     if (effectiveError) {
       // RFC 9207: an error from a server other than the one we sent the user to
@@ -162,6 +176,121 @@ export function createDirectOAuthCallback(db: Db, dependencies: Dependencies) {
       stateRow.connectionId,
       stateRow.companyId,
     );
+    const githubOAuth = isNativeGitHubOAuthConnection(connection);
+    if (isBoundGitHubOAuthState(stateRow.codeVerifier) && !githubOAuth) {
+      throw conflict("GitHub connector changed during sign-in. Start again.", { code: "github_oauth_target_changed" });
+    }
+    if (githubOAuth) {
+      if (stateRow.subjectUserId || stateRow.createdByActorType !== "user" || !stateRow.createdByActorId || input.actor?.actorType !== "user" || input.actor.actorId !== stateRow.createdByActorId) {
+        throw forbidden("GitHub OAuth must be completed by the user who started sign-in");
+      }
+      const ghEndpoints = await oauthEndpointsForConnection(connection, null, effectiveRedirectUri);
+      const ghClient = await oauthClientForConnection(connection, ghEndpoints.provider, ghEndpoints.tokenUrl, input.actor);
+      if (!ghClient.clientId) {
+        throw unprocessable("OAuth client id is not configured for " + ghEndpoints.provider, { code: "oauth_client_not_configured" });
+      }
+      const ghScopes = githubOAuthRequestedScopes(githubStoredPrivateRepoAccessOptIn(connection.config));
+      const ghCodeVerifier = verifyGitHubOAuthState(stateRow.codeVerifier, {
+        clientId: ghClient.clientId,
+        redirectUri: effectiveRedirectUri,
+        expectedLogin: typeof connection.config.expectedGitHubLogin === "string" ? connection.config.expectedGitHubLogin : "",
+        scopes: ghScopes,
+      });
+      const ghToken = await exchangeOAuthToken({
+        tokenUrl: ghEndpoints.tokenUrl,
+        clientId: ghClient.clientId,
+        clientSecret: ghClient.clientSecret,
+        tokenEndpointAuthMethod: storedOAuthTokenEndpointAuthMethod(oauthConfig(connection), ghClient.clientSecret),
+        redirectUri: effectiveRedirectUri,
+        codeVerifier: ghCodeVerifier,
+        code: effectiveCode,
+        resource: ghEndpoints.resource,
+      });
+      const ghFacts = await verifyGitHubOAuthAuthorization(
+        { ...ghToken, scope: ghToken.raw?.scope, ...gitHubGrantExpectation(connection) },
+        fetchRemoteHttpUrl ?? ((url, init) => fetch(url, init)),
+      );
+      const ghConnectedAt = now();
+      const ghExpiresAt = ghToken.expiresIn ? new Date(ghConnectedAt.getTime() + ghToken.expiresIn * 1000).toISOString() : null;
+      const existingRefreshRef = connection.credentialSecretRefs.find((ref) => ref.configPath === "oauth.refresh_token") ?? null;
+      const accessRef = await createOrRotateOAuthSecret({
+        companyId: connection.companyId,
+        connection,
+        configPath: "oauth.access_token",
+        label: "OAuth access token",
+        value: ghToken.accessToken,
+        actor: input.actor,
+        existingRefs: [],
+      });
+      const refreshRef = ghToken.refreshToken ? await createOrRotateOAuthSecret({
+        companyId: connection.companyId,
+        connection,
+        configPath: "oauth.refresh_token",
+        label: "OAuth refresh token",
+        value: ghToken.refreshToken,
+        actor: input.actor,
+        existingRefs: [],
+      }) : null;
+      const staleRefreshRef = existingRefreshRef && !ghToken.expiresIn && !ghToken.refreshToken ? existingRefreshRef : null;
+      const nextRefs = [
+        ...connection.credentialSecretRefs.filter((ref) => ref.configPath !== "oauth.access_token" && (!refreshRef && !staleRefreshRef ? true : ref.configPath !== "oauth.refresh_token")),
+        accessRef,
+        ...(refreshRef ? [refreshRef] : []),
+      ];
+      const nextGhConfig = {
+        ...connection.config,
+        oauth: {
+          ...withoutOAuthRefreshLease(oauthConfig(connection)),
+          provider: ghEndpoints.provider,
+          authorizationUrl: ghEndpoints.authorizationUrl,
+          tokenUrl: ghEndpoints.tokenUrl,
+          scopes: ghScopes,
+          expiresAt: ghExpiresAt,
+          scope: ghToken.scope,
+          tokenType: ghToken.tokenType,
+          connectedAt: ghConnectedAt.toISOString(),
+        },
+        providerMetadata: {
+          ...asRecord(connection.config.providerMetadata),
+          githubOAuth: { ...ghFacts, verifiedAt: ghConnectedAt.toISOString() },
+          oauth: { expiresAt: ghExpiresAt, scope: ghToken.scope, tokenType: ghToken.tokenType },
+        },
+      };
+      const consentingUser = stateRow.createdByActorId;
+      const savedGh = await adoptGitHubOAuthConnection(db, connection, {
+        status: "active",
+        enabled: true,
+        authKind: "oauth",
+        config: nextGhConfig,
+        transportConfig: nextGhConfig,
+        credentialSecretRefs: nextRefs,
+        credentialRefs: [
+          ...connection.credentialRefs.filter((ref) => ref.name !== "oauth.access_token"),
+          { name: "oauth.access_token", secretId: accessRef.secretId, version: "latest" as const, placement: "header" as const, key: "Authorization", prefix: "Bearer " },
+        ],
+        updatedAt: new Date(),
+      }, async (tx, saved) => {
+        await recordNativeGitHubConsent(tx as unknown as Db, saved, consentingUser, ghFacts, accessRef.secretId);
+      });
+      await syncCredentialBindings(savedGh);
+      if (staleRefreshRef && secrets) {
+        await secrets.remove(staleRefreshRef.secretId).catch((err) => {
+          logger.warn({ secretId: staleRefreshRef.secretId, connectionId: savedGh.id, companyId: savedGh.companyId, err }, "Could not remove stale GitHub OAuth refresh secret after reconnect");
+        });
+      }
+      const ghRefresh = await refreshCatalog(savedGh.id, input.actor, { skipDefaultProfileSync: true, enableAllByDefault: false });
+      const [ghApp] = await db.select().from(toolApplications).where(eq(toolApplications.id, savedGh.applicationId));
+      if (!ghApp) throw new Error("OAuth connection application was not found");
+      return {
+        connectionId: ghRefresh.connection.id,
+        application: toApplication(ghApp),
+        connection: ghRefresh.connection,
+        catalog: ghRefresh.catalog,
+        actions: groupedActions(ghRefresh.catalog),
+        suggestedDefaults: { access: { agentIds: [] }, askFirstRiskLevels: ["write", "destructive"] },
+        auth: null,
+      };
+    }
     // Reauthorization refreshes credentials and catalog without rebuilding the
     // operator's action profile, policy rules, or access bindings.
     const shouldFinalizeDefaults = connection.status === "draft";

@@ -303,5 +303,5 @@ export function isGoogleWorkspaceToolAllowed(
 export function shouldQuarantineNewEntries(
   connection: typeof toolConnections.$inferSelect,
 ): boolean {
-  return Boolean(nativeProviderCatalogFor(connection) || restConnectorFor(connection)) || asRecord(connection.config).quarantineNewEntries === true;
+  return Boolean(nativeProviderCatalogFor(connection) || restConnectorFor(connection) || (asRecord(connection.config).sourceTemplateKey === "github" && (asRecord(connection.config).connectionMethodKey === "rest-oauth" || asRecord(connection.config).methodKey === "rest-oauth"))) || asRecord(connection.config).quarantineNewEntries === true;
 }

@@ -1,6 +1,17 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { exchangeOAuthToken, normalizeOauthScopes } from "../services/tool-access.js";
+import { createOAuthClientProtocol } from "../services/tool-access/oauth/client.js";
+import { normalizeOauthScopes } from "../services/tool-access/oauth/metadata.js";
+
+function exchangeOAuthToken(
+  tokenInput: Parameters<ReturnType<typeof createOAuthClientProtocol>["exchangeOAuthToken"]>[0],
+  transport: (url: string, init?: RequestInit) => Promise<Response>,
+) {
+  return createOAuthClientProtocol({
+    fetchRemoteHttpUrl: transport,
+    assertOAuthEndpointUrl: (_kind, value) => String(value),
+  }).exchangeOAuthToken(tokenInput);
+}
 
 const githubTokenUrl = "https://github.com/login/oauth/access_token";
 const input = {
@@ -48,7 +59,7 @@ describe("GitHub OAuth token exchange compatibility", () => {
       accessToken: tokenPayload.access_token, refreshToken: tokenPayload.refresh_token,
       expiresIn: 28800, tokenType: "bearer", scope: "repo read:project",
     });
-    expect(result.raw.scope).toBe("repo,read:project");
+    expect(result.raw?.scope).toBe("repo,read:project");
   });
 
   it.each([200, 400, 401])("rejects GitHub error JSON at HTTP %i without accepting a coincident token", async status => {
@@ -161,16 +172,19 @@ describe("GitHub OAuth token exchange compatibility", () => {
   });
 
   it("service callback and refresh use the guarded transport, not an unguarded fetch fallback", () => {
-    const source = readFileSync(new URL("../services/tool-access.ts", import.meta.url), "utf8");
-    expect(source).toContain("}, fetchRemoteHttpUrl);");
-    const exchanges = [...source.matchAll(/token = await exchangeOAuthToken\(\{[\s\S]*?\}, (\w+)\);/g)];
-    expect(exchanges.map((match) => match[1])).toEqual(["fetchRemoteHttpUrl", "fetchRemoteHttpUrl"]);
-    expect(source).toContain("redirect: \"manual\"");
-    expect(source).toContain("assertPublicRemoteHttpEndpoint(");
+    const clientSource = readFileSync(new URL("../services/tool-access/oauth/client.ts", import.meta.url), "utf8");
+    const callbackSource = readFileSync(new URL("../services/tool-access/oauth/direct-callback.ts", import.meta.url), "utf8");
+    const refreshSource = readFileSync(new URL("../services/tool-access/oauth/connection-refresh.ts", import.meta.url), "utf8");
+    const serviceSource = readFileSync(new URL("../services/tool-access.ts", import.meta.url), "utf8");
+    expect(clientSource).toContain("await fetchRemoteHttpUrl(tokenUrl,");
+    expect(clientSource).not.toContain("globalThis.fetch");
+    expect(callbackSource).toContain("await exchangeOAuthToken(");
+    expect(refreshSource).toContain("await exchangeOAuthToken(");
+    expect(serviceSource).toContain("createOAuthClientProtocol({");
+    expect(serviceSource).toContain("fetchRemoteHttpUrl,");
+    expect(serviceSource).toContain("assertOAuthEndpointUrl,");
   });
-});
 
-describe("provider-aware OAuth scope normalization", () => {
   it.each([
     ["repo,read:project", ["repo", "read:project"]],
     [" repo , read:project\t repo\n", ["repo", "read:project"]],

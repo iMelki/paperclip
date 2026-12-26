@@ -1,3 +1,5 @@
+import { isNativeGitHubOAuthConnection, verifyGitHubOAuthAuthorization } from "../../github-oauth-transport.js";
+import { gitHubGrantExpectation, saveGitHubRefreshCandidate } from "../github-oauth-helpers.js";
 import { assertCredentialDestination } from "../../connection-credential-destination.js";
 import { writeToolConnectionHealthChange } from "../../tool-connection-health-notifications.js";
 import type { ActorInfo } from "../types.js";
@@ -41,9 +43,10 @@ type LegacyRefreshDependencies = {
   exchangeOAuthToken: ReturnType<typeof createOAuthClientProtocol>["exchangeOAuthToken"];
   /** Absent only in narrow test harnesses that never use machine sign-in. */
   requestClientCredentialsToken?: ClientCredentialsService["requestClientCredentialsToken"];
+  fetchRemoteHttpUrl?: (url: string, init?: RequestInit) => Promise<Response>;
 };
 
-export function createLegacyOAuthRefresh(db: Db, { now, secrets, store, leases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken }: LegacyRefreshDependencies) {
+export function createLegacyOAuthRefresh(db: Db, { now, secrets, store, leases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken, fetchRemoteHttpUrl }: LegacyRefreshDependencies) {
   // These maps remove duplicate work inside one service instance. OAuth also
 // uses the database refresh lease below as its cross-process boundary.
 const oauthRefreshFlights = new Map<string, Promise<unknown>>();
@@ -75,7 +78,22 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
         reauthorizationRequiredAt: now().toISOString(),
       },
     };
-    const [updated] = await writeToolConnectionHealthChange(db, connection, async tx => {
+    const markValues = {
+      status: "draft" as const,
+      enabled: false,
+      healthStatus: "error" as const,
+      healthMessage: "Access to this app ended. Reconnect to continue.",
+      lastError: "oauth_reauthorization_required",
+      config: nextConfig,
+      transportConfig: nextConfig,
+      credentialSecretRefs: nextCredentialSecretRefs,
+      credentialRefs: nextCredentialRefs,
+      updatedAt: now(),
+    };
+    const secretVersionGuard = sql`exists (select 1 from ${companySecrets} where ${companySecrets.id} = ${guard.refreshSecretId} and ${companySecrets.companyId} = ${connection.companyId} and ${companySecrets.latestVersion} = ${guard.refreshTokenVersion})`;
+    const [updated] = isNativeGitHubOAuthConnection(connection)
+      ? [await saveGitHubRefreshCandidate(db, connection, guard.leaseId, markValues, [secretVersionGuard]).catch(() => undefined)]
+      : await writeToolConnectionHealthChange(db, connection, async tx => {
       const rows = await tx
       .update(toolConnections)
       .set({
@@ -151,6 +169,9 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
       return connection;
     const expiresAtMs = oauthExpiresAtMs(connection);
     if (expiresAtMs && expiresAtMs > Date.now() + 60_000) return connection;
+    if (isNativeGitHubOAuthConnection(connection) && (oauth.expiresAt === null || oauth.expiresAt === undefined) && !connection.credentialSecretRefs.some((ref) => ref.configPath === "oauth.refresh_token")) {
+      return connection;
+    }
     const grantType =
       oauth.grantType === "client_credentials" ||
       oauth.clientCredentials === true
@@ -296,6 +317,7 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
     // Rotating providers invalidate the submitted refresh token immediately.
     // Persist its replacement before the new access token can be returned to a
     // caller, so a crash cannot leave the grant with only the consumed token.
+    const githubOAuth = isNativeGitHubOAuthConnection(connection);
     let nextRefreshRef: Awaited<
       ReturnType<typeof createOrRotateOAuthSecret>
     > | null = null;
@@ -307,8 +329,25 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
         label: "OAuth refresh token",
         value: token.refreshToken,
         actor,
+        ...(githubOAuth ? { existingRefs: [] } : {}),
       });
     }
+    if (githubOAuth && nextRefreshRef) {
+      connection = await saveGitHubRefreshCandidate(db, connection, leaseId, {
+        credentialSecretRefs: [
+          ...connection.credentialSecretRefs.filter((ref) => ref.configPath !== "oauth.refresh_token"),
+          nextRefreshRef,
+        ],
+        updatedAt: new Date(),
+      });
+      await syncCredentialBindings(connection);
+    }
+    const githubFacts = githubOAuth
+      ? await verifyGitHubOAuthAuthorization(
+          { ...token, scope: token.raw?.scope, ...gitHubGrantExpectation(connection) },
+          fetchRemoteHttpUrl ?? ((url, init) => fetch(url, init)),
+        )
+      : null;
     const accessRef = await createOrRotateOAuthSecret({
       companyId: connection.companyId,
       connection,
@@ -316,6 +355,7 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
       label: "OAuth access token",
       value: token.accessToken,
       actor,
+      ...(githubOAuth ? { existingRefs: [] } : {}),
     });
     const nextCredentialSecretRefs = [
       ...connection.credentialSecretRefs.filter(
@@ -344,6 +384,7 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
       },
       providerMetadata: {
         ...asRecord(connection.config.providerMetadata),
+        ...(githubFacts ? { githubOAuth: { ...githubFacts, verifiedAt: new Date().toISOString() } } : {}),
         oauth: {
           expiresAt,
           scope: token.scope ?? oauth.scope ?? null,
@@ -351,37 +392,25 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
         },
       },
     };
-    const [updated] = await withIgnoredAssignedMcpBackgroundRefreshInvalidation(() =>
-      db
-        .update(toolConnections)
-        .set({
-          config: nextConfig,
-          transportConfig: nextConfig,
-          credentialSecretRefs: nextCredentialSecretRefs,
-          credentialRefs: [
-            ...connection.credentialRefs.filter(
-              (ref) => ref.name !== "oauth.access_token",
-            ),
-            {
-              name: "oauth.access_token",
-              secretId: accessRef.secretId,
-              version: "latest" as const,
-              placement: "header" as const,
-              key: "Authorization",
-              prefix: "Bearer ",
-            },
-          ],
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
+    const refreshValues = {
+      config: nextConfig,
+      transportConfig: nextConfig,
+      credentialSecretRefs: nextCredentialSecretRefs,
+      credentialRefs: [
+        ...connection.credentialRefs.filter((ref) => ref.name !== "oauth.access_token"),
+        { name: "oauth.access_token", secretId: accessRef.secretId, version: "latest" as const, placement: "header" as const, key: "Authorization", prefix: "Bearer " },
+      ],
+      updatedAt: new Date(),
+    };
+    const updated = githubOAuth
+      ? await saveGitHubRefreshCandidate(db, connection, leaseId, refreshValues)
+      : (await withIgnoredAssignedMcpBackgroundRefreshInvalidation(() =>
+          db.update(toolConnections).set(refreshValues).where(and(
             eq(toolConnections.id, connection.id),
             eq(toolConnections.companyId, connection.companyId),
             sql`${toolConnections.config} -> 'oauth' -> 'refreshLease' ->> 'id' = ${leaseId}`,
-          ),
-        )
-        .returning(),
-    );
+          )).returning(),
+        ))[0];
     if (!updated) {
       throw conflict(
         "OAuth credentials changed while refresh was in progress. Retry the request.",

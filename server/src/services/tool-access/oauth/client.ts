@@ -1,5 +1,5 @@
 import { HttpError, unprocessable } from "../../../errors.js";
-import { asRecord, originOf } from "./metadata.js";
+import { asRecord, normalizeOauthScopes, originOf, usesGitHubOAuthScopes } from "./metadata.js";
 import { normalizeOAuthProviderError, oauthProviderErrorMessage } from "./provider-errors.js";
 import type { OAuthProviderEndpoints, OAuthTokenEndpointAuthMethod, OAuthTransport } from "./types.js";
 import { oauthApplicationType } from "./client-metadata.js";
@@ -414,7 +414,8 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
     });
     const payload = (await response.json().catch(() => ({}))) as unknown;
     const record = asRecord(payload);
-    if (!response.ok || record.ok === false) {
+    const rawProviderError = typeof record.error === "string" ? record.error : null;
+    if (!response.ok || record.ok === false || Boolean(rawProviderError)) {
       const providerError = normalizeOAuthProviderError(record.error);
       const message = oauthProviderErrorMessage(
         providerError,
@@ -422,7 +423,7 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
       );
       if (
         input.grantType === "refresh_token" &&
-        providerError === "invalid_grant"
+        (providerError === "invalid_grant" || (usesGitHubOAuthScopes(tokenUrl) && providerError === "bad_refresh_token"))
       ) {
         throw new HttpError(
           422,
@@ -442,7 +443,7 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
     }
     const accessToken =
       typeof record.access_token === "string" ? record.access_token : null;
-    if (!accessToken)
+    if (!accessToken?.trim())
       throw new HttpError(
         502,
         "OAuth provider did not return an access token",
@@ -457,10 +458,13 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
       refreshToken:
         typeof record.refresh_token === "string" ? record.refresh_token : null,
       expiresIn: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : null,
-      scope: typeof record.scope === "string" ? record.scope : null,
+      scope: typeof record.scope === "string"
+        ? (usesGitHubOAuthScopes(tokenUrl) ? normalizeOauthScopes(record.scope, true).join(" ") : record.scope)
+        : null,
       tokenType:
         typeof record.token_type === "string" ? record.token_type : "Bearer",
-    };
+      raw: record,
+    } as { accessToken: string; refreshToken: string | null; expiresIn: number | null; scope: string | null; tokenType: string; raw?: Record<string, unknown> };
   }
 
   return { requestOAuthClientRegistration, exchangeOAuthToken };

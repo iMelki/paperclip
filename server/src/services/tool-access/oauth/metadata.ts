@@ -1,3 +1,4 @@
+import { unprocessable } from "../../../errors.js";
 import type { OAuthConnectionSettings } from "./types.js";
 import { remoteEndpoint } from "../connection-methods.js";
 
@@ -127,18 +128,31 @@ export function oauthConfig(connection: Pick<OAuthConnectionSettings, "config">)
   return metadata;
 }
 
-export function normalizeOauthScopes(value: unknown): string[] {
-  if (Array.isArray(value))
-    return value.filter(
-      (item): item is string =>
-        typeof item === "string" && item.trim().length > 0,
-    );
-  if (typeof value === "string")
-    return value
-      .split(/\s+/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-  return [];
+export function usesGitHubOAuthScopes(tokenUrl: unknown): boolean {
+  return tokenUrl === "https://github.com/login/oauth/access_token";
+}
+
+export function normalizeOauthScopes(value: unknown, githubCsv = false): string[] {
+  if (!githubCsv) {
+    if (Array.isArray(value))
+      return value.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0,
+      );
+    if (typeof value === "string")
+      return value
+        .split(/\s+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+    return [];
+  }
+  const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[, \t\r\n]+/) : [];
+  if (entries.some((item) => typeof item !== "string"
+    || (item.trim().length > 0 && /[^\x21-\x7e]|["\\,]/.test(item.replace(/^ +| +$/g, ""))))) {
+    throw unprocessable("GitHub OAuth scopes contain a malformed scope token", { code: "oauth_scope_invalid" });
+  }
+  return [...new Set((entries as string[]).filter((item) => item.trim().length > 0)
+    .map((item) => item.replace(/^ +| +$/g, "")))];
 }
 
 /**

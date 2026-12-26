@@ -1,3 +1,4 @@
+import { buildRemoteMcpHeaders } from "../../remote-mcp-headers.js";
 import { writeToolConnectionHealthChange } from "../../tool-connection-health-notifications.js";
 import { connectorToolPolicy } from "../../connectors/tool-policy.js";
 
@@ -130,6 +131,7 @@ export function createToolCatalogPublication(db: Db, { now, audit, getConnection
       });
       throw retainMcpConnectionFailure(error, new HttpError(healthFailureHttpStatus(failure), failure.message, {
         code: failure.code,
+        ...(failure.code === "mcp_remote_redirect_rejected" && error instanceof HttpError ? { status: asRecord(error.details).status } : {}),
         setupUrl: failure.code === CREDENTIAL_DESTINATION_CHANGED ? ADD_APP_URL : connectionSetupUrl(connection),
         reconnectUrl: connectionReconnectUrl(connection),
         ...unreachableServerRemediation(error, actor),
@@ -153,7 +155,7 @@ export function createToolCatalogPublication(db: Db, { now, audit, getConnection
     const existingByName = new Map(
       existingRows.map((entry) => [entry.toolName, entry]),
     );
-    const nativeProvider = Boolean(nativeProviderCatalogFor(connection) || restConnectorFor(connection));
+    const nativeProvider = Boolean(nativeProviderCatalogFor(connection) || restConnectorFor(connection) || (asRecord(connection.config).sourceTemplateKey === "github" && (asRecord(connection.config).connectionMethodKey === "rest-oauth" || asRecord(connection.config).methodKey === "rest-oauth")));
     if (isGoogleWorkspaceUnifiedSlug(connection.config.sourceTemplateKey) || connection.transport === "plugin"
       || nativeProvider || isRemoteMcpConnectorMethod(connection.config.sourceTemplateKey, connection.config.connectionMethodKey)) {
       const discoveredNames = new Set(descriptors.map((descriptor) => descriptor.name));
@@ -408,7 +410,19 @@ export function createToolCatalogPublication(db: Db, { now, audit, getConnection
       connectionId: connection.id,
       action: "tool_connection.catalog_refresh",
       outcome: "success",
-      details: { discoveredCount: descriptors.length, quarantinedCount },
+      details: {
+        discoveredCount: descriptors.length,
+        quarantinedCount,
+        ...(connection.transport === "mcp_remote" && (connection.config.headerPolicy !== undefined || connection.transportConfig?.headerPolicy !== undefined)
+          ? {
+              remoteMcpHeaderSummary: buildRemoteMcpHeaders({
+                connection,
+                credentialHeaders: connection.credentialSecretRefs.some((ref) => ref.configPath === "credentials.authorization" || ref.configPath.toLowerCase() === "headers.authorization") ? { Authorization: "REDACTED" } : {},
+                preserveCredentialHeaderCase: true,
+              }).summary,
+            }
+          : {}),
+      },
       actor,
     });
 

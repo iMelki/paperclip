@@ -97,7 +97,9 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
+  const previousPaperclipApiUrl = process.env.PAPERCLIP_API_URL;
   beforeAll(async () => {
+    if (!process.env.PAPERCLIP_API_URL) process.env.PAPERCLIP_API_URL = "http://localhost:3100";
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-routines-service-");
     db = createDb(tempDb.connectionString);
   }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
@@ -149,6 +151,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   });
 
   afterAll(async () => {
+    if (previousPaperclipApiUrl === undefined) delete process.env.PAPERCLIP_API_URL; else process.env.PAPERCLIP_API_URL = previousPaperclipApiUrl;
     await tempDb?.cleanup();
     if (originalPaperclipApiUrlEnv === undefined) {
       delete process.env.PAPERCLIP_API_URL;
@@ -162,6 +165,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     resumeQueuedRuns?: (options?: { agentIds?: string[] }) => Promise<void>;
     runtimeEnv?: Record<string, string | undefined>;
     concurrencyPolicy?: "coalesce_if_active" | "always_enqueue" | "skip_if_active";
+    seedOwnerMembership?: boolean;
     wakeup?: (
       agentId: string,
       wakeupOpts: {
@@ -200,6 +204,25 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       defaultResponsibleUserId,
       requireBoardApprovalForNewAgents: false,
     });
+    if (opts?.seedOwnerMembership) {
+      const now = new Date();
+      await db.insert(authUsers).values({
+        id: defaultResponsibleUserId,
+        name: "Default Owner",
+        email: defaultResponsibleUserId + "@example.com",
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(companyMemberships).values({
+        companyId,
+        principalType: "user",
+        principalId: defaultResponsibleUserId,
+        membershipRole: "owner",
+        status: "active",
+        updatedAt: now,
+      });
+    }
 
     await db.insert(agents).values({
       id: agentId,
@@ -226,19 +249,6 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     const svc = routineService(db, {
       runtimeEnv: opts?.runtimeEnv,
       heartbeat: {
-        cancelRun: async (runId, _reason, cancelRunOptions) => {
-          cancelOptions.push(cancelRunOptions);
-          if (opts?.cancelRun) await opts.cancelRun(runId);
-          cancelledRunIds.push(runId);
-          await db
-            .update(heartbeatRuns)
-            .set({ status: "cancelled", finishedAt: new Date() })
-            .where(eq(heartbeatRuns.id, runId));
-        },
-        resumeQueuedRuns: async (options) => {
-          resumeOptions.push(options);
-          await opts?.resumeQueuedRuns?.(options);
-        },
         wakeup: async (wakeupAgentId, wakeupOpts) => {
           wakeups.push({ agentId: wakeupAgentId, opts: wakeupOpts });
           if (opts?.wakeup) return opts.wakeup(wakeupAgentId, wakeupOpts);
@@ -271,6 +281,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
             })
             .where(eq(issues.id, issueId));
           return { id: queuedRunId };
+        },
+        resumeQueuedRuns: async (resumeOpts?: { agentIds?: string[] }) => {
+          resumeOptions.push(resumeOpts);
+          if (opts?.resumeQueuedRuns) await opts.resumeQueuedRuns(resumeOpts);
         },
       },
     });
@@ -3221,9 +3235,9 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
         if (holdFailure) throw holdFailure;
         throw new Error("synthetic wake failure before queued admission");
       },
-      resumeQueuedRuns: async (options) => { await resumer.resumeQueuedRuns(options); },
+      resumeQueuedRuns: async () => { await resumer.resumeQueuedRuns(); },
     });
-    await db.update(agents).set({ status: "idle" }).where(eq(agents.id, fixture.agentId));
+    await db.update(agents).set({ status: "idle", lifecycleState: "ready" }).where(eq(agents.id, fixture.agentId));
     routineAdapterExecute.mockImplementation(async (rawInput?: unknown) => {
       const present = await db.select({ id: issues.id }).from(issues).where(eq(issues.id, issueId!));
       observations.push({ runId: (rawInput as { runId: string }).runId, targetExists: present.length > 0 });
@@ -3235,7 +3249,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       await waitForRoutineFixtureBarrier(held, "routine reaching the issue-row holder", pending);
       if (holdFailure) throw holdFailure;
       await waitForIssueLockWaiters(1, holderWitness); // The actual routine discard is first in the lock queue.
-      claim = claimant.resumeQueuedRuns({ agentIds: [fixture.agentId] });
+      claim = claimant.resumeQueuedRuns();
       void claim.catch(() => {}); // Promise.all below still propagates failure after the owned lock is released.
       await waitForIssueLockWaiters(2, holderWitness); // Independent claim also waits; no timing-only assertion.
       const blockedTargets = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status })
@@ -3284,9 +3298,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
         await waitForRoutineFixtureBarrier(started, "actual adapter startup");
         throw new Error("synthetic wake caller failure after actual admission");
       },
-      resumeQueuedRuns: async (options) => { await realHeartbeat.resumeQueuedRuns(options); },
+      resumeQueuedRuns: async () => { await realHeartbeat.resumeQueuedRuns(); },
+      seedOwnerMembership: true,
     });
-    await db.update(agents).set({ status: "idle" }).where(eq(agents.id, fixture.agentId));
+    await db.update(agents).set({ status: "idle", lifecycleState: "ready" }).where(eq(agents.id, fixture.agentId));
     try {
       const result = await fixture.svc.runRoutine(fixture.routine.id, { source: "manual" });
       expect(result.status).toBe("failed");
@@ -4131,9 +4146,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       const { trigger } = await svc.createTrigger(routine.id, {
         kind: "schedule",
         label: "daily",
+        enabled: true,
         cronExpression: "0 0 * * *",
         timezone: "UTC",
-      }, {});
+      }, { requester: null });
       const pastDue = new Date("2020-01-01T00:00:00.000Z");
       await db.update(routineTriggers).set({ nextRunAt: pastDue }).where(eq(routineTriggers.id, trigger.id));
 
@@ -4196,9 +4212,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       const { trigger } = await svc.createTrigger(routine.id, {
         kind: "schedule",
         label: "daily",
+        enabled: true,
         cronExpression: "0 0 * * *",
         timezone: "UTC",
-      }, {});
+      }, { requester: null });
       await db.update(routineRevisions).set({ responsibleUserId: revokedId }).where(eq(routineRevisions.routineId, routine.id));
       await db.update(routineTriggers).set({ nextRunAt: new Date("2020-01-01T00:00:00.000Z") }).where(eq(routineTriggers.id, trigger.id));
 

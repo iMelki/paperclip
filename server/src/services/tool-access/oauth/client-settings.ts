@@ -1,3 +1,4 @@
+import { GITHUB_OAUTH_METHOD_KEY } from "@paperclipai/shared/github-oauth";
 import type { ActorInfo } from "../types.js";
 import { oauthConfig } from "./metadata.js";
 import { connectionMethodForConnection } from "../connection-methods.js";
@@ -97,6 +98,9 @@ export function configuredOAuthClientForConnection(
   provider: string,
   tokenUrl: string | null | undefined,
 ) {
+  if (connection.config.sourceTemplateKey === "github" && (connection.config.methodKey === GITHUB_OAUTH_METHOD_KEY || connection.config.connectionMethodKey === GITHUB_OAUTH_METHOD_KEY)) {
+    return { clientIdEnv: null, clientSecretEnv: null, clientId: null, clientSecret: null };
+  }
   const configured = oauthClientConfig(provider);
   return instanceClientTokenUrlAllowed(connection, provider, tokenUrl)
     ? configured
