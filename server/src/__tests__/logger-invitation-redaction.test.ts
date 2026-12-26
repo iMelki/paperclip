@@ -23,8 +23,9 @@ describe("invitation bearer HTTP logs", () => {
     const record = JSON.parse(output.trim());
     expect(record.req.method).toBe("POST");
     expect(record.req.url).toBe("/api/invites/[REDACTED]/accept");
-    expect(record.req.headers[header.toLowerCase()]).toBe("https://board.example/invite/[REDACTED]");
+    // Fork policy fully redacts Referer/Referrer, which can repeat bearer paths.
+    expect(record.req.headers[header.toLowerCase()]).toBe("[Redacted]");
     expect(record.res.statusCode).toBe(status);
-    expect(record.msg).toContain(`POST /invites/[REDACTED]/accept ${status}`);
+    expect(record.msg).toContain(`POST /api/invites/[REDACTED]/accept ${status}`);
   });
 });
