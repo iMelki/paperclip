@@ -85,7 +85,7 @@ export function setupRunControlDatabase(name: string, ready: (db: Db) => void) {
     await database?.cleanup();
   });
   beforeEach(async () => {
-    vi.mocked(terminateLocalService).mockReset().mockResolvedValue(undefined);
+    vi.mocked(terminateLocalService).mockReset().mockResolvedValue({ pid: 4242, attempted: true, confirmedStopped: true, outcome: "terminated" as const });
     await db.execute(sql`truncate table companies restart identity cascade`);
   });
   afterEach(() => runningProcesses.clear());

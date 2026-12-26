@@ -239,7 +239,7 @@ describe("fork local-service identity and registry safety", () => {
       const ownProcessGroupId = await readLocalServiceProcessGroupId(process.pid);
       expect(ownProcessGroupId).not.toBeNull();
       const targetPid = process.pid + 100_000;
-      const kill = vi.spyOn(process, "kill").mockReturnValue(false);
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
       try {
         await terminateLocalService(
           { pid: targetPid, processGroupId: ownProcessGroupId },
@@ -258,7 +258,7 @@ describe("fork local-service identity and registry safety", () => {
       const ownProcessGroupId = await readLocalServiceProcessGroupId(process.pid);
       expect(ownProcessGroupId).not.toBeNull();
       const originalPath = process.env.PATH;
-      const kill = vi.spyOn(process, "kill").mockReturnValue(false);
+      const kill = vi.spyOn(process, "kill").mockReturnValue(true);
       try {
         process.env.PATH = "";
         await terminateLocalService(
@@ -507,7 +507,7 @@ describe("fork local-service identity and registry safety", () => {
         workspace: {
           baseCwd: workspaceRoot, source: "agent_home", projectId: null, workspaceId: null,
           repoUrl: null, repoRef: null, strategy: "project_primary", cwd: workspaceRoot,
-          branchName: null, worktreePath: null, warnings: [], created: false,
+          branchName: null, worktreePath: null, warnings: [], created: false, branchCreatedByRuntime: false,
         },
         config: { workspaceRuntime: { services: [{
           name: "web", command: `${shellQuotePath(process.execPath)} ${shellQuotePath(serviceScript)}`,

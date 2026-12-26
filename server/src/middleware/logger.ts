@@ -15,8 +15,11 @@ import {
   isPrivateMuseHttpRequest,
   isPrivateDotPrincipalHttpRequest,
   isPrivateToolCallHttpRequest,
+  requestPathForHttpLog,
+  shouldOmitHttpRequestBody,
   shouldSilenceHttpSuccessLog,
 } from "./http-log-policy.js";
+import { buildSafeErrorContext } from "./http-logger.js";
 import {
   redactSensitive,
   stripSecretBearingUrlParts,
@@ -194,12 +197,13 @@ export function createHttpLogger(baseLogger: Logger) {
           } } : {}),
           url:
             typeof req.url === "string"
-              ? stripSecretBearingUrlParts(req.url)
+              ? requestPathForHttpLog(stripSecretBearingUrlParts(req.url))
               : req.url,
           // The URL policy intentionally drops all query parameters. The default
           // serializer also exposes the parsed query separately, so omit that
           // duplicate path instead of letting credentials bypass the URL scrub.
           query: undefined,
+          params: undefined,
         };
       },
       res(
@@ -228,7 +232,7 @@ export function createHttpLogger(baseLogger: Logger) {
       return "info";
     },
     customSuccessMessage(req, res) {
-      return abortedRequestMessage(req, res) ?? `${req.method} ${requestLogUrl(req)} ${res.statusCode}`;
+      return abortedRequestMessage(req, res) ?? `${req.method} ${requestPathForHttpLog(requestLogUrl(req))} ${res.statusCode}`;
     },
     customErrorMessage(req, res, err) {
       const abortedMessage = abortedRequestMessage(req, res);
@@ -238,13 +242,7 @@ export function createHttpLogger(baseLogger: Logger) {
       ) {
         return `${req.method} ${requestLogUrl(req)} ${res.statusCode} — request failed`;
       }
-      const ctx = (res as any).__errorContext;
-      const errMsg =
-        ctx?.error?.message ||
-        err?.message ||
-        (res as any).err?.message ||
-        "unknown error";
-      return `${req.method} ${stripSecretBearingUrlParts(req.url ?? "")} ${res.statusCode} — ${errMsg}`;
+      return `${req.method} ${requestPathForHttpLog(stripSecretBearingUrlParts(requestLogUrl(req)))} ${res.statusCode} — request failed`;
     },
     customErrorObject(req, _res, _err, value) {
       if (isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(req))) {
@@ -292,9 +290,9 @@ export function createHttpLogger(baseLogger: Logger) {
             // for setup routes; the status, route, and redacted body remain.
             errorContext: secretSensitiveRoute
               ? { name: "Error" }
-              : redactSensitive(ctx.error),
-            reqBody: toolCall ? "[REDACTED]" : redactSensitive(ctx.reqBody),
-            reqParams: redactSensitive(ctx.reqParams),
+              : (buildSafeErrorContext(ctx.error) ?? { name: "Error" }),
+            ...(toolCall ? { reqBody: "[REDACTED]" } : shouldOmitHttpRequestBody(requestClassificationUrl(req)) ? {} : { reqBody: redactSensitive(ctx.reqBody) }),
+            ...(shouldOmitHttpRequestBody(requestClassificationUrl(req)) ? {} : { reqParams: redactSensitive(ctx.reqParams) }),
             ...(toolCall && (req as any).route?.path ? { routePath: (req as any).route.path } : {}),
           };
         }
@@ -302,6 +300,8 @@ export function createHttpLogger(baseLogger: Logger) {
         const { body, params } = req as any;
         if (toolCall) {
           props.reqBody = "[REDACTED]";
+        } else if (shouldOmitHttpRequestBody(requestClassificationUrl(req))) {
+          // Omit body on secret-write / board-claim routes (fork http-logger policy).
         } else if (body && typeof body === "object" && Object.keys(body).length > 0) {
           props.reqBody = redactSensitive(body);
         }
@@ -310,7 +310,7 @@ export function createHttpLogger(baseLogger: Logger) {
           typeof params === "object" &&
           Object.keys(params).length > 0
         ) {
-          props.reqParams = redactSensitive(params);
+          if (!shouldOmitHttpRequestBody(requestClassificationUrl(req))) props.reqParams = redactSensitive(params);
         }
         if ((req as any).route?.path) {
           props.routePath = (req as any).route.path;

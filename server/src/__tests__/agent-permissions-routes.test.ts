@@ -344,7 +344,7 @@ describe("agent permission routes", () => {
     return { errorHandler, agentRoutes };
   });
 
-  function createApp(actor: Record<string, unknown>, dbOptions: { requireBoardApprovalForNewAgents?: boolean } = {}) {
+  function createApp(actor: Record<string, unknown>, dbOptions: RouteDbOptions = {}) {
     const { errorHandler, agentRoutes } = routeModules.value;
     const app = express();
     app.use(express.json());
@@ -355,7 +355,9 @@ describe("agent permission routes", () => {
       };
       next();
     });
-    app.use("/api", agentRoutes(createDbStub(dbOptions) as any));
+    const testDb = createDbStub(dbOptions);
+    app.locals.agentRouteTestDb = testDb;
+    app.use("/api", agentRoutes(testDb as any));
     app.use(errorHandler);
     return app;
   }
@@ -762,6 +764,7 @@ describe("agent permission routes", () => {
       pauseReason: "manual",
       metadata: { "paperclip.pausedSetup": true },
     });
+    mockAgentService.updateAndTransition.mockResolvedValue({ ...baseAgent, ...runtime, status: "idle" });
     const app = await createApp({
       type: "board",
       userId: "board-user",
@@ -779,7 +782,7 @@ describe("agent permission routes", () => {
       expect(res.body.code).toBe("agent_paused_setup_unconfigured");
       expect(mockAgentService.update).not.toHaveBeenCalled();
     } else {
-      expect(mockAgentService.update).toHaveBeenCalledWith(agentId, expect.objectContaining({ status: "idle" }), expect.anything());
+      expect(mockAgentService.updateAndTransition).toHaveBeenCalledWith(agentId, "resume", expect.anything(), expect.anything());
     }
   });
 
@@ -796,6 +799,7 @@ describe("agent permission routes", () => {
       pauseReason: "manual",
       metadata: { "paperclip.pausedSetup": true },
     });
+    mockAgentService.updateAndTransition.mockResolvedValue({ ...baseAgent, adapterType: "process", adapterConfig: saved, status: "idle" });
     const app = await createApp({
       type: "board",
       userId: "board-user",
@@ -815,9 +819,10 @@ describe("agent permission routes", () => {
     } else {
       expect(res.body?.code).not.toBe("agent_paused_setup_unconfigured");
       expect(res.status, JSON.stringify(res.body)).toBe(200);
-      expect(mockAgentService.update).toHaveBeenCalledWith(
+      expect(mockAgentService.updateAndTransition).toHaveBeenCalledWith(
         agentId,
-        expect.objectContaining({ status: "idle", adapterConfig: expect.objectContaining({ command: "echo" }) }),
+        "resume",
+        expect.objectContaining({ adapterConfig: expect.objectContaining({ command: "echo" }) }),
         expect.anything(),
       );
     }
@@ -3187,7 +3192,7 @@ describe("agent permission routes", () => {
     ["skills", { desiredSkills: ["fixture-skill"] }],
     ["execution environment", { defaultEnvironmentId: "33333333-3333-4333-8333-333333333333" }],
     ["configured adapter", { adapterType: "codex_local" }],
-    ["runtime extensions", { runtimeConfig: { modelProfiles: { cheap: { adapterConfig: {} } } } }],
+    ["runtime extensions", { runtimeConfig: { customExtension: { enabled: true } } }],
     ["spending limits", { budgetMonthlyCents: 100 }],
   ];
 
@@ -3232,11 +3237,10 @@ describe("agent permission routes", () => {
     }
     expect(JSON.stringify(res.body)).not.toContain("must-not-leak");
     expect(mockAgentService.list).not.toHaveBeenCalled();
-    const [query] = app.locals.agentRouteTestDb.censusQueries;
-    const { agents: agentsTable } = await import("@paperclipai/db");
-    expect(query.table).toBe(agentsTable);
+    const query = app.locals.agentRouteTestDb.censusQueries.find((entry: { projection?: unknown }) => entry.projection);
+    expect(Object.keys(query.projection).sort()).toEqual(["companyId", "id", "name", "reportsTo", "role", "status"]);
     for (const field of ["id", "companyId", "name", "role", "status", "reportsTo"] as const) {
-      expect(query.projection[field]).toBe(agentsTable[field]);
+      expect(query.projection[field]).toBe(query.table[field]);
     }
     expect(query).toMatchObject({ sql: '"agents"."company_id" = $1', params: [companyId] });
     expect([...query.columns].sort()).toEqual(["companyId", "id", "name", "reportsTo", "role", "status"]);
@@ -3247,6 +3251,7 @@ describe("agent permission routes", () => {
     "board census rejects query parameters %s before selecting records",
     async (query) => {
       const app = await createApp(pausedBoardActor);
+      app.locals.agentRouteTestDb.select.mockClear();
       const res = await requestApp(app, (baseUrl) => request(baseUrl)
         .get(`/api/companies/${companyId}/agent-census${query}`));
 
@@ -3261,6 +3266,7 @@ describe("agent permission routes", () => {
     mockAccessService.canUser.mockResolvedValue(allowed);
     mockAccessService.hasPermission.mockResolvedValue(true);
     const app = await createApp(actor);
+    app.locals.agentRouteTestDb.select.mockClear();
     const res = await requestApp(app, (baseUrl) => request(baseUrl)
       .get(`/api/companies/${companyId}/agent-census`));
 

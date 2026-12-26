@@ -56,7 +56,8 @@ it.skipIf(!embeddedPostgresSupport.supported)("rejects an actual node PID on a c
   // This is the server start path: it moves the stale lock aside before start().
   // The dependency itself does not clean up a recycled-PID lock.
   const aside = moveStaleLockAside(pidFile, readLockIdentity(pidFile));
-  expect(readFileSync(aside, "utf8")).toBe(stale);
+  expect(aside).toBeTruthy();
+  expect(readFileSync(aside!, "utf8")).toBe(stale);
   expect(readdirSync(dataDir).filter((name) => name.startsWith("postmaster.pid.stale-"))).toHaveLength(1);
   try {
     await pg.start();

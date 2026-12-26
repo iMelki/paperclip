@@ -35,6 +35,14 @@ import {
   questionResponseDeliveryService,
 } from "../services/question-response-delivery.js";
 
+const telemetryMocks = vi.hoisted(() => ({
+  track: vi.fn(),
+}));
+
+vi.mock("../telemetry.js", () => ({
+  getTelemetryClient: () => ({ track: telemetryMocks.track }),
+}));
+
 const externalDatabaseUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_QUESTION_DELIVERY_TEST_DATABASE_URL");
 const embeddedPostgresSupport = externalDatabaseUrl ? { supported: true } : await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported
@@ -100,6 +108,7 @@ describeEmbeddedPostgres("question response delivery", () => {
       successorStatus?: "queued" | "running";
       sourceCommentBody?: string;
       attachSourceCommentToInteraction?: boolean;
+      continuationPolicy?: "none" | "wake_assignee" | "wake_assignee_on_accept";
     } = {},
   ) {
     const companyId = randomUUID();
@@ -186,7 +195,7 @@ describeEmbeddedPostgres("question response delivery", () => {
       { id: issueId, companyId },
       {
         kind: "ask_user_questions",
-        continuationPolicy: "wake_assignee",
+        continuationPolicy: args.continuationPolicy ?? "wake_assignee",
         sourceCommentId:
           args.attachSourceCommentToInteraction === false
             ? null
@@ -682,10 +691,10 @@ describeEmbeddedPostgres("question response delivery", () => {
 
     expect(outcome).toMatchObject({
       status: "delivered",
-      mode: "steered",
-      targetRunId: seeded.successorRunId,
+      mode: null,
+      targetRunId: null,
     });
-    expect(steer).toHaveBeenCalledTimes(1);
+    expect(steer).not.toHaveBeenCalled();
     expect(wakeup).not.toHaveBeenCalled();
   });
 

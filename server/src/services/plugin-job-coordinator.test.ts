@@ -287,6 +287,8 @@ describe("createLeaderGatedPluginJobScheduler", () => {
       unregisterPlugin: vi.fn(async () => {}),
       triggerJob: vi.fn(async () => ({ runId: "r-1", jobId: "j-1" })),
       tick: vi.fn(async () => {}),
+      activateJob: vi.fn(async () => {}),
+      repairActiveJob: vi.fn(async () => true),
       diagnostics: vi.fn(() => ({
         running: true,
         activeJobCount: 0,
@@ -341,6 +343,8 @@ describe("createLeaderGatedPluginJobScheduler", () => {
       unregisterPlugin: vi.fn(async () => {}),
       triggerJob: vi.fn(async () => ({ runId: "r-1", jobId: "j-1" })),
       tick: vi.fn(async () => {}),
+      activateJob: vi.fn(async () => {}),
+      repairActiveJob: vi.fn(async () => true),
       diagnostics: vi.fn(() => ({
         running: true,
         activeJobCount: 0,

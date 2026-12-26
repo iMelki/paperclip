@@ -153,6 +153,7 @@ function createFakeDb(state: {
               };
               return {
                 orderBy: resolveRows,
+                for: resolveRows,
                 then: (
                   onFulfilled?: (value: unknown[]) => unknown,
                   onRejected?: (reason: unknown) => unknown,
@@ -238,6 +239,7 @@ function createFakeWorkerManager(options?: {
   );
 
   const manager: PluginWorkerManager = {
+    getProactiveCompanyScopes: vi.fn(),
     startWorker: vi.fn(),
     stopWorker: vi.fn(),
     getWorker: (pluginId: string) => {

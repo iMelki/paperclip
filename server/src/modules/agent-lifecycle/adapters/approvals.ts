@@ -1,8 +1,12 @@
-import { agentAppearanceSchema } from "@paperclipai/shared";
+import { agentAppearanceSchema, isPausedAgentSetup, pausedAgentSetupFields } from "@paperclipai/shared";
 import { approvals, type Db } from "@paperclipai/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { unprocessable } from "../../../errors.js";
 import { approvalResolutionRecords, resolvableApprovalStatuses } from "../../../lib/approval-records.js";
+import {
+  enforceHireApprovalPermissionBoundary,
+  restoreHireApprovalPayloadFromPendingAgent,
+} from "../../../services/hire-approval-payload.js";
 import { agentRecords } from "./records.js";
 import { createLifecycleStore } from "./postgres.js";
 import type { LifecycleEffects } from "./effects.js";
@@ -47,41 +51,106 @@ export function hireApprovalService(db: Db, effects: LifecycleEffects) {
       const payload = approval?.payload ?? {};
       let agentId = typeof target === "string" ? target : typeof payload.agentId === "string" ? payload.agentId : null;
       if (applied && status === "approved") {
+        let activatedPausedSetup = false;
         if (agentId) {
-          const activated = await records.activatePendingApproval(
-            agentId,
-            approval ? payload : null,
-            approval ? approval.requestedByUserId : userId,
-            companyId,
-          );
-          if (!approval) applied = activated?.activated ?? false;
+          if (approval) {
+            const pendingAgent = await records.getById(agentId);
+            if (
+              !pendingAgent
+              || pendingAgent.companyId !== companyId
+              || pendingAgent.status !== "pending_approval"
+            ) {
+              throw unprocessable("Hire approval requires a pending agent in the same company", {
+                code: "hire_approval_pending_agent_mismatch",
+                approvalId: approval.id,
+                agentId,
+              });
+            }
+            const restoredPayload = restoreHireApprovalPayloadFromPendingAgent(
+              payload,
+              pendingAgent as unknown as Record<string, unknown>,
+            );
+            const guardedPayload = enforceHireApprovalPermissionBoundary(
+              restoredPayload,
+              pendingAgent as unknown as Record<string, unknown>,
+            );
+            activatedPausedSetup = isPausedAgentSetup(pendingAgent.metadata) || isPausedAgentSetup(guardedPayload.metadata);
+            const activationPayload = activatedPausedSetup
+              ? { ...guardedPayload, budgetMonthlyCents: 0 }
+              : guardedPayload;
+            const activated = await records.activatePendingApproval(
+              agentId,
+              activationPayload,
+              approval.requestedByUserId,
+              companyId,
+            );
+            if (!activated?.activated) {
+              throw unprocessable("Hire approval could not activate the pending agent", {
+                code: "hire_approval_activation_not_applied",
+                approvalId: approval.id,
+                agentId,
+              });
+            }
+          } else {
+            const activated = await records.activatePendingApproval(agentId, null, userId, companyId);
+            applied = activated?.activated ?? false;
+          }
         } else {
+          const guardedPayload = enforceHireApprovalPermissionBoundary(payload);
+          const pausedSetup = isPausedAgentSetup(guardedPayload.metadata);
+          activatedPausedSetup = pausedSetup;
           const created = await records.create(companyId, {
-            name: String(payload.name ?? "New Agent"),
-            appearance: payload.appearance == null ? undefined : agentAppearanceSchema.parse(payload.appearance),
-            role: String(payload.role ?? "general"),
-            title: typeof payload.title === "string" ? payload.title : null,
-            reportsTo: typeof payload.reportsTo === "string" ? payload.reportsTo : null,
-            capabilities: typeof payload.capabilities === "string" ? payload.capabilities : null,
-            adapterType: String(payload.adapterType ?? "process"),
+            name: String(guardedPayload.name ?? "New Agent"),
+            appearance: guardedPayload.appearance == null ? undefined : agentAppearanceSchema.parse(guardedPayload.appearance),
+            role: String(guardedPayload.role ?? "general"),
+            title: typeof guardedPayload.title === "string" ? guardedPayload.title : null,
+            icon: typeof guardedPayload.icon === "string" ? guardedPayload.icon : null,
+            reportsTo: typeof guardedPayload.reportsTo === "string" ? guardedPayload.reportsTo : null,
+            capabilities: typeof guardedPayload.capabilities === "string" ? guardedPayload.capabilities : null,
+            adapterType: String(guardedPayload.adapterType ?? "process"),
             adapterConfig:
-              typeof payload.adapterConfig === "object" && payload.adapterConfig !== null
-                ? (payload.adapterConfig as Record<string, unknown>)
+              typeof guardedPayload.adapterConfig === "object" && guardedPayload.adapterConfig !== null
+                ? (guardedPayload.adapterConfig as Record<string, unknown>)
                 : {},
-            budgetMonthlyCents:
-              typeof payload.budgetMonthlyCents === "number" ? payload.budgetMonthlyCents : 0,
-            metadata:
-              typeof payload.metadata === "object" && payload.metadata !== null
-                ? (payload.metadata as Record<string, unknown>)
+            runtimeConfig:
+              typeof guardedPayload.runtimeConfig === "object"
+                && guardedPayload.runtimeConfig !== null
+                && !Array.isArray(guardedPayload.runtimeConfig)
+                ? (guardedPayload.runtimeConfig as Record<string, unknown>)
+                : {},
+            defaultEnvironmentId:
+              typeof guardedPayload.defaultEnvironmentId === "string"
+                ? guardedPayload.defaultEnvironmentId
                 : null,
-            status: "idle",
+            budgetMonthlyCents:
+              typeof guardedPayload.budgetMonthlyCents === "number" ? guardedPayload.budgetMonthlyCents : 0,
+            metadata:
+              typeof guardedPayload.metadata === "object" && guardedPayload.metadata !== null && !Array.isArray(guardedPayload.metadata)
+                ? (guardedPayload.metadata as Record<string, unknown>)
+                : null,
+            status: pausedSetup ? "paused" : "idle",
+            ...(pausedSetup ? { pausedAt: new Date(), pauseReason: "manual" as const } : {}),
             spentMonthlyCents: 0,
-            permissions: undefined,
+            permissions:
+              typeof guardedPayload.permissions === "object"
+                && guardedPayload.permissions !== null
+                && !Array.isArray(guardedPayload.permissions)
+                ? (guardedPayload.permissions as Record<string, unknown>)
+                : undefined,
             lastHeartbeatAt: null,
+            ...(pausedSetup ? pausedAgentSetupFields(guardedPayload.metadata) : {}),
           }, { runnerResolved: true, createdByUserId: approval!.requestedByAgentId ? null : approval!.requestedByUserId, responsibleUserId: approval!.requestedByUserId });
+          if (!created?.id) {
+            throw unprocessable("Hire approval did not produce an agent", {
+              code: "hire_approval_agent_missing",
+              approvalId: approval!.id,
+            });
+          }
           agentId = created.id;
         }
-        if (approval && agentId && typeof payload.budgetMonthlyCents === "number" && payload.budgetMonthlyCents > 0) {
+        const approvedAgent = agentId ? await records.getById(agentId) : null;
+        const pausedSetup = activatedPausedSetup || isPausedAgentSetup(payload.metadata) || isPausedAgentSetup(approvedAgent?.metadata);
+        if (approval && agentId && !pausedSetup && typeof payload.budgetMonthlyCents === "number" && payload.budgetMonthlyCents > 0) {
           await effects.setAgentBudget(tx, publications, companyId, agentId, payload.budgetMonthlyCents, userId);
         }
       } else if (applied && agentId) {

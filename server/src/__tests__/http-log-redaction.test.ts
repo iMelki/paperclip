@@ -416,7 +416,6 @@ describe("HTTP logger redaction", () => {
     expect(log.reqParams).toEqual({ id: "issue-1" });
     expect(log.errorContext).toEqual({
       name: "Error",
-      message: "ordinary diagnostic",
     });
   });
 
@@ -597,7 +596,7 @@ describe("HTTP logger redaction", () => {
         reject(new Error("Expected server to listen on an ephemeral TCP port"));
         return;
       }
-      const client = request(
+      const client = httpRequest(
         { hostname: "127.0.0.1", port: address.port, path },
         (res) => {
           res.resume();
@@ -686,7 +685,7 @@ describe("HTTP logger redaction", () => {
       });
       const address = server.address() as any;
       await new Promise<void>((resolve, reject) => {
-        const client = request(
+        const client = httpRequest(
           { hostname: "127.0.0.1", port: address.port, path: "/error-context-check" },
           (res) => {
             res.resume();
@@ -780,7 +779,7 @@ describe("HTTP logger redaction", () => {
       }
 
       await new Promise<void>((resolve, reject) => {
-        const client = request(
+        const client = httpRequest(
           {
             hostname: "127.0.0.1",
             port: address.port,
@@ -858,7 +857,7 @@ describe("HTTP logger redaction", () => {
         reject(new Error("Expected server to listen on an ephemeral TCP port"));
         return;
       }
-      const client = request(
+      const client = httpRequest(
         {
           hostname: "127.0.0.1",
           port: address.port,
@@ -1013,7 +1012,7 @@ describe("HTTP logger redaction", () => {
     expect(log.res.statusCode).toBe(status);
     expect(log.level).toBe(status === 500 ? 50 : status === 403 ? 40 : 30);
     if (status === 500) {
-      expect(log.errorContext.message).toBe("Synthetic cloud request failure");
+      expect(log.errorContext).toEqual({ name: "Error" });
       expect(log.err.message).toBe("Synthetic cloud request failure");
     }
   });
@@ -1144,11 +1143,8 @@ describe("HTTP logger redaction", () => {
     const log = JSON.parse(output.trim()) as {
       reqBody: Record<string, unknown>;
     };
-    expect(log.reqBody).toEqual({
-      name: "OpenAI",
-      value: "[REDACTED]",
-      metadata: { token: "[REDACTED]" },
-    });
+    // Fork policy omits reqBody entirely on /secrets routes (stricter than field redaction).
+    expect(log.reqBody).toBeUndefined();
   });
 
   it("redacts every credential from serialized chat setup 422 and 500 logs", async () => {

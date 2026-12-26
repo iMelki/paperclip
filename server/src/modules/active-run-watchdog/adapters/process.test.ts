@@ -74,7 +74,7 @@ describe("adapters", () => {
     it("reports terminated when the live process stops after termination", async () => {
       mockedIsPidAlive.mockReturnValueOnce(true).mockReturnValueOnce(false);
       mockedIsProcessGroupAlive.mockReturnValue(false);
-      mockedTerminateLocalService.mockResolvedValue(undefined);
+      mockedTerminateLocalService.mockResolvedValue({ pid: 4242, attempted: true, confirmedStopped: true, outcome: "terminated" as const });
       const adapter = createProcessAdapter();
 
       const outcome = await adapter.cleanupRunProcess({
@@ -119,7 +119,7 @@ describe("adapters", () => {
 
     it("uses a valid process group when no pid is available", async () => {
       mockedIsProcessGroupAlive.mockReturnValueOnce(true).mockReturnValueOnce(false);
-      mockedTerminateLocalService.mockResolvedValue(undefined);
+      mockedTerminateLocalService.mockResolvedValue({ pid: 4242, attempted: true, confirmedStopped: true, outcome: "terminated" as const });
       const adapter = createProcessAdapter();
 
       const outcome = await adapter.cleanupRunProcess({
@@ -154,7 +154,7 @@ describe("adapters", () => {
       async ({ fallbackPid, fallbackProcessGroupId }) => {
         mockedIsPidAlive.mockReturnValue(true);
         mockedIsProcessGroupAlive.mockReturnValue(false);
-        mockedTerminateLocalService.mockResolvedValue(undefined);
+        mockedTerminateLocalService.mockResolvedValue({ pid: 4242, attempted: true, confirmedStopped: true, outcome: "terminated" as const });
         const adapter = createProcessAdapter();
 
         const outcome = await adapter.cleanupRunProcess({

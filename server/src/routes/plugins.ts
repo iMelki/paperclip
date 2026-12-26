@@ -3189,20 +3189,18 @@ export function pluginRoutes(
       // Step 7: Persist delivery record only after the worker verifies and accepts it.
       const finishedAt = new Date();
       const durationMs = finishedAt.getTime() - startedAt.getTime();
-      const [delivery] = await db
-        .insert(pluginWebhookDeliveries)
-        .values({
-          pluginId: plugin.id,
-          companyId,
-          webhookKey: endpointKey,
-          status: "success",
-          payload: storedPayload,
-          headers: pluginWebhookJsonbValue(storedHeaders),
-          durationMs,
+      const delivery = await registry.createWebhookDelivery(
+        plugin.id,
+        endpointKey,
+        companyId,
+        {
+          payload: storedPayload as Record<string, unknown>,
+          headers: pluginWebhookJsonbValue(storedHeaders) as Record<string, string>,
           startedAt,
-          finishedAt,
-        })
-        .returning({ id: pluginWebhookDeliveries.id });
+        },
+      );
+
+      await registry.updateWebhookDelivery(delivery.id, { status: "success", durationMs, finishedAt });
 
       res.status(200).json({
         deliveryId: delivery.id,
@@ -3235,6 +3233,55 @@ export function pluginRoutes(
   // ===========================================================================
   // Company-scoped trusted local folders
   // ===========================================================================
+
+  router.get("/plugins/:pluginId/companies/:companyId/trusted-loopback-http", async (req, res) => {
+    assertInstanceAdmin(req);
+    const { pluginId, companyId } = req.params;
+    assertCompanyAccess(req, companyId);
+
+    const plugin = await resolvePlugin(registry, pluginId);
+    if (!plugin) {
+      res.status(404).json({ error: "Plugin not found" });
+      return;
+    }
+
+    const settings = await registry.getCompanySettings(plugin.id, companyId);
+    const rules = getTrustedLoopbackHttpRules(settings?.settingsJson);
+    res.json({ pluginId: plugin.id, companyId, rules });
+  });
+
+  router.put("/plugins/:pluginId/companies/:companyId/trusted-loopback-http", async (req, res) => {
+    assertInstanceAdmin(req);
+    const { pluginId, companyId } = req.params;
+    assertCompanyAccess(req, companyId);
+
+    const plugin = await resolvePlugin(registry, pluginId);
+    if (!plugin) {
+      res.status(404).json({ error: "Plugin not found" });
+      return;
+    }
+
+    try {
+      const rules = parseTrustedLoopbackHttpRules(
+        (req.body as { rules?: unknown } | undefined)?.rules,
+      );
+      await registry.setCompanyTrustedLoopbackHttpRules(plugin.id, companyId, rules);
+      await logPluginMutationActivity(req, "plugin.trusted_loopback_http.updated", plugin.id, {
+        pluginId: plugin.id,
+        pluginKey: plugin.pluginKey,
+        companyId,
+        ruleCount: rules.length,
+      }, companyId);
+      res.json({ pluginId: plugin.id, companyId, rules });
+    } catch (error) {
+      if (error instanceof TrustedLoopbackHttpPolicyError) {
+        res.status(400).json({ code: error.code, error: error.message });
+        return;
+      }
+      throw error;
+    }
+  });
+
 
   router.get("/plugins/:pluginId/companies/:companyId/local-folders", async (req, res) => {
     assertBoardOrgAccess(req);
@@ -3508,21 +3555,7 @@ export function pluginRoutes(
       if (companyIds) {
         deliveryConditions.push(inArray(pluginWebhookDeliveries.companyId, companyIds));
       }
-      const deliveries = await db
-        .select({
-          id: pluginWebhookDeliveries.id,
-          webhookKey: pluginWebhookDeliveries.webhookKey,
-          status: pluginWebhookDeliveries.status,
-          durationMs: pluginWebhookDeliveries.durationMs,
-          error: pluginWebhookDeliveries.error,
-          startedAt: pluginWebhookDeliveries.startedAt,
-          finishedAt: pluginWebhookDeliveries.finishedAt,
-          createdAt: pluginWebhookDeliveries.createdAt,
-        })
-        .from(pluginWebhookDeliveries)
-        .where(and(...deliveryConditions))
-        .orderBy(desc(pluginWebhookDeliveries.createdAt))
-        .limit(10);
+      const deliveries = await registry.listWebhookDeliveries(plugin.id, companyId, 10);
 
       recentWebhookDeliveries = deliveries.map((d) => ({
         id: d.id,

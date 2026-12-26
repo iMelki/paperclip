@@ -12,7 +12,7 @@ describe("host-owned plugin company job planning", () => {
     expect(await resolvePluginJobDispatchPlan({ dispatchScope: "company" }, async () => ["company-b", "company-a", "company-b"]))
       .toEqual({ scope: "company", companyIds: ["company-a", "company-b"] });
   });
-  it.each([[], [""], [" company-a"], [null]])("fails closed for invalid host company rows %j", async (ids) => {
+  it.each([[[]], [[""]], [[" company-a"]], [[null]]])("fails closed for invalid host company rows %j", async (ids: readonly unknown[]) => {
     await expect(resolvePluginJobDispatchPlan({ dispatchScope: "company" }, async () => ids)).rejects.toThrow();
   });
   it.each([{}, null, "all"])("rejects unknown scope %j", async (dispatchScope) => {

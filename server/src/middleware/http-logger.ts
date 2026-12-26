@@ -24,7 +24,7 @@ const ALLOWED_ERROR_CONTEXT_KEYS = new Set([
   "reason",
 ]);
 
-function buildSafeErrorContext(error: unknown): Record<string, unknown> | null {
+export function buildSafeErrorContext(error: unknown): Record<string, unknown> | null {
   if (!isNonEmptyRecord(error)) return null;
   const safeRecord: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(error)) {

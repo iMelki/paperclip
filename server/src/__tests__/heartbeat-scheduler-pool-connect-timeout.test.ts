@@ -14,7 +14,7 @@ import { withReleasedTransaction } from "../services/short-transaction.ts";
 // transaction that has not committed.
 function connectTimeoutError(): Error {
   const error = new Error("write CONNECT_TIMEOUT 127.0.0.1:54329");
-  (error as { code: string }).code = "CONNECT_TIMEOUT";
+  (error as Error & { code: string }).code = "CONNECT_TIMEOUT";
   return error;
 }
 

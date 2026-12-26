@@ -171,7 +171,7 @@ describe("plugin install and upgrade authz", () => {
     vi.clearAllMocks();
   });
 
-  it("lists bundled monorepo plugin packages", async () => {
+  it("lists bundled monorepo plugin packages", { timeout: 60_000 }, async () => {
     const { app } = await createApp(boardActor());
 
     const res = await request(app).get("/api/plugins/examples");
@@ -191,7 +191,7 @@ describe("plugin install and upgrade authz", () => {
     expect(byPackageName.get("@paperclipai/plugin-modal")?.experimental).toBe(true);
     expect(byPackageName.get("@paperclipai/plugin-authoring-smoke-example")?.experimental).toBe(false);
     expect(typeof byPackageName.get("@paperclipai/plugin-workspace-diff")?.hasBuiltEntrypoints).toBe("boolean");
-  }, 20_000);
+  });
 
   it("rejects plugin installation for non-admin board users", async () => {
     const { app, loader } = await createApp({
@@ -455,7 +455,7 @@ function readyWebhookPlugin() {
   };
 }
 
-describe.sequential("plugin webhook company scope", () => {
+describe("plugin webhook company scope", { concurrent: false }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRegistry.getById.mockResolvedValue(readyWebhookPlugin());
@@ -528,7 +528,7 @@ describe.sequential("plugin webhook company scope", () => {
   });
 });
 
-describe.sequential("plugin company-scoped diagnostics and trusted loopback routes", () => {
+describe("plugin company-scoped diagnostics and trusted loopback routes", { concurrent: false }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRegistry.getById.mockResolvedValue(readyWebhookPlugin());
@@ -692,7 +692,7 @@ describe.sequential("plugin company-scoped diagnostics and trusted loopback rout
   });
 });
 
-describe.sequential("scoped plugin API routes", () => {
+describe("scoped plugin API routes", { concurrent: false }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });

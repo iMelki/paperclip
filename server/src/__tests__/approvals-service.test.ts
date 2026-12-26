@@ -2,16 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { approvalService } from "../services/approvals.ts";
 import { approvals, companies, issueApprovals } from "@paperclipai/db";
 
-vi.mock("../services/budgets.js", async importOriginal => ({
-  ...await importOriginal<typeof import("../services/budgets.js")>(),
-  budgetService: () => ({ deliverPendingEnforcement: vi.fn(async () => {}) }),
-  budgetServiceInTransaction: () => ({ upsertPolicy: vi.fn(async () => {}) }),
-}));
-
 const mockAgentService = vi.hoisted(() => ({
-  getById: vi.fn(),
+  getById: vi.fn<(...args: any[]) => Promise<any>>(async () => ({ id: "agent-1", companyId: "company-1" })),
   activatePendingApproval: vi.fn(),
-  getById: vi.fn(async () => ({ id: "agent-1", companyId: "company-1" })),
   create: vi.fn(),
   terminate: vi.fn(),
 }));
@@ -20,6 +13,7 @@ const mockNotifyHireApproved = vi.hoisted(() => vi.fn());
 const mockQueueDurableHireNotification = vi.hoisted(() => vi.fn());
 const mockBudgetService = vi.hoisted(() => ({
   upsertPolicy: vi.fn(),
+  deliverPendingEnforcement: vi.fn(async () => {}),
 }));
 const mockBudgetServiceFactory = vi.hoisted(() => vi.fn(() => mockBudgetService));
 const mockSecretService = vi.hoisted(() => ({
@@ -30,13 +24,19 @@ vi.mock("../modules/agent-lifecycle/adapters/records.js", () => ({
   agentRecords: vi.fn(() => ({ ...mockAgentService, rejectPendingHire: mockAgentService.terminate })),
 }));
 
+vi.mock("../services/agents.js", () => ({
+  agentService: vi.fn(() => mockAgentService),
+}));
+
 vi.mock("../services/hire-hook.js", () => ({
   notifyHireApproved: mockNotifyHireApproved,
   queueDurableHireNotification: mockQueueDurableHireNotification,
 }));
 
-vi.mock("../services/budgets.js", () => ({
+vi.mock("../services/budgets.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../services/budgets.js")>(),
   budgetService: mockBudgetServiceFactory,
+  budgetServiceInTransaction: mockBudgetServiceFactory,
 }));
 
 vi.mock("../services/secrets.js", () => ({
@@ -92,11 +92,17 @@ function createDbStub(
 
   let committed = false;
   const transactionSource = { select, update, insert } as Record<string, unknown>;
+  transactionSource.transaction = async (callback: (source: unknown) => Promise<unknown>) => callback(transactionSource);
   const db = { ...transactionSource } as Record<string, unknown>;
   const transaction = vi.fn(async (callback: (source: unknown) => Promise<unknown>) => {
-    const result = await callback(transactionSource);
-    committed = true;
-    return result;
+    inTransaction = true;
+    try {
+      const result = await callback(transactionSource);
+      committed = true;
+      return result;
+    } finally {
+      inTransaction = false;
+    }
   });
   db.transaction = transaction;
 
@@ -470,8 +476,10 @@ describe("approvalService resolution idempotency", () => {
           canCreateSkills: true,
         },
       }),
+      undefined,
+      "company-1",
     );
-    expect(mockBudgetServiceFactory).toHaveBeenCalledWith(dbStub.transactionSource);
+    expect(mockBudgetServiceFactory).toHaveBeenCalledWith(dbStub.transactionSource, expect.anything());
     expect(mockNotifyHireApproved).toHaveBeenCalledTimes(1);
   });
 
@@ -512,6 +520,8 @@ describe("approvalService resolution idempotency", () => {
           },
         },
       }),
+      undefined,
+      "company-1",
     );
   });
 
@@ -636,7 +646,7 @@ describe("approvalService resolution idempotency", () => {
       const dbStub = createDbStub([[{ ...createApproval("pending"), payload }]], [approved]);
       await approvalService(dbStub.db as any).approve("approval-1", "board", "setup only");
       if (kind === "standalone") {
-        expect(mockAgentService.create).toHaveBeenCalledWith("company-1", expect.objectContaining({ budgetMonthlyCents: 0 }));
+        expect(mockAgentService.create).toHaveBeenCalledWith("company-1", expect.objectContaining({ budgetMonthlyCents: 0 }), expect.objectContaining({ runnerResolved: true }));
       } else {
         expect(mockAgentService.activatePendingApproval).toHaveBeenCalledTimes(1);
       }
@@ -687,11 +697,14 @@ describe("approvalService resolution idempotency", () => {
         wakeOnOnDemand: false, wakeOnAutomation: false, maxConcurrentRuns: 1,
       } },
       metadata: payload.metadata, lastHeartbeatAt: null,
-    }));
+    }), expect.objectContaining({ runnerResolved: true }));
     expect(JSON.stringify(mockAgentService.create.mock.calls)).not.toContain("legacy-must-not-run");
   });
 
-  it("creates the agent from payload when approval does not reference a pending agent", async () => {
+  it.each([
+    { requestedByAgentId: "requester-1", requestedByUserId: "on-behalf-user", expectedCreator: null },
+    { requestedByAgentId: null, requestedByUserId: "original-creator", expectedCreator: "original-creator" },
+  ])("creates the agent from payload when approval does not reference a pending agent ($expectedCreator)", async ({ requestedByAgentId, requestedByUserId, expectedCreator }) => {
     const restrictivePermissions = {
       canCreateAgents: false,
       canCreateSkills: false,

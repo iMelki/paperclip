@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { agents, agentApiKeys, companies, budgetPolicies, type Db } from "@paperclipai/db";
-import type { AgentLifecycleOperation } from "@paperclipai/shared";
+import { isPausedAgentSetupUnconfigured, type AgentLifecycleOperation } from "@paperclipai/shared";
+import { conflict } from "../../../errors.js";
 import { AgentLifecycleConflict, canConfigureAgentConnection, compatibilityStatus, isLifecycleWorkPending, transition, type LifecycleCommand } from "../domain/policy.js";
 import type { LifecycleEffects } from "./effects.js";
 import type { LifecycleStore } from "../application/ports.js";
@@ -115,6 +116,11 @@ async function changeLockedAgent(tx: Db, effects: LifecycleEffects, agent: Lifec
   command: LifecycleCommand, options: ChangeOptions = {}, policyHolds?: string[], restartPause = false) {
   if (options.version !== undefined && options.version !== agent.lifecycleVersion) return null;
   if (command === "resume" && agent.lifecycleHolds.includes("setup")) throw new AgentLifecycleConflict("Finish agent setup before resuming");
+  if (command === "resume" && isPausedAgentSetupUnconfigured(agent)) {
+    throw conflict("Finish setup before resuming: this agent was created paused without a configured runtime", {
+      code: "agent_paused_setup_unconfigured",
+    });
+  }
   if (command === "complete" && (!options.owner || !agent.lifecycleOperation?.leaseUntil || agent.lifecycleOperation?.leaseOwner !== options.owner ||
     Date.parse(agent.lifecycleOperation?.leaseUntil ?? "") <= Date.now() ||
     !agent.lifecycleOperation.hostComplete || agent.lifecycleRequiredPluginIds === null ||

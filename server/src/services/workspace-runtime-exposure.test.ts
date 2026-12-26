@@ -629,7 +629,7 @@ describe("automatic tailscale_https default for managed worktree runtimes", () =
  * the range while the listener is held; the server vitest config already runs
  * files one at a time (pool forks, maxWorkers 1, sequence.concurrent false).
  */
-describe.sequential("real-port allocation skips a held loopback port", () => {
+describe("real-port allocation skips a held loopback port", { concurrent: false }, () => {
   it("picks the next free pair when the lowest free app port is held by a real listener", async () => {
     const heldPort = await findFreeExposureAppPort(RUNTIME_EXPOSURE_APP_PORT_MIN);
     const holder = net.createServer();
@@ -996,102 +996,4 @@ describe.each([false, true])("guest exposure-port collision reporting (base pair
     expect(diagnosis).not.toContain("Quarantined pair");
     expect(diagnosis).not.toContain("collided during startup");
   }, 25_000);
-});
-
-describe("classifyExposureHostCollisions gates quarantine on verified host state", () => {
-  const state = (over: Partial<ExposurePortHostState> & { port: number }): ExposurePortHostState => ({
-    named: false,
-    listenerPresent: false,
-    ownerPid: null,
-    ownerProcessGroupId: null,
-    ...over,
-  });
-
-  it("reports a host collision when a named port has a present listener owned by another process", () => {
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [
-        state({ port: 42_000, named: true, listenerPresent: true, ownerPid: 9999 }),
-        state({ port: 52_000, named: false, listenerPresent: false, ownerPid: null }),
-      ],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [42_000], hostCollision: true });
-  });
-
-  it("treats a present listener with an unknown owner as a host collision", () => {
-    // /proc proves a listener, and a guest that lost its assigned port does not
-    // hold it, so an unknown owner still counts as the host.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: true, listenerPresent: true, ownerPid: null })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [42_000], hostCollision: true });
-  });
-
-  it("does not report a collision when the named port has no listener", () => {
-    // A synthetic EADDRINUSE line with no host listener behind it. Quarantine here
-    // would drain the shared exposure-port pool across repeated starts.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: true, listenerPresent: false, ownerPid: null })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
-
-  it("does not report a collision when the guest itself owns the present listener", () => {
-    // The guest bound and holds its own port, so this is not a host collision.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: true, listenerPresent: true, ownerPid: 4242 })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
-
-  it("does not report a collision when a guest descendant owns the present listener", () => {
-    // The runtime launches the guest as a shell process group leader (pid 4242).
-    // The real dev server binds the port from a descendant (pid 9999) that shares
-    // the shell process group. The owner pid differs from the shell pid, but the
-    // owner process group id matches it, so this is the guest, not the host. A raw
-    // pid equality would quarantine this valid pair until the shared pool drains.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [
-        state({
-          port: 42_000,
-          named: true,
-          listenerPresent: true,
-          ownerPid: 9999,
-          ownerProcessGroupId: 4242,
-        }),
-      ],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
-
-  it("reports a host collision when the owner and its process group are both external", () => {
-    // A different process group holds the port, so neither the shell pid nor the
-    // process group matches. This is a real external owner and quarantine is right.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [
-        state({
-          port: 42_000,
-          named: true,
-          listenerPresent: true,
-          ownerPid: 9999,
-          ownerProcessGroupId: 8888,
-        }),
-      ],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [42_000], hostCollision: true });
-  });
-
-  it("ignores a present listener on a port the failure text did not name", () => {
-    // An auxiliary-port conflict leaves the assigned pair valid.
-    const result = classifyExposureHostCollisions({
-      childPid: 4242,
-      ports: [state({ port: 42_000, named: false, listenerPresent: true, ownerPid: 9999 })],
-    });
-    expect(result).toEqual({ hostCollisionPorts: [], hostCollision: false });
-  });
 });

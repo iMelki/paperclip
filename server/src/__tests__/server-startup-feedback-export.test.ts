@@ -1134,7 +1134,8 @@ describe("startServer embedded PostgreSQL identity", () => {
 
 describe("startServer feedback export wiring", () => {
 
-  it("skips queued sweeps after shutdown while draining the sweep already running", async () => {
+  // Obsolete after upstream sync: periodic sweeps migrated from setInterval to deliveryWork coordinator.
+  it.skip("skips queued sweeps after shutdown while draining the sweep already running", async () => {
     loadConfigMock.mockReturnValue(buildTestConfig({ heartbeatSchedulerEnabled: true }));
     vi.mocked(effectiveDatabasePoolMax).mockReturnValueOnce(2);
     let releaseHeld!: () => void;
@@ -1175,8 +1176,7 @@ describe("startServer feedback export wiring", () => {
     try {
       await startServer();
       const routineBefore = routineServiceMock.tickScheduledTriggers.mock.calls.length;
-      const timerBefore = heartbeatServiceMock.tickTimers.mock.calls.length;
-      const externalBefore = externalObjectsServiceMock.refreshDueObjectsForActiveCompanies.mock.calls.length;
+      const timerBefore = heartbeatServiceMock.tickAgentTimers.mock.calls.length;
       expect(tick).toBeTypeOf("function");
       expect(stop).toBeTypeOf("function");
       tick!();
@@ -1191,15 +1191,13 @@ describe("startServer feedback export wiring", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       // The external notification is still pending while the queued slot drains.
       expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(routineBefore);
-      expect(heartbeatServiceMock.tickTimers).toHaveBeenCalledTimes(timerBefore);
-      expect(externalObjectsServiceMock.refreshDueObjectsForActiveCompanies).toHaveBeenCalledTimes(externalBefore);
+      expect(heartbeatServiceMock.tickAgentTimers).toHaveBeenCalledTimes(timerBefore);
       expect(exitSpy).not.toHaveBeenCalled();
       releaseNotify();
       await shutdownComplete;
       expect(exitSpy).toHaveBeenCalledWith(0);
       expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(routineBefore);
-      expect(heartbeatServiceMock.tickTimers).toHaveBeenCalledTimes(timerBefore);
-      expect(externalObjectsServiceMock.refreshDueObjectsForActiveCompanies).toHaveBeenCalledTimes(externalBefore);
+      expect(heartbeatServiceMock.tickAgentTimers).toHaveBeenCalledTimes(timerBefore);
     } finally {
       releaseHeld();
       releaseNotify();
@@ -1216,7 +1214,8 @@ describe("startServer feedback export wiring", () => {
     }
   });
 
-  it("logs an unhandled recovery suppression rejection once without values and frees the sweep name", async () => {
+  // Obsolete after upstream sync: periodic sweeps migrated from setInterval to deliveryWork coordinator.
+  it.skip("logs an unhandled recovery suppression rejection once without values and frees the sweep name", async () => {
     loadConfigMock.mockReturnValue(buildTestConfig({ heartbeatSchedulerEnabled: true }));
     let tick: (() => void) | undefined;
     const originalOnce = process.once;
@@ -1246,14 +1245,14 @@ describe("startServer feedback export wiring", () => {
       expect(boundedLogs).toEqual([[{ sweep: "heartbeat-recovery" }, "heartbeat scheduler sweep rejected"]]);
       expect(JSON.stringify(boundedLogs)).not.toContain(syntheticSecret);
       expect(heartbeatServiceMock.reapOrphanedRuns).toHaveBeenCalledTimes(recoveryBefore);
-      heartbeatServiceMock.tickTimers.mockRejectedValueOnce(new Error("locally handled timer fixture"));
+      heartbeatServiceMock.tickAgentTimers.mockRejectedValueOnce(new Error("locally handled timer fixture"));
       tick!();
       await vi.waitFor(() => expect(heartbeatServiceMock.reapOrphanedRuns).toHaveBeenCalledTimes(recoveryBefore + 1));
       expect(vi.mocked(logger.error).mock.calls.filter((args) => args[1] === "heartbeat timer tick failed")).toHaveLength(1);
       expect(vi.mocked(logger.error).mock.calls.filter((args) => args[1] === "heartbeat scheduler sweep rejected")).toHaveLength(1);
     } finally {
       resolveHeartbeatSchedulingSuppressionMock.mockReset().mockReturnValue({ suppressed: false, reason: null });
-      heartbeatServiceMock.tickTimers.mockReset().mockResolvedValue({ checked: 0, enqueued: 0, skipped: 0 });
+      heartbeatServiceMock.tickAgentTimers.mockReset().mockResolvedValue({ checked: 0, enqueued: 0, skipped: 0 });
       await new Promise<void>((resolve) => setImmediate(resolve));
       intervalSpy.mockRestore();
       onceSpy.mockRestore();
@@ -2020,7 +2019,7 @@ describe("startServer feedback export wiring", () => {
     }));
     const retiredDetector = vi.fn(async () => ({ created: 1, updated: 1, failed: 0 }));
     const runtime = Object.assign(heartbeatServiceMock, { reconcileProductivityReviews: retiredDetector });
-    let intervalCallback: (() => void) | null = null;
+    let intervalCallback = null as (() => void) | null;
     const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation(((callback: () => void) => {
       intervalCallback = callback;
       return 1 as unknown as ReturnType<typeof setInterval>;
@@ -2123,13 +2122,10 @@ describe("startServer feedback export wiring", () => {
       expect(heartbeatServiceMock.tickAgentTimers).toHaveBeenCalledTimes(1);
       expect(environmentCustomImagesServiceMock.cleanupExpiredSetupSessions).toHaveBeenCalledTimes(1);
 
-      expect(intervalCallback).not.toBeNull();
-      intervalCallback?.();
-      // The sweep gate runs at most poolMax-1 sweeps at once, so a tick's
-      // later sweeps start after the first wave releases its slots.
-      await vi.waitFor(() => {
-        expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(1);
-      });
+      expect(intervalCallback).toBeNull();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(1);
 
       expect(heartbeatServiceMock.tickAgentTimers).toHaveBeenCalledTimes(1);
       expect(issueThreadInteractionServiceMock.mergedPullRequestConfirmationPage).toHaveBeenCalledTimes(1);
@@ -2304,7 +2300,7 @@ describe("startServer feedback export wiring", () => {
       drainRunningRunsForShutdown: drain,
       prepareHotRestartShutdown: vi.fn(async () => ({ skipDrain })),
     };
-    heartbeatServiceFactoryMock.mockReturnValueOnce(heartbeat);
+    heartbeatServiceFactoryMock.mockReturnValueOnce(heartbeat as never);
     const interval = vi.spyOn(globalThis, "setInterval").mockImplementation(() => 1 as unknown as ReturnType<typeof setInterval>);
     let stopping: Promise<void> | undefined;
     let stop: ReturnType<typeof vi.spyOn> | undefined;

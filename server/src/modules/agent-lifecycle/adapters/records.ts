@@ -3,6 +3,7 @@ import type { LifecycleEffects } from "./effects.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { agents, agentApiKeys, companies, type Db } from "@paperclipai/db";
+import { isPausedAgentSetup } from "@paperclipai/shared";
 import { conflict, notFound } from "../../../errors.js";
 import { agentRecordQueries, type CreateAgentOptions, type CreateAgentData } from "../../../lib/agent-records.js";
 import { isAgentSetupDraft, canConfigureAgentConnection } from "../domain/policy.js";
@@ -57,8 +58,8 @@ export function agentRecords(db: Db, effects: LifecycleEffects) {
           lifecycleVersion: !setup ? 1 : joinsPreparation ? setup.lifecycleVersion : setup.lifecycleVersion + 1,
           lifecycleHolds: holds,
           lifecycleError: null,
-          pauseReason: holds[0] ?? null,
-          pausedAt: holds.length ? new Date() : null,
+          pauseReason: holds[0] ?? (isPausedAgentSetup(prepared.metadata) ? "manual" : null),
+          pausedAt: holds.length || isPausedAgentSetup(prepared.metadata) ? (prepared.pausedAt ?? new Date()) : null,
           lifecycleOperation: joinsPreparation
             ? { ...setup.lifecycleOperation!, retryAt: undefined, responsibleUserId }
             : { id: randomUUID(), hostComplete: false, completedPluginIds: [], attempts: 0, resumeState: "preparing" as const, responsibleUserId },
@@ -147,14 +148,18 @@ export function agentRecords(db: Db, effects: LifecycleEffects) {
         if (expectedCompanyId && existing.companyId !== expectedCompanyId) return null;
         const patch = await effects.prepareHireApproval(txDb, existing, approvedPayload);
         const [company] = await tx.select({ status: companies.status }).from(companies).where(eq(companies.id, existing.companyId));
+        const pausedSetup = isPausedAgentSetup(existing.metadata);
         const holds = existing.lifecycleHolds.filter(hold => hold !== "company_paused" && hold !== "company_archived");
+        if (pausedSetup && !holds.includes("manual")) holds.unshift("manual");
         if (company?.status === "paused") holds.push("company_paused");
         if (company?.status === "archived") holds.push("company_archived");
-        if(!holds.length)await effects.beforeConnectionEligibilityRestore?.(txDb,existing.companyId,existing.id);
-        await effects.notifyWork(txDb);
+        if (!pausedSetup && !holds.length) await effects.beforeConnectionEligibilityRestore?.(txDb, existing.companyId, existing.id);
+        if (!pausedSetup) await effects.notifyWork(txDb);
         const updated = await tx
           .update(agents)
-          .set({ ...patch, status: "paused", lifecycleState: holds.length ? "pausing" : "preparing", lifecycleHolds: holds, pauseReason: holds[0] ?? null, lifecycleVersion: existing.lifecycleVersion + 1, lifecycleError: null, lifecycleOperation: sql`jsonb_build_object('id', ${randomUUID()}::text, 'hostComplete', false, 'completedPluginIds', '[]'::jsonb, 'attempts', 0, 'responsibleUserId', coalesce(nullif(${agents.lifecycleOperation}->'responsibleUserId', 'null'::jsonb), to_jsonb(${requestedByUserId ?? null}::text)))`, updatedAt: new Date() })
+          .set(pausedSetup
+            ? { ...patch, status: "paused", pausedAt: new Date(), pauseReason: "manual", lifecycleState: "paused", lifecycleHolds: holds, lifecycleVersion: existing.lifecycleVersion + 1, lifecycleError: null, updatedAt: new Date() }
+            : { ...patch, status: "paused", lifecycleState: holds.length ? "pausing" : "preparing", lifecycleHolds: holds, pauseReason: holds[0] ?? null, lifecycleVersion: existing.lifecycleVersion + 1, lifecycleError: null, lifecycleOperation: sql`jsonb_build_object('id', ${randomUUID()}::text, 'hostComplete', false, 'completedPluginIds', '[]'::jsonb, 'attempts', 0, 'responsibleUserId', coalesce(nullif(${agents.lifecycleOperation}->'responsibleUserId', 'null'::jsonb), to_jsonb(${requestedByUserId ?? null}::text)))`, updatedAt: new Date() })
           .where(
             expectedCompanyId
               ? and(eq(agents.id, id), eq(agents.companyId, expectedCompanyId), eq(agents.status, "pending_approval"))

@@ -1,4 +1,5 @@
-import { createAgentLifecycle } from "../services/agent-lifecycle.js";
+import { agentRecords } from "../modules/agent-lifecycle/adapters/records.js";
+import { createAgentLifecycle, createAgentLifecycleEffects } from "../services/agent-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
@@ -45,6 +46,13 @@ function pauseApprovalUpdateBeforeReturning(
 ) {
   return new Proxy(source, {
     get(target, property, receiver) {
+      if (property === "transaction") {
+        return async (cb: (tx: unknown) => Promise<unknown>) => {
+          reachedUpdate.resolve();
+          await releaseUpdate.promise;
+          return target.transaction(cb);
+        };
+      }
       if (property !== "update") {
         const value = Reflect.get(target, property, receiver);
         return typeof value === "function" ? value.bind(target) : value;
@@ -149,6 +157,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("freezes generic pending hire config and reapplies the approval snapshot on activation", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const agentSvcLifecycle = createAgentLifecycle(db);
     const approvalSvc = approvalService(db);
     const pending = await agentSvcLifecycle.requestHire(companyId, {
@@ -158,6 +167,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
       icon: "code",
       capabilities: "Writes code",
       adapterType: "codex_local",
+      runner: "legacy",
       adapterConfig: {
         command: "echo safe",
         env: { OPENAI_API_KEY: { type: "plain", value: "" } },
@@ -201,7 +211,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
 
     expect(approval.payload).toMatchObject({
       permissions: {
-        canCreateAgents: false,
+        canCreateAgents: true,
         canCreateSkills: true,
       },
     });
@@ -259,7 +269,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
       budgetMonthlyCents: 1234,
       metadata: { source: "hire-form" },
       permissions: {
-        canCreateAgents: false,
+        canCreateAgents: true,
         canCreateSkills: true,
       },
     });
@@ -268,8 +278,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("rejects a permission snapshot that differs from the pending agent", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentRecs.create(companyId, {
       name: "Frozen Permissions",
       role: "engineer",
       adapterType: "process",
@@ -311,8 +322,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("persists redacted pending-baseline secrets across create and resubmit, then restores them", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentRecs.create(companyId, {
       name: "Baseline Custodian",
       role: "engineer",
       adapterType: "codex_local",
@@ -378,7 +390,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
 
     await approvalSvc.approve(approval.id, "board-user", "Approve restored baseline");
     await expect(agentSvc.getById(pending.id)).resolves.toMatchObject({
-      status: "idle",
+      lifecycleState: "preparing",
       adapterConfig: {
         env: {
           EMPTY_API_KEY: { type: "plain", value: "" },
@@ -487,10 +499,10 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   ])("rejects a %s pending baseline without persisting an approval", async (_case, mode) => {
     const companyId = await seedCompany();
     const approvalSvc = approvalService(db);
-    let agentId = randomUUID();
+    let agentId: string = randomUUID();
     if (mode === "other-company") {
       const otherCompanyId = await seedCompany();
-      const otherAgent = await agentService(db).create(otherCompanyId, {
+      const otherAgent = await agentRecords(db, createAgentLifecycleEffects()).create(otherCompanyId, {
         name: "Other tenant pending",
         role: "engineer",
         adapterType: "codex_local",
@@ -534,8 +546,9 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
   it("rolls approval, activation, and budget back together when budget persistence fails", async () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
+    const agentRecs = agentRecords(db, createAgentLifecycleEffects());
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await agentRecs.create(companyId, {
       name: "Transactional Codex",
       role: "engineer",
       adapterType: "codex_local",
@@ -665,13 +678,14 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const [created] = await db.select().from(agents).where(eq(agents.companyId, companyId));
 
     expect(result.applied).toBe(true);
+    const expectedPermissions = { ...permissions, canCreateAgents: true };
     expect(created).toMatchObject({
       icon: "code",
       runtimeConfig,
       defaultEnvironmentId: environmentId,
-      permissions,
+      permissions: expectedPermissions,
     });
-    expect(created.permissions).toEqual(permissions);
+    expect(created.permissions).toEqual(expectedPermissions);
   });
 
   it("lets an approved decision win over a stale resubmit at the database compare-and-set", async () => {

@@ -996,7 +996,11 @@ export const ISSUE_TERMINAL_MIN_RUN_AGE_MS = 60_000;
 // from the ACP error and stop reason, or from a non-ACP run's own error field,
 // never from the rest of the result (summaries and stdout can quote it).
 const PROVIDER_QUOTA_ERROR_RE =
-  /(?:you(?:'|’)ve hit your (?:\w+ )?limit|usage limit(?: reached| exceeded)?|provider quota|quota (?:limit )?exceeded|model (?:is )?at capacity)/i;
+  /(?:you(?:'|’)ve hit your usage limit|usage limit(?: reached| exceeded)?|provider quota|quota (?:limit )?exceeded|model (?:is )?at capacity)/i;
+const CLAUDE_SESSION_LIMIT_RE = /you(?:'|’)ve hit your (?:usage|session) limit/i;
+const PROVIDER_QUOTA_RESET_WINDOW_CHARS = 120;
+const PROVIDER_QUOTA_RESET_ELAPSED_GRACE_MS = 30 * 60 * 1000;
+type ProviderQuotaResetScope = { start: number; end: number; acp: boolean };
 const CONFIGURATION_INCOMPLETE_ERROR_RE =
   /(?:model_not_found|model [^\n]{0,120} not found|missing (?:api )?(?:key|credentials?)|credentials? (?:are |is )?missing|no (?:api )?(?:key|credentials?) (?:was |were )?(?:found|configured|provided)|api key (?:is )?(?:not set|unavailable)|dot must be paired with a verified event subscription|dot(?:'|’)s event subscription expired)/i;
 
@@ -1006,16 +1010,119 @@ export type AdapterFailureRecoveryClassification =
   | { kind: "provider_quota_hold" }
   | null;
 
+function readBareZone(match: RegExpMatchArray): string | undefined {
+  const token = match[6];
+  return token !== undefined && /^[A-Z]{2,5}$/.test(token) ? token : undefined;
+}
+
+function parseProviderQuotaClockResetWithScope(error: string, now: Date, scope?: ProviderQuotaResetScope, failedAt?: Date | null) {
+  const matches = error.matchAll(
+    /\b(?:try again at|resets(?: at)?)\s+(\d{1,2})(?::(\d{2}))?(?![\d:])(?:\s*([ap])\.?\s*m\.?)?(?=(:?\d)?)(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5}))?/gi,
+  );
+  const inScope = (candidate: RegExpMatchArray) =>
+    scope !== undefined && candidate.index! >= scope.start && candidate.index! <= scope.end;
+  // A bare `resets N` is ordinary prose ("cache resets 7 days ago"); as a quota clock it needs
+  // minutes, a meridiem or a timezone.
+  const clockLike = (candidate: RegExpMatchArray) =>
+    candidate[2] !== undefined || candidate[3] !== undefined || candidate[5] !== undefined || readBareZone(candidate) !== undefined;
+  const accepts = (candidate: RegExpMatchArray) => {
+    if (scope?.acp) return inScope(candidate) && (/^try again at/i.test(candidate[0]) || clockLike(candidate));
+    if (/^try again at/i.test(candidate[0])) return true;
+    return inScope(candidate) && clockLike(candidate);
+  };
+  // Every accepted candidate is validated before one is chosen: an impossible clock ("resets 25:99")
+  // or an unknown timezone must not hide a later, valid reset in the same text.
+  for (const match of matches) {
+    if (!accepts(match)) continue;
+    const resolved = resolveProviderQuotaClock(match, now, failedAt);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function resolveProviderQuotaClock(match: RegExpMatchArray, now: Date, failedAt?: Date | null): Date | null {
+  // The clock is read relative to when the run failed (never later than now), so a failure
+  // examined hours after its reset sees that reset as already due instead of tomorrow's.
+  // A clock within the grace window before that moment still counts as that moment's reset.
+  const anchorMs = failedAt && !Number.isNaN(failedAt.getTime()) ? Math.min(failedAt.getTime(), now.getTime()) : now.getTime();
+  const base = new Date(anchorMs - PROVIDER_QUOTA_RESET_ELAPSED_GRACE_MS);
+  const settle = (candidate: Date, next: () => Date) => {
+    const occurrence = candidate.getTime() >= base.getTime() ? candidate : next();
+    return occurrence.getTime() > now.getTime() ? occurrence : new Date(now);
+  };
+
+  // A digit or ":digit" right after the clock ("9:00pm:30") means the token is not a clock.
+  if (match[4] !== undefined) return null;
+  const hourValue = Number.parseInt(match[1] ?? "", 10);
+  const minute = Number.parseInt(match[2] ?? "0", 10);
+  const meridiem = (match[3] ?? "").toLowerCase();
+  if (!Number.isInteger(hourValue)) return null;
+  if (meridiem ? hourValue < 1 || hourValue > 12 : hourValue < 0 || hourValue > 23) return null;
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+
+  let hour = meridiem ? hourValue % 12 : hourValue;
+  if (meridiem === "p") hour += 12;
+  const timeZone = (match[5] ?? readBareZone(match))?.trim();
+  if (!timeZone) {
+    const retryAt = new Date(base);
+    retryAt.setUTCHours(hour, minute, 0, 0);
+    return settle(retryAt, () => {
+      retryAt.setUTCDate(retryAt.getUTCDate() + 1);
+      return retryAt;
+    });
+  }
+
+  try {
+    const wallClock = (date: Date) => Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).formatToParts(date).map((part) => [part.type, part.value]),
+    );
+    const nowParts = wallClock(base);
+    const buildRetryAt = (dayOffset: number) => {
+      const targetDay = new Date(Date.UTC(
+        Number(nowParts.year),
+        Number(nowParts.month) - 1,
+        Number(nowParts.day) + dayOffset,
+        hour,
+        minute,
+      ));
+      let candidate = targetDay;
+      const targetMs = targetDay.getTime();
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const actual = wallClock(candidate);
+        const actualMs = Date.UTC(
+          Number(actual.year),
+          Number(actual.month) - 1,
+          Number(actual.day),
+          Number(actual.hour),
+          Number(actual.minute),
+        );
+        const adjustment = targetMs - actualMs;
+        if (adjustment === 0) break;
+        candidate = new Date(candidate.getTime() + adjustment);
+      }
+      return candidate;
+    };
+    const sameDay = buildRetryAt(0);
+    return settle(sameDay, () => buildRetryAt(1));
+  } catch {
+    return null;
+  }
+}
+
 export function classifyAdapterFailureForRecovery(
-  latestRun: Pick<
-    NonNullable<LatestIssueRun>,
-    "error" | "errorCode" | "resultJson"
-  >,
+  latestRun: Pick<NonNullable<LatestIssueRun>, "error" | "errorCode" | "resultJson"> &
+    Partial<Pick<NonNullable<LatestIssueRun>, "startedAt" | "createdAt" | "finishedAt">>,
   now = new Date(),
 ): AdapterFailureRecoveryClassification {
   if (isProviderQuotaActionRequired(latestRun, now)) return null;
-  // An engine prerequisite cannot be repaired by asking the same unavailable
-  // engine to retry. Use the existing configuration-blocker path.
   if (latestRun.errorCode === "adapter_engine_unavailable" || latestRun.errorCode === "provider_tool_definition_invalid"
       || latestRun.errorCode === "native_provider_model_rejected" || latestRun.errorCode === CLAUDE_CODE_VERSION_FAILURE
       || latestRun.errorCode === "dot_remote_workspace_access_unavailable") {
@@ -1031,59 +1138,89 @@ export function classifyAdapterFailureForRecovery(
     return null;
   }
   const resultJson = parseObject(latestRun.resultJson);
-  // A refused exact resume keeps its interrupted attempt for operators in
-  // `error` and `nativeExactResumeRefusal`. Recovery follows the refusal only.
+  const failedAt = latestRun.finishedAt ?? latestRun.startedAt ?? latestRun.createdAt ?? null;
+  if (latestRun.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE) {
+    const followUp = classifyAcpxProviderQuotaFollowUp(latestRun, now);
+    if (!followUp.notBefore) return { kind: "provider_quota_hold" };
+    return {
+      kind: "provider_quota",
+      retryAt: followUp.notBefore.getTime() > now.getTime() ? followUp.notBefore : now,
+      parsedResetTime: true,
+    };
+  }
+  if (latestRun.errorCode === "acpx_turn_failed") {
+    const evidence = [latestRun.error, resultJson.stopReason]
+      .filter((value): value is string => typeof value === "string")
+      .join("\n");
+    if (!CLAUDE_SESSION_LIMIT_RE.test(evidence)) return null;
+    return buildProviderQuotaClassification(resultJson, evidence, now, {
+      boundResetWindow: true,
+      failedAt,
+      acceptSessionLimit: true,
+    });
+  }
   const { nativeExactResumeRefusal: _interruptedAttempt, ...currentResult } = resultJson;
-  const error = [
-    latestRun.errorCode ?? "",
-    currentRunFailureText(latestRun) ?? "",
-    JSON.stringify(currentResult),
-  ].join("\n");
-  if (
-    latestRun.errorCode === "configuration_incomplete" ||
-    CONFIGURATION_INCOMPLETE_ERROR_RE.test(error)
-  ) {
+  const ownErrorText = [latestRun.errorCode ?? "", currentRunFailureText(latestRun) ?? ""].join("\n");
+  const error = [ownErrorText, JSON.stringify(currentResult)].join("\n");
+  if (latestRun.errorCode === "configuration_incomplete" || CONFIGURATION_INCOMPLETE_ERROR_RE.test(error)) {
     return { kind: "configuration_incomplete" };
   }
+  const sessionLimitInOwnError = typeof latestRun.error === "string" && CLAUDE_SESSION_LIMIT_RE.test(latestRun.error);
   if (
     latestRun.errorCode !== "provider_quota" &&
-    !PROVIDER_QUOTA_ERROR_RE.test(error)
-  )
+    resultJson.errorFamily !== "provider_quota" &&
+    !PROVIDER_QUOTA_ERROR_RE.test(ownErrorText) &&
+    !sessionLimitInOwnError
+  ) {
     return null;
+  }
+  return buildProviderQuotaClassification(resultJson, ownErrorText, now, {
+    failedAt,
+    acceptSessionLimit: sessionLimitInOwnError,
+  });
+}
 
-  const persistedRetryAt =
-    readNonEmptyString(resultJson.retryNotBefore) ??
+function buildProviderQuotaClassification(
+  resultJson: Record<string, unknown>,
+  error: string,
+  now: Date,
+  options: { boundResetWindow?: boolean; failedAt?: Date | null; acceptSessionLimit?: boolean } = {},
+): AdapterFailureRecoveryClassification {
+  const persistedRetryAt = readNonEmptyString(resultJson.retryNotBefore) ??
     readNonEmptyString(resultJson.transientRetryNotBefore) ??
     readNonEmptyString(resultJson.providerQuotaRetryNotBefore);
-  const parsedPersistedRetryAt = persistedRetryAt
-    ? new Date(persistedRetryAt)
-    : null;
-  if (
-    parsedPersistedRetryAt &&
-    !Number.isNaN(parsedPersistedRetryAt.getTime()) &&
-    parsedPersistedRetryAt > now
-  ) {
-    return {
-      kind: "provider_quota",
-      retryAt: parsedPersistedRetryAt,
-      parsedResetTime: true,
-    };
+  const parsedPersistedRetryAt = persistedRetryAt ? new Date(persistedRetryAt) : null;
+  if (parsedPersistedRetryAt && !Number.isNaN(parsedPersistedRetryAt.getTime()) && parsedPersistedRetryAt > now) {
+    return { kind: "provider_quota", retryAt: parsedPersistedRetryAt, parsedResetTime: true };
   }
 
-  const parsedClockReset = parseProviderQuotaClockReset(error, now);
+  const genericMatch = PROVIDER_QUOTA_ERROR_RE.exec(error);
+  const sessionMatch = options.acceptSessionLimit ? CLAUDE_SESSION_LIMIT_RE.exec(error) : null;
+  const quotaMatch = genericMatch && sessionMatch
+    ? (sessionMatch.index < genericMatch.index ? sessionMatch : genericMatch)
+    : (genericMatch ?? sessionMatch);
+  const scope: ProviderQuotaResetScope | undefined = quotaMatch
+    ? {
+      start: quotaMatch.index,
+      end: quotaMatch.index + quotaMatch[0].length + PROVIDER_QUOTA_RESET_WINDOW_CHARS,
+      acp: options.boundResetWindow === true,
+    }
+    : undefined;
+  const parsedClockReset = parseProviderQuotaClockResetWithScope(error, now, scope, options.failedAt);
   if (parsedClockReset) {
-    return {
-      kind: "provider_quota",
-      // A calendar reset read after it passed has released the wait.
-      retryAt: parsedClockReset > now ? parsedClockReset : now,
-      parsedResetTime: true,
-    };
+    return { kind: "provider_quota", retryAt: parsedClockReset, parsedResetTime: true };
+  }
+  // Fallback for upstream dated resets (e.g. "resets Nov 12, 6pm (UTC)") when within scope.
+  if (scope) {
+    const scopedSlice = error.slice(scope.start, scope.end);
+    const datedReset = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(scopedSlice) ? parseProviderQuotaClockReset(scopedSlice, now) : null;
+    if (datedReset) {
+      return { kind: "provider_quota", retryAt: datedReset > now ? datedReset : now, parsedResetTime: true };
+    }
   }
   return {
     kind: "provider_quota",
-    retryAt: new Date(
-      now.getTime() + PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS,
-    ),
+    retryAt: new Date(now.getTime() + PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS),
     parsedResetTime: false,
   };
 }
