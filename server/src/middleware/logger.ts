@@ -149,14 +149,51 @@ function requestLogUrl(req: {
   if(isPrivateDotPrincipalHttpRequest(requestClassificationUrl(req)))return "/mcp/runner/oauth/cloud-principal";
   if(isPrivateMuseHttpRequest(requestClassificationUrl(req)))return "/api/muse/:protocol";
   if (isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(req))) return "/api/companies/:companyId/observability";
+  // Routers mounted at /api strip that prefix from req.url, so prefer
+  // originalUrl; otherwise path-token redaction never matches.
+  const url = requestClassificationUrl(req);
   return isPrivateWebhook(req)
-    ? privateWebhookLogUrl(requestClassificationUrl(req))
-    : stripSecretBearingUrlParts(typeof req.url === "string" ? req.url : "");
+    ? privateWebhookLogUrl(url)
+    : stripSecretBearingUrlParts(typeof url === "string" ? url : "");
 }
 
 function abortedRequestMessage(req: IncomingMessage, res: ServerResponse) {
   if (!req.readableAborted && res.writableFinished) return null;
   return `${req.method} ${requestLogUrl(req)} — request aborted${res.headersSent ? " during response" : " before response"}`;
+}
+
+// pino-http copies res.err (the raw exception the error handler attaches) into
+// the log object as `err`. Its message and the first stack lines can carry
+// credentials, connection strings, or user payloads, so replace it with the
+// error type, allowlisted fields, and stack frames only (no message text).
+function buildSafeErr(error: unknown): Record<string, unknown> | undefined {
+  if (error === undefined || error === null) return undefined;
+  if (typeof error !== "object") return { type: typeof error };
+  const record = error as Record<string, unknown>;
+  const ctorName = (error as { constructor?: { name?: unknown } }).constructor?.name;
+  const safe: Record<string, unknown> = {
+    type: typeof ctorName === "string" && ctorName.length > 0 ? ctorName : "Object",
+  };
+  const allowlisted = buildSafeErrorContext(
+    Object.fromEntries(
+      ["code", "name", "statusCode", "status"]
+        .filter((key) => record[key] !== undefined)
+        .map((key) => [key, record[key]]),
+    ),
+  );
+  if (allowlisted) Object.assign(safe, allowlisted);
+  if (typeof record.stack === "string") {
+    const frames = record.stack.split("\n").filter((line) => /^\s+at\s/.test(line));
+    if (frames.length > 0) safe.stack = frames.join("\n");
+  }
+  return safe;
+}
+
+function withSafeErr(value: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.prototype.hasOwnProperty.call(value, "err")) return value;
+  const { err, ...rest } = value;
+  const safeErr = buildSafeErr(err);
+  return safeErr ? { ...rest, err: safeErr } : rest;
 }
 
 export function createHttpLogger(baseLogger: Logger) {
@@ -196,8 +233,8 @@ export function createHttpLogger(baseLogger: Logger) {
               .map(key => [key, stripSecretBearingUrlParts(headers[key] as string)])),
           } } : {}),
           url:
-            typeof req.url === "string"
-              ? requestPathForHttpLog(stripSecretBearingUrlParts(req.url))
+            typeof requestClassificationUrl(req) === "string"
+              ? requestPathForHttpLog(stripSecretBearingUrlParts(requestClassificationUrl(req) as string))
               : req.url,
           // The URL policy intentionally drops all query parameters. The default
           // serializer also exposes the parsed query separately, so omit that
@@ -260,7 +297,10 @@ export function createHttpLogger(baseLogger: Logger) {
             ...value,
             err: { type: "Error", message: "Chat webhook request failed" },
           }
-        : value;
+        : withSafeErr(value);
+    },
+    customSuccessObject(_req, _res, value) {
+      return withSafeErr(value);
     },
     customProps(req, res) {
       if (res.statusCode >= 400) {

@@ -1013,7 +1013,8 @@ describe("HTTP logger redaction", () => {
     expect(log.level).toBe(status === 500 ? 50 : status === 403 ? 40 : 30);
     if (status === 500) {
       expect(log.errorContext).toEqual({ name: "Error" });
-      expect(log.err.message).toBe("Synthetic cloud request failure");
+      // Fork policy: pino-http err keeps type and stack frames, never the raw message.
+      expect(log.err.message).toBeUndefined();
     }
   });
 
