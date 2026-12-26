@@ -5250,7 +5250,15 @@ export function recoveryService(
             providerQuotaRetryNotBefore: classification.retryAt.toISOString(),
           }
         : { errorFamily: "configuration_incomplete" };
-    const errorCode = isClaudeCodeVersionFailure(latestRun) ? latestRun.errorCode : classification.kind;
+    // The dedicated ACPX code carries the parsed provider reset (`quotaResetAt`)
+    // that later sweeps read, so it stays on the run. The recovery family is
+    // recorded separately in `errorFamily` and `recoveryClassification`.
+    const errorCode =
+      latestRun.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE && classification.kind === "provider_quota"
+        ? ACPX_PROVIDER_QUOTA_ERROR_CODE
+        : isClaudeCodeVersionFailure(latestRun)
+          ? latestRun.errorCode
+          : classification.kind;
 
     return {
       ...latestRun,
@@ -5836,7 +5844,10 @@ export function recoveryService(
         executionRecoverySource.agentId === agentId &&
         ["failed", "timed_out", "interrupted", "cancelled"].includes(
           executionRecoverySource.status,
-        )
+        ) &&
+        // ACPX provider-quota runs are owned by the quota monitor/hold below,
+        // not by legacy action-outcome reconciliation.
+        executionRecoverySource.errorCode !== ACPX_PROVIDER_QUOTA_ERROR_CODE
       ) {
         const [source] = await db
           .select(legacyReconciliationRunFields)
@@ -5951,6 +5962,19 @@ export function recoveryService(
         issue.status === "in_review"
           ? participantLatestRunForRecovery
           : latestRun;
+      // Unknown quota alone must not escalate an already-created recovery
+      // issue. Separate org and budget safety checks above remain effective.
+      const quotaFailureRun = providerQuotaMonitorRun ?? (
+        isStrandedIssueRecoveryIssue(issue) && latestRun?.agentId === agentId ? latestRun : null
+      );
+      if (
+        quotaFailureRun &&
+        isUnsuccessfulTerminalIssueRun(quotaFailureRun) &&
+        classifyAdapterFailureForRecovery(quotaFailureRun, recoveryNow)?.kind === "provider_quota_hold"
+      ) {
+        result.skipped += 1;
+        continue;
+      }
       if (
         hasPendingProviderQuotaRecoveryMonitor(
           issue,
@@ -6231,6 +6255,12 @@ export function recoveryService(
                 recoveryNow,
               )
             : null;
+        if (
+          participantAdapterFailureClassification?.kind === "provider_quota_hold"
+        ) {
+          result.skipped += 1;
+          continue;
+        }
         if (
           participantAdapterFailureClassification?.kind === "provider_quota"
         ) {
