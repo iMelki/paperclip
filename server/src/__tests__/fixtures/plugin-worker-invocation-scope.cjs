@@ -72,7 +72,17 @@ function sendNestedHostRequest(originalRequest, invocationId, detached = false) 
   }
 
   if (!detached) {
-    pendingNested.set(nestedId, originalRequest.id);
+    pendingNested.set(nestedId, {
+      id: originalRequest.id,
+      ...(hostMethod === "projects.resolveGitCredential"
+        ? {
+            identity: {
+              runId: originalRequest.params.runId,
+              agentId: originalRequest.params.agentId,
+            },
+          }
+        : {}),
+    });
   }
   send(nestedRequest);
 }
@@ -119,13 +129,29 @@ rl.on("line", (line) => {
       id: message.id,
       result: {
         ok: true,
-        supportedMethods: ["getData", "performAction", "runJob"],
+        supportedMethods: [
+          "getData",
+          "performAction",
+          "runJob",
+          "resourceLifecycle",
+          "workspaceOperation",
+          "workspacePrepare",
+          "executeTool",
+        ],
       },
     });
     return;
   }
 
-  if (method === "getData" || method === "performAction" || method === "runJob") {
+  if (
+    method === "getData" ||
+    method === "performAction" ||
+    method === "runJob" ||
+    method === "resourceLifecycle" ||
+    method === "workspaceOperation" ||
+    method === "workspacePrepare" ||
+    method === "executeTool"
+  ) {
     const mode = message.params?.params?.mode;
     if (mode === "slow") {
       // Model a long-running handler that answers only after slowDelayMs,

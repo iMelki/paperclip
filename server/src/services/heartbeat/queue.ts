@@ -3365,15 +3365,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
   }
 
-  async function resumeQueuedRuns() {
+  async function resumeQueuedRuns(options: { agentIds?: string[] } = {}) {
     if (isRunAdmissionClosed()) return;
-    await resumeDeferredExecutionReceipts();
-    await resumeQueuedRunsAfterDrain();
+    const requestedAgentIds = options.agentIds ? [...new Set(options.agentIds)] : null;
+    if (requestedAgentIds?.length === 0) return;
+    if (!requestedAgentIds) await resumeDeferredExecutionReceipts();
+    await resumeQueuedRunsAfterDrain(requestedAgentIds ? { agentIds: requestedAgentIds } : undefined);
   }
 
   // Release admission promptly without first scanning unrelated recovery work.
   // Every run still passes the ordinary per-agent claim and dispatch gates.
-  async function resumeQueuedRunsAfterDrain(scope?: { companyId: string }) {
+  async function resumeQueuedRunsAfterDrain(scope?: { companyId?: string; agentIds?: string[] }) {
     const refreshing = refreshRunAdmission();
     if (refreshing) await refreshing;
     if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return;
@@ -3385,7 +3387,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       .where(
         and(
           eq(heartbeatRuns.status, "queued"),
-          scope ? eq(heartbeatRuns.companyId, scope.companyId) : undefined,
+          scope?.companyId ? eq(heartbeatRuns.companyId, scope.companyId) : undefined,
+          scope?.agentIds ? inArray(heartbeatRuns.agentId, scope.agentIds) : undefined,
           eq(companies.status, "active"),
           cutoff ? gte(heartbeatRuns.createdAt, cutoff) : undefined,
         ),

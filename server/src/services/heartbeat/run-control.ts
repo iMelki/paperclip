@@ -760,6 +760,8 @@ export type CancelRunOptions = {
     terminationGraceMs?: number;
     /** Caller is immediately scheduling an explicit successor path. */
     suppressImmediateRecovery?: boolean;
+    /** Caller is discarding the issue: release lock without starting queued runs or immediate recovery. */
+    discardIssueWork?: boolean;
     /** Settle a durable Stop. Only a fresh executor that exited before dispatch
      * can acknowledge it without waiting for another controller. */
     nativeStopRecovery?: { exitedBeforeDispatch: boolean };
@@ -2481,12 +2483,14 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
           });
         }
         await releaseIssueExecutionAndPromote(cancelled, {
-          suppressImmediateRecovery: options.suppressImmediateRecovery,
+          suppressImmediateRecovery: options.suppressImmediateRecovery || options.discardIssueWork,
         });
         await finalizeAgentStatus(run.agentId, "cancelled", undefined, {
           wasFirstHeartbeat: timerClaimWasFirstHeartbeat(run),
         });
-        await startNextQueuedRunForAgent(run.agentId);
+        if (!options.discardIssueWork) {
+          await startNextQueuedRunForAgent(run.agentId);
+        }
       }
       return cancelled;
     } finally {

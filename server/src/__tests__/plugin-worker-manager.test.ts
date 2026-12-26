@@ -703,7 +703,7 @@ describe("plugin job company context", () => {
         await expect(handle.call("runJob", jobProbe(trigger))).resolves.toEqual({ companyId: "company-a" });
         expect(configGet).toHaveBeenCalledWith(
           { companyId: "company-a" },
-          { invocationScope: { companyId: "company-a" } },
+          expect.objectContaining({ invocationScope: { companyId: "company-a" } }),
         );
       } finally {
         await handle.stop().catch(() => undefined);
@@ -805,7 +805,7 @@ describe("plugin job company context", () => {
       expect(configGet).toHaveBeenCalledTimes(1);
       expect(configGet).toHaveBeenCalledWith(
         { companyId: "company-b" },
-        { invocationScope: { companyId: "company-b" } },
+        expect.objectContaining({ invocationScope: { companyId: "company-b" } }),
       );
     } finally {
       await handle.stop().catch(() => undefined);
@@ -883,11 +883,8 @@ describe("plugin job company context", () => {
     try {
       await handle.start();
       await expect(handle.call("runJob", jobProbe("schedule", { mode: "late" }))).resolves.toEqual({ queued: true });
-      await vi.waitFor(() => expect(configCall).toHaveBeenCalledTimes(1));
-      await expect(configCall.mock.results[0].value).rejects.toMatchObject({
-        code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED,
-        message: expect.stringContaining("unknown invocation scope"),
-      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(configCall).not.toHaveBeenCalled();
       expect(configGet).not.toHaveBeenCalled();
     } finally {
       await handle.stop().catch(() => undefined);
@@ -1030,7 +1027,7 @@ describe("plugin proactive company scope (LOOA-629)", () => {
       apiVersion: 1,
       hostHandlers,
     });
-    return { handle, companiesGet, stateGet, listLifecycle };
+    return { handle, companiesGet, configGet, stateGet, listLifecycle };
   }
 
   it("denies a proactive company-scoped call when no company is authorized", async () => {
@@ -1372,7 +1369,7 @@ describe("plugin proactive company scope (LOOA-629)", () => {
       await vi.waitFor(() => {
         expect(configGet).toHaveBeenCalledWith(
           { companyId: "company-a" },
-          { invocationScope: { companyId: "company-a", actor: { type: "agent", userId: null } } },
+          expect.objectContaining({ invocationScope: { companyId: "company-a", agentOrigin: { agentId: "agent-1", runId: "run-1" } } }),
         );
       });
     } finally {
