@@ -92,3 +92,62 @@ export async function executeAgentHire<Prepared>(
     throw error;
   });
 }
+
+const claimLocks = new Map<string, Promise<void>>();
+async function withClaimLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = claimLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const chained = previous.then(() => current);
+  claimLocks.set(key, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (claimLocks.get(key) === chained) claimLocks.delete(key);
+  }
+}
+
+/**
+ * Upstream sync 2026-12-24: agent creation now runs through the lifecycle module,
+ * which owns its own transaction and refuses a caller's transaction. This variant
+ * keeps the fork's guarantees without nesting: the key is claimed first (the unique
+ * index still decides who creates), the hire runs on the root connection, the claim
+ * records the result, and a failed hire releases its claim so a retry can recover.
+ * Same-process retries wait for the in-flight claim and then replay it.
+ */
+export async function executeAgentHireOnRootConnection(
+  db: Db,
+  companyId: string,
+  key: string,
+  fingerprint: string,
+  create: () => Promise<HireResult>,
+): Promise<{ result: HireResult; replayed: boolean }> {
+  const scope = and(eq(agentHireRequests.companyId, companyId), eq(agentHireRequests.idempotencyKey, key));
+  const [completed] = await db.select().from(agentHireRequests).where(scope);
+  if (completed?.agentId) return replayHire(db, companyId, completed, fingerprint);
+  return withClaimLock(`${companyId}\u0000${key}`, async () => {
+    const [claimed] = await db.insert(agentHireRequests).values({
+      companyId, idempotencyKey: key, requestFingerprint: fingerprint,
+    }).onConflictDoNothing({ target: [agentHireRequests.companyId, agentHireRequests.idempotencyKey] }).returning();
+    if (!claimed) {
+      const [existing] = await db.select().from(agentHireRequests).where(scope);
+      if (!existing) throw conflict("Hire is still in progress; retry with the same idempotency key and payload");
+      if (!existing.agentId && existing.requestFingerprint === fingerprint) {
+        throw conflict("Hire is still in progress; retry with the same idempotency key and payload");
+      }
+      return replayHire(db, companyId, existing, fingerprint);
+    }
+    let result: HireResult;
+    try {
+      result = await create();
+    } catch (error) {
+      await db.delete(agentHireRequests).where(and(scope, eq(agentHireRequests.id, claimed.id)));
+      throw error;
+    }
+    await db.update(agentHireRequests).set({ agentId: result.agent.id, approvalId: result.approval?.id ?? null })
+      .where(and(scope, eq(agentHireRequests.id, claimed.id)));
+    return { result, replayed: false };
+  });
+}

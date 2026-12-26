@@ -6,6 +6,7 @@ import { createDb, pluginWebhookDeliveries, plugins } from "@paperclipai/db";
 import { pluginRoutes, pluginWebhookJsonbValue } from "../routes/plugins.js";
 import { createPluginWebhookRateLimiter } from "../routes/plugin-webhook-rate-limit.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -56,7 +57,7 @@ describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route: Postg
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-plugin-webhook-unicode-");
     db = createDb(tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     workerCall.mockReset();

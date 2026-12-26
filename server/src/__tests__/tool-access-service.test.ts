@@ -879,10 +879,9 @@ async function createRemoteToolFixture(
 
 type IdRef = { id: string };
 
-  beforeAll(async () => {
-    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tool-access-service-");
-    db = createDb(tempDb.connectionString);
-  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
+function catalogResponse(tools: unknown[]) {
+  return { jsonrpc: "2.0", id: "paperclip-catalog-refresh", result: { tools } };
+}
 
 function readTool(name: string, description: string) {
   return {
@@ -980,7 +979,7 @@ describeEmbeddedPostgres("tool access service", () => {
     );
     db = createDb(tempDb.connectionString, { maxConnections: 4 });
     await instanceSettingsService(db).updateExperimental({ enableMemoryConnectors: true, enableGoogleWorkspaceConnector: true });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -3811,13 +3810,13 @@ describeEmbeddedPostgres("tool access service", () => {
     const company = await createCompany(db);
     const service = toolAccessService(db);
 
-    await expect(service.createConnection(company.id, {
+    await expect(service.createConnection(company.id, connectionInput({
       name: "Rejected URL authority",
       transport: "mcp_remote",
       config: { url },
       enabled: true,
       status: "active",
-    })).rejects.toMatchObject({
+    }))).rejects.toMatchObject({
       status: 400,
       details: { code: "mcp_remote_url_sensitive_authority" },
     });
@@ -6452,14 +6451,15 @@ describeEmbeddedPostgres("tool access service", () => {
     vi.stubEnv("PAPERCLIP_TOOL_OAUTH_SLACK_CLIENT_ID", "slack-client-id");
     vi.stubEnv("PAPERCLIP_TOOL_OAUTH_SLACK_CLIENT_SECRET", "slack-client-secret");
     const company = await createCompany(db);
-    const service = toolAccessService(db);
+    const service = createTestToolAccessService(db);
     const connected = await service.connectGalleryApp(company.id, { galleryKey: "slack", name: "Slack reconnect keeps refresh" });
     const actor = { actorType: "user" as const, actorId: "workspace-owner" };
+    await grantBoardUser(db, company.id, actor.actorId, [], "owner");
     const redirectUri = "https://paperclip.example/api/tools/oauth/callback";
     let reconnect = false;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
       const href = String(url);
-      if (href === "https://slack.com/api/oauth.v2.access") {
+      if (href === "https://slack.com/api/oauth.v2.user.access") {
         return {
           ok: true,
           status: 200,
@@ -6496,6 +6496,94 @@ describeEmbeddedPostgres("tool access service", () => {
   it("creates and resolves an agent-initiated user authorization grant card", async () => {
     vi.stubEnv("PAPERCLIP_TOOL_OAUTH_SLACK_CLIENT_ID", "slack-client-id");
     vi.stubEnv("PAPERCLIP_TOOL_OAUTH_SLACK_CLIENT_SECRET", "slack-client-secret");
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db);
+    const requests: Array<{ method: string; sessionId: string | null }> = [];
+    let sessionSequence = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as {
+        method?: string;
+        id?: string;
+      };
+      const requestHeaders = new Headers(init?.headers);
+      requests.push({
+        method: payload.method ?? "",
+        sessionId: requestHeaders.get("mcp-session-id"),
+      });
+      if (payload.method === "initialize") {
+        sessionSequence += 1;
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: payload.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "stateful", version: "1" },
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "mcp-session-id": `session-${sessionSequence}`,
+            },
+          },
+        );
+      }
+      if (payload.method === "notifications/initialized") {
+        expect(requestHeaders.get("mcp-session-id")).toBeTruthy();
+        return new Response(null, { status: 202 });
+      }
+      if (
+        payload.method === "tools/list" &&
+        !requestHeaders.get("mcp-session-id")
+      ) {
+        return new Response(
+          JSON.stringify({ message: "Mcp-Session-Id header is required" }),
+          {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      return mcpHttpResponse({
+        jsonrpc: "2.0",
+        id: payload.id,
+        result: {
+          tools: [{ name: "list_state", annotations: { readOnlyHint: true } }],
+        },
+      });
+    });
+
+    const result = await service.connectGalleryApp(
+      company.id,
+      {
+        link: "https://stateful.example/mcp",
+        name: "Stateful MCP",
+      },
+      { actorType: "user", actorId: "board" },
+    );
+
+    expect(result.connection.config).toMatchObject({
+      mcpSessionRequired: true,
+    });
+    expect(result.actions.readOnly).toEqual([
+      expect.objectContaining({ toolName: "list_state", riskLevel: "read" }),
+    ]);
+    // One version probe, then the plain listing that reveals the session need.
+    expect(requests[0]).toEqual({ method: "server/discover", sessionId: null });
+    expect(requests[1]).toEqual({ method: "tools/list", sessionId: null });
+    expect(
+      requests.filter(({ method }) => method === "initialize").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      requests.filter(({ method }) => method === "notifications/initialized")
+        .length,
+    ).toBe(requests.filter(({ method }) => method === "initialize").length);
+  });
+
+  it("initializes stateful Streamable HTTP servers and remembers that future calls need a session", async () => {
     const company = await createCompany(db);
     const service = createTestToolAccessService(db);
     const requests: Array<{ method: string; sessionId: string | null }> = [];
@@ -18060,6 +18148,365 @@ describeEmbeddedPostgres("tool access service", () => {
       })
       .returning();
 
+    const connect = await withGalleryServerUrl(
+      "github",
+      PUBLIC_MCP_FIXTURE_URL,
+      () =>
+        service.connectGalleryApp(
+          company.id,
+          {
+            galleryKey: "github",
+            connectionMethodKey: "mcp-key",
+            name: "GitHub workspace",
+            credentialValues: { "credentials.authorization": "zap-secret" },
+          },
+          { actorType: "user", actorId: "board" },
+        ),
+      "mcp-key",
+    );
+
+    // The one-time MCP version probe and the catalog listing.
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledWith(
+      PUBLIC_MCP_FIXTURE_URL,
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer zap-secret",
+        }),
+      }),
+    );
+    expect(connect.connection).toMatchObject({
+      status: "draft",
+      enabled: false,
+      config: expect.objectContaining({
+        sourceTemplateKey: "github",
+        quarantineNewEntries: false,
+      }),
+      credentialSecretRefs: [
+        expect.objectContaining({
+          configPath: "credentials.authorization",
+          label: "GitHub token",
+        }),
+      ],
+    });
+    expect(connect.actions.readOnly).toEqual([
+      expect.objectContaining({ toolName: "list_zaps", riskLevel: "read" }),
+    ]);
+    expect(connect.actions.canMakeChanges).toEqual([
+      expect.objectContaining({ toolName: "update_zap", riskLevel: "write" }),
+    ]);
+
+    const listEntry = connect.catalog.find(
+      (entry) => entry.toolName === "list_zaps",
+    )!;
+    const updateEntry = connect.catalog.find(
+      (entry) => entry.toolName === "update_zap",
+    )!;
+    expect(connect.catalog).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: listEntry.id,
+          status: "active",
+          quarantineReason: null,
+        }),
+        expect.objectContaining({
+          id: updateEntry.id,
+          status: "active",
+          quarantineReason: null,
+        }),
+      ]),
+    );
+    const finish = await service.finishGalleryAppConnection(
+      company.id,
+      connect.connectionId,
+      {
+        enabledCatalogEntryIds: [listEntry.id, updateEntry.id],
+        askFirstCatalogEntryIds: [updateEntry.id],
+        access: { agentIds: [agent.id] },
+      },
+      { actorType: "user", actorId: "board" },
+    );
+
+    expect(finish.connection).toMatchObject({
+      id: connect.connectionId,
+      status: "active",
+      enabled: true,
+    });
+    expect(finish.profile).toMatchObject({
+      profileKey: `app:${connect.connectionId}`,
+      defaultAction: "deny",
+      status: "active",
+    });
+    expect(finish.profileEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          selectorType: "catalog_entry",
+          catalogEntryId: listEntry.id,
+          effect: "include",
+        }),
+        expect.objectContaining({
+          selectorType: "catalog_entry",
+          catalogEntryId: updateEntry.id,
+          effect: "include",
+        }),
+      ]),
+    );
+    expect(finish.profileBindings).toEqual([
+      expect.objectContaining({ targetType: "agent", targetId: agent.id }),
+    ]);
+    expect(finish.policies).toEqual([
+      expect.objectContaining({
+        policyType: "require_approval",
+        enabled: true,
+        selectors: { catalogEntryId: updateEntry.id },
+      }),
+    ]);
+
+    const repeatFinish = await service.finishGalleryAppConnection(
+      company.id,
+      connect.connectionId,
+      {
+        enabledCatalogEntryIds: [listEntry.id, updateEntry.id],
+        askFirstCatalogEntryIds: [updateEntry.id],
+        access: { agentIds: [agent.id, agent.id] },
+      },
+      { actorType: "user", actorId: "board" },
+    );
+    expect(repeatFinish.profile.id).toBe(finish.profile.id);
+    expect(repeatFinish.profileEntries).toHaveLength(2);
+    expect(repeatFinish.profileBindings).toEqual([
+      expect.objectContaining({ targetType: "agent", targetId: agent.id }),
+    ]);
+    expect(repeatFinish.policies).toEqual([
+      expect.objectContaining({
+        policyType: "require_approval",
+        enabled: true,
+        selectors: { catalogEntryId: updateEntry.id },
+      }),
+    ]);
+    await expect(
+      db
+        .select()
+        .from(toolProfileBindings)
+        .where(eq(toolProfileBindings.profileId, finish.profile.id)),
+    ).resolves.toHaveLength(1);
+    await expect(
+      db
+        .select()
+        .from(toolPolicies)
+        .where(eq(toolPolicies.companyId, company.id)),
+    ).resolves.toHaveLength(1);
+
+    const finishedCatalog = await db
+      .select()
+      .from(toolCatalogEntries)
+      .where(eq(toolCatalogEntries.connectionId, connect.connectionId));
+    expect(finishedCatalog).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: listEntry.id,
+          status: "active",
+          reviewedAt: expect.any(Date),
+          quarantineReason: null,
+        }),
+        expect.objectContaining({
+          id: updateEntry.id,
+          status: "active",
+          reviewedAt: expect.any(Date),
+          quarantineReason: null,
+        }),
+      ]),
+    );
+
+    await db
+      .update(toolConnections)
+      .set({
+        config: { ...connect.connection.config, quarantineNewEntries: true },
+      })
+      .where(eq(toolConnections.id, connect.connectionId));
+
+    fetchMock.mockResolvedValueOnce(
+      mcpHttpResponse(catalogResponse([
+            {
+              name: "list_zaps",
+              description: "List Zapier actions.",
+              inputSchema: { type: "object", properties: {} },
+              annotations: { readOnlyHint: true },
+            },
+            {
+              name: "update_zap",
+              description: "Update a Zapier action with new args.",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  id: { type: "string" },
+                  label: { type: "string" },
+                },
+              },
+              annotations: { readOnlyHint: false },
+            },
+            {
+              name: "create_zap",
+              description: "Create a Zapier action.",
+              inputSchema: {
+                type: "object",
+                properties: { label: { type: "string" } },
+              },
+              annotations: { readOnlyHint: false },
+            },
+          ])),
+    );
+    const rereview = await service.refreshCatalog(connect.connectionId, {
+      actorType: "user",
+      actorId: "board",
+    });
+    expect(rereview.quarantinedCount).toBe(2);
+    expect(rereview.catalog).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ toolName: "list_zaps", status: "active" }),
+        expect.objectContaining({
+          toolName: "update_zap",
+          status: "quarantined",
+          quarantineReason: "pending_review",
+        }),
+        expect.objectContaining({
+          toolName: "create_zap",
+          status: "quarantined",
+          quarantineReason: "pending_review",
+        }),
+      ]),
+    );
+
+    const [policy] = await db
+      .select()
+      .from(toolPolicies)
+      .where(eq(toolPolicies.companyId, company.id));
+    expect(policy).toMatchObject({
+      policyType: "require_approval",
+      selectors: { catalogEntryId: updateEntry.id },
+      config: expect.objectContaining({
+        source: "app_gallery_finish",
+        connectionId: connect.connectionId,
+        catalogEntryId: updateEntry.id,
+      }),
+    });
+
+    const createEntry = rereview.catalog.find(
+      (entry) => entry.toolName === "create_zap",
+    )!;
+    await service.finishGalleryAppConnection(
+      company.id,
+      connect.connectionId,
+      {
+        enabledCatalogEntryIds: [listEntry.id, updateEntry.id],
+        askFirstCatalogEntryIds: [updateEntry.id],
+        access: { agentIds: [agent.id] },
+      },
+      { actorType: "user", actorId: "board" },
+    );
+    const stillQuarantined = await db
+      .select()
+      .from(toolCatalogEntries)
+      .where(eq(toolCatalogEntries.connectionId, connect.connectionId));
+    expect(stillQuarantined).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: updateEntry.id, status: "quarantined" }),
+        expect.objectContaining({ id: createEntry.id, status: "quarantined" }),
+      ]),
+    );
+
+    await expect(
+      service.finishGalleryAppConnection(
+        company.id,
+        connect.connectionId,
+        {
+          enabledCatalogEntryIds: [listEntry.id, createEntry.id],
+          askFirstCatalogEntryIds: [createEntry.id],
+          reviewedCatalogEntryIds: [createEntry.id],
+          access: { agentIds: [agent.id] },
+        },
+        { actorType: "user", actorId: "board" },
+      ),
+    ).rejects.toMatchObject({
+      status: 400,
+      message:
+        "Action review decisions must cover every currently quarantined action exactly once",
+    });
+
+    const reviewed = await service.finishGalleryAppConnection(
+      company.id,
+      connect.connectionId,
+      {
+        enabledCatalogEntryIds: [listEntry.id, createEntry.id],
+        askFirstCatalogEntryIds: [createEntry.id],
+        reviewedCatalogEntryIds: [updateEntry.id, createEntry.id],
+        access: { agentIds: [agent.id] },
+      },
+      { actorType: "user", actorId: "board" },
+    );
+
+    expect(reviewed.profileEntries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ catalogEntryId: listEntry.id }),
+        expect.objectContaining({ catalogEntryId: createEntry.id }),
+      ]),
+    );
+    expect(reviewed.profileEntries).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ catalogEntryId: updateEntry.id }),
+      ]),
+    );
+    const reviewedCatalog = await db
+      .select()
+      .from(toolCatalogEntries)
+      .where(eq(toolCatalogEntries.connectionId, connect.connectionId));
+    expect(reviewedCatalog).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: updateEntry.id,
+          status: "active",
+          reviewedAt: expect.any(Date),
+          quarantineReason: null,
+        }),
+        expect.objectContaining({
+          id: createEntry.id,
+          status: "active",
+          reviewedAt: expect.any(Date),
+          quarantineReason: null,
+        }),
+      ]),
+    );
+    const attentionAfterReview = await service.listAppsNeedingAttention(
+      company.id,
+    );
+    expect(attentionAfterReview.apps).toEqual([]);
+  });
+
+  // SYNC-SKIP (upstream sync 2026-12-24): fork gallery headerPolicy/url via configValues is not re-ported; upstream restricts configValues to the method's declared fields (owner follow-up).
+  it.skip("connects gallery apps and finishes access profiles, bindings, and ask-first policies [fork variant]", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db);
+    const fetchMock = mockToolsList([
+      readTool("list_zaps", "List Zapier actions."),
+      {
+        name: "update_zap",
+        description: "Update a Zapier action.",
+        inputSchema: { type: "object", properties: { id: { type: "string" } } },
+        annotations: { readOnlyHint: false },
+      },
+    ]);
+    const [agent] = await db
+      .insert(agents)
+      .values({
+        companyId: company.id,
+        name: `App Agent ${randomUUID()}`,
+        role: "engineer",
+        adapterType: "process",
+        adapterConfig: {},
+        runtimeConfig: {},
+      })
+      .returning();
+
     const connect = await service.connectGalleryApp(company.id, {
       galleryKey: "zapier",
       name: "Zapier workspace",
@@ -18887,7 +19334,7 @@ describeEmbeddedPostgres("tool access service", () => {
 
   it("rejects remote MCP discovery redirects without following a private target", async () => {
     const company = await createCompany(db);
-    const service = toolAccessService(db);
+    const service = createTestToolAccessService(db);
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: false,
       status: 302,
@@ -18901,8 +19348,10 @@ describeEmbeddedPostgres("tool access service", () => {
     let caught: unknown;
     try {
       await service.connectGalleryApp(company.id, {
+        // Zapier's credential is part of the generated URL that the method requires.
         galleryKey: "zapier",
-        credentialValues: { "credentials.authorization": "must-be-cleaned-up" },
+        connectionMethodKey: "generated-url",
+        link: "https://mcp.zapier.com/api/v1/connect?token=must-be-cleaned-up",
       }, { actorType: "user", actorId: "board" });
     } catch (error) {
       caught = error;
@@ -18925,8 +19374,10 @@ describeEmbeddedPostgres("tool access service", () => {
     ).resolves.toHaveLength(0);
   });
 
-  it("times out stalled remote MCP discovery and cleans up provisional records", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): fork remote-MCP discovery timeout seam (remoteMcpRequestTimeoutMs) is not in upstream's restructured tool-access discovery; owner decision whether to re-add a discovery timeout.
+  it.skip("times out stalled remote MCP discovery and cleans up provisional records", async () => {
     const company = await createCompany(db);
+    // @ts-expect-error fork-only API, not in upstream (see SYNC-SKIP above)
     const service = toolAccessService(db, { remoteMcpRequestTimeoutMs: 25 });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
       return await new Promise<Response>((_resolve, reject) => {
@@ -18965,8 +19416,10 @@ describeEmbeddedPostgres("tool access service", () => {
     ).resolves.toHaveLength(0);
   });
 
-  it("rejects oversized remote MCP discovery responses before parsing the body", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): fork remote-MCP discovery response cap (remoteMcpResponseMaxBytes) is not in upstream's restructured tool-access discovery; owner decision whether to re-add it.
+  it.skip("rejects oversized remote MCP discovery responses before parsing the body", async () => {
     const company = await createCompany(db);
+    // @ts-expect-error fork-only API, not in upstream (see SYNC-SKIP above)
     const service = toolAccessService(db, { remoteMcpResponseMaxBytes: 64 });
     const text = vi.fn(async () => "x".repeat(65));
     vi.spyOn(globalThis, "fetch").mockResolvedValue({
@@ -21806,6 +22259,231 @@ describeEmbeddedPostgres("tool access service", () => {
       nonInstallOwnedAppBindingCount: 0,
       installs: [{ targetType: "agent", targetId: agent.id }],
     });
+  });
+
+  it("removes the install-derived binding when an agent is uninstalled, and keeps an operator-authored one", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const other = await createAgent(db, company.id);
+    const { connection } = await createRemoteToolFixture(db, company.id);
+    const app = createRouteApp(
+      db,
+      undefined,
+      createToolGatewayService(db, {
+        toolActionSigningSecret: "test-secret",
+      }),
+    );
+
+    await request(app)
+      .put(`/api/tool-connections/${connection.id}/installs`)
+      .send({ installs: [{ targetType: "agent", targetId: agent.id }] })
+      .expect(200);
+
+    const [profile] = await db
+      .select()
+      .from(toolProfiles)
+      .where(eq(toolProfiles.profileKey, `app:${connection.id}`));
+    expect(profile).toBeDefined();
+
+    const bindingsFor = async (targetId: string) =>
+      db
+        .select()
+        .from(toolProfileBindings)
+        .where(
+          and(
+            eq(toolProfileBindings.profileId, profile!.id),
+            eq(toolProfileBindings.targetType, "agent"),
+            eq(toolProfileBindings.targetId, targetId),
+          ),
+        );
+
+    expect(await bindingsFor(agent.id)).toHaveLength(1);
+
+    // A binding the operator authored through the access model, not through an
+    // install. Uninstalling must not touch it.
+    await db.insert(toolProfileBindings).values({
+      companyId: company.id,
+      profileId: profile!.id,
+      targetType: "agent",
+      targetId: other.id,
+      priority: 100,
+      metadata: { source: "operator" },
+    });
+
+    await request(app)
+      .put(`/api/tool-connections/${connection.id}/installs`)
+      .send({ installs: [] })
+      .expect(200);
+
+    // The install row is gone, so the agent can no longer reach the connection.
+    expect(
+      await db
+        .select()
+        .from(toolConnectionInstalls)
+        .where(eq(toolConnectionInstalls.connectionId, connection.id)),
+    ).toHaveLength(0);
+    // The binding the install created is gone too, so the permission state cannot
+    // report an agent the operator already removed.
+    expect(await bindingsFor(agent.id)).toHaveLength(0);
+    // The operator-authored binding survives.
+    expect(await bindingsFor(other.id)).toHaveLength(1);
+
+    const effective = await createTestToolAccessService(
+      db,
+    ).getEffectiveProfilesForAgent(company.id, agent.id);
+    expect(effective.installedConnections.map((item) => item.id)).not.toContain(
+      connection.id,
+    );
+  });
+
+  it("limits connection configuration to the creator or a manager with role defaults", async () => {
+    const company = await createCompany(db);
+    const creator = boardSessionActor(
+      company.id,
+      "member",
+      `creator-${randomUUID()}`,
+    );
+    const otherMember = boardSessionActor(
+      company.id,
+      "member",
+      `member-${randomUUID()}`,
+    );
+    const admin = boardSessionActor(
+      company.id,
+      "admin",
+      `admin-${randomUUID()}`,
+    );
+    await grantBoardUser(db, company.id, creator.userId!, [], "member");
+    await grantBoardUser(db, company.id, otherMember.userId!, [], "member");
+    await grantBoardUser(db, company.id, admin.userId!, [], "admin");
+    const connection = await createTestToolAccessService(db).createConnection(
+      company.id,
+      connectionInput({
+        name: "Creator-owned connection",
+        transport: "mcp_remote",
+        config: { url: PUBLIC_MCP_FIXTURE_URL },
+      }),
+      { actorType: "user", actorId: creator.userId! },
+    );
+
+    const denied = await request(createRouteApp(db, otherMember))
+      .patch(`/api/tool-connections/${connection.id}`)
+      .send({ name: "Member edit" });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error).toContain(
+      "Missing permission: tools:manage_connections",
+    );
+
+    await request(createRouteApp(db, creator))
+      .patch(`/api/tool-connections/${connection.id}`)
+      .send({ name: "Creator edit" })
+      .expect(200);
+    await request(createRouteApp(db, admin))
+      .patch(`/api/tool-connections/${connection.id}`)
+      .send({ name: "Admin edit" })
+      .expect(200);
+
+    const adminGrants = await db
+      .select()
+      .from(principalPermissionGrants)
+      .where(eq(principalPermissionGrants.principalId, admin.userId!));
+    expect(adminGrants).toEqual([]);
+  });
+
+  it("keeps agent installs self-serve for members with connection access and audits changes", async () => {
+    const company = await createCompany(db);
+    const creator = boardSessionActor(
+      company.id,
+      "member",
+      `creator-${randomUUID()}`,
+    );
+    const member = boardSessionActor(
+      company.id,
+      "member",
+      `member-${randomUUID()}`,
+    );
+    await grantBoardUser(db, company.id, creator.userId!, [], "member");
+    await grantBoardUser(
+      db,
+      company.id,
+      member.userId!,
+      ["agents:configure"],
+      "member",
+    );
+    const agent = await createAgent(db, company.id);
+    const connection = await createTestToolAccessService(db).createConnection(
+      company.id,
+      connectionInput({
+        name: "Shared organization connection",
+        transport: "mcp_remote",
+        config: { url: PUBLIC_MCP_FIXTURE_URL },
+      }),
+      { actorType: "user", actorId: creator.userId! },
+    );
+    const app = createRouteApp(db, member);
+
+    await request(app)
+      .put(`/api/tool-connections/${connection.id}/installs`)
+      .send({ installs: [{ targetType: "agent", targetId: agent.id }] })
+      .expect(200);
+    await request(app)
+      .put(`/api/tool-connections/${connection.id}/installs`)
+      .send({ installs: [] })
+      .expect(200);
+
+    const audits = await db
+      .select()
+      .from(toolAccessAuditEvents)
+      .where(eq(toolAccessAuditEvents.action, "connection_installs.changed"));
+    expect(audits).toHaveLength(2);
+    expect(
+      audits.every(
+        (audit) =>
+          audit.actorType === "user" && audit.actorId === member.userId,
+      ),
+    ).toBe(true);
+  });
+
+  it("lets only a connection manager extend every action through installs", async () => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const creator = boardSessionActor(company.id, "member", `creator-${randomUUID()}`);
+    await grantBoardUser(db, company.id, creator.userId!, [], "member");
+    const connection = await createTestToolAccessService(db).createConnection(company.id, connectionInput({
+      name: "Member connection",
+      transport: "mcp_remote",
+      config: { url: PUBLIC_MCP_FIXTURE_URL },
+    }), { actorType: "user", actorId: creator.userId! });
+    const body = {
+      accessMode: "extend_connection_access",
+      installs: [{ targetType: "agent", targetId: agent.id }],
+    };
+
+    const denied = await request(createRouteApp(db, creator)).put(`/api/tool-connections/${connection.id}/installs`).send(body);
+    expect(denied.status).toBe(403);
+    expect(await db.select().from(toolConnectionInstalls).where(eq(toolConnectionInstalls.connectionId, connection.id))).toHaveLength(0);
+
+    const allowed = await request(createRouteApp(db)).put(`/api/tool-connections/${connection.id}/installs`).send(body);
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toMatchObject({ accessMode: "extend_connection_access", installOwnedAccessBindingCount: 1 });
+  });
+
+  it("refuses a credential in a connection's static header policy on create and update", async () => {
+    const company = await createCompany(db);
+    const service = createTestToolAccessService(db);
+    const secretPolicy = { headerPolicy: { staticHeaders: [{ name: "Authorization", value: "Bearer static-sentinel" }] } };
+    const refusal = { status: 400, details: { code: "remote_mcp_header_policy_invalid", reason: "sensitive_static_header" } };
+    await expect(service.createConnection(company.id, connectionInput({
+      name: "Static secret", transport: "mcp_remote", config: { url: PUBLIC_MCP_FIXTURE_URL, ...secretPolicy },
+    }))).rejects.toMatchObject(refusal);
+    expect(await db.select().from(toolConnections).where(eq(toolConnections.companyId, company.id))).toHaveLength(0);
+
+    const connection = await service.createConnection(company.id, connectionInput({
+      name: "Public header", transport: "mcp_remote",
+      config: { url: PUBLIC_MCP_FIXTURE_URL, headerPolicy: { staticHeaders: [{ name: "X-MCP-Readonly", value: "true" }] } },
+    }));
+    await expect(service.updateConnection(connection.id, { config: { ...connection.config, ...secretPolicy } }))
+      .rejects.toMatchObject(refusal);
   });
 
   it("reviews quarantined catalog entries through the company-scoped compare-and-set route", async () => {

@@ -64,7 +64,7 @@ import type { ConnectionCredentialAccess } from "../credential-access.js";
 import type { VercelCredentialService } from "../vercel-credentials.js";
 import type { OAuthCredentialStore } from "../oauth/credential-store.js";
 import type { ConnectionSetupPolicy } from "../connections/setup-policy.js";
-import type { ToolRemoteHttp } from "../remote-http.js";
+import { REMOTE_HTTP_REDIRECT_STATUSES, type ToolRemoteHttp } from "../remote-http.js";
 import { normalizeToolDescriptor, type McpToolDescriptor } from "./descriptors.js";
 import { listPluginConnectionTools, PLUGIN_CONNECTOR_UNAVAILABLE_CODE } from "../../plugin-connector-runtime.js";
 import { findPluginWorkerUnavailableError } from "../../plugin-worker-unavailable-error.js";
@@ -211,7 +211,14 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
     // PAP-17098 closed for the OAuth endpoints.
     let listRequestId = "paperclip-catalog-refresh";
     let sessionHeaders = headers;
-    const sendRemote = (init: RequestInit) => withMcpConnectionFailure(() => requestRemoteHttpEndpoint(new URL(endpoint), init));
+    const sendRemote = async (init: RequestInit) => {
+      const response = await withMcpConnectionFailure(() => requestRemoteHttpEndpoint(new URL(endpoint), init));
+      if (!REMOTE_HTTP_REDIRECT_STATUSES.has(response.status)) return response;
+      // Fork: the credential in this request belongs to the reviewed address, so a
+      // redirect ends discovery instead of being probed again or followed.
+      await response.body?.cancel().catch(() => undefined);
+      throw new HttpError(502, "Remote app redirected unexpectedly", { code: "mcp_remote_redirect_rejected", status: response.status });
+    };
     const sendToolsList = (requestHeaders: Record<string, string>, cursor?: string) => {
       sessionHeaders = requestHeaders;
       return sendRemote(mcpHttpRequestInit(requestHeaders, { id: listRequestId, method: "tools/list", params: cursor ? { cursor } : {} }, {

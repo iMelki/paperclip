@@ -369,6 +369,8 @@ export function createConnectionHealth(db: Db, { now, audit, getConnectionRow, d
         setupUrl: failure.code === CREDENTIAL_DESTINATION_CHANGED ? ADD_APP_URL : connectionSetupUrl(connection),
         reconnectUrl: connectionReconnectUrl(connection),
         ...githubRecovery,
+        ...(failure.code === "mcp_remote_redirect_rejected" && error instanceof HttpError
+          ? { status: asRecord(error.details).status } : {}),
         ...unreachableServerRemediation(error, actor),
       }));
     }

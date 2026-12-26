@@ -151,13 +151,16 @@ function createFakeDb(state: {
                   .filter((row) => row.companyEnabled !== false)
                   .sort((a, b) => a.pluginKey.localeCompare(b.pluginKey) || a.id.localeCompare(b.id));
               };
-              return {
+              const rows = {
                 orderBy: resolveRows,
+                // Upstream's registry locks the plugin row (SELECT ... FOR UPDATE).
+                for: () => rows,
                 then: (
                   onFulfilled?: (value: unknown[]) => unknown,
                   onRejected?: (reason: unknown) => unknown,
                 ) => resolveRows().then(onFulfilled, onRejected),
               };
+              return rows;
             },
           };
           return query;
@@ -250,6 +253,7 @@ function createFakeWorkerManager(options?: {
     },
     isRunning: (pluginId: string) => running.has(pluginId),
     setProactiveCompanyScopes: vi.fn(),
+    getProactiveCompanyScopes: vi.fn(() => []),
     stopAll: vi.fn(),
     diagnostics: vi.fn(() => []),
     call: callSpy as unknown as PluginWorkerManager["call"],

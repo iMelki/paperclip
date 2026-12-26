@@ -1,6 +1,6 @@
 import { resolveHttpAdapterTimeout } from "@paperclipai/adapter-utils/adapter-timeout";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "../types.js";
-import { asString, asNumber, parseObject } from "../utils.js";
+import { asString, parseObject } from "../utils.js";
 import { guardedHttpAdapterFetch } from "./remote-fetch.js";
 
 export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExecutionResult> {
@@ -9,7 +9,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   if (!url) throw new Error("HTTP adapter missing url");
 
   const method = asString(config.method, "POST");
-  const timeoutMs = asNumber(config.timeoutMs, 0);
+  // Fork #245: every HTTP adapter request has a bounded deadline. A positive
+  // timeoutSec/timeoutMs wins; 0 or unset uses the adapter/env default.
+  const timeoutMs = resolveHttpAdapterTimeout({
+    timeoutSec: config.timeoutSec,
+    timeoutMs: config.timeoutMs,
+  }).timeoutMs;
   // Drop any caller-supplied run-id header (header names are case-insensitive)
   // so the server-injected value below is the only one sent.
   const headers = Object.fromEntries(

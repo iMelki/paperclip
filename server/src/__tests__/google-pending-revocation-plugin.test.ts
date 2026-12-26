@@ -18,7 +18,7 @@ import {
 } from "@paperclipai/db";
 import { and, eq } from "drizzle-orm";
 import { withAccountHomeSecretMutationLock } from "@paperclipai/adapter-codex-local/server";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import {
   connectManagedGmail as connectManagedGmailFixture,
   deleteManagedGoogleTestRows,
@@ -49,7 +49,7 @@ describeEmbeddedPostgres("OAuth broker plugin confirmed-removal Google cleanup",
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-google-retry-plugin-");
     db = createDb(tempDb.connectionString, { maxConnections: 4 });
     await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     vi.restoreAllMocks();

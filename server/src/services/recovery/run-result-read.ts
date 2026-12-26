@@ -12,7 +12,7 @@ const recoveryResultKeys = [
 export const recoveryRunResultColumn = sql<Record<string, unknown> | null>`
   case
     when ${heartbeatRuns.resultJson} is null then null
-    when ${heartbeatRuns.errorCode} in ('adapter_failed', 'provider_quota', 'configuration_incomplete')
+    when ${heartbeatRuns.errorCode} in ('adapter_failed', 'provider_quota', 'configuration_incomplete', 'acpx_turn_failed', 'acpx_provider_quota')
       then ${heartbeatRuns.resultJson}
     else (
       select coalesce(jsonb_object_agg(field.key, field.value), '{}'::jsonb)

@@ -703,7 +703,7 @@ describe("plugin job company context", () => {
         await expect(handle.call("runJob", jobProbe(trigger))).resolves.toEqual({ companyId: "company-a" });
         expect(configGet).toHaveBeenCalledWith(
           { companyId: "company-a" },
-          { invocationScope: { companyId: "company-a" } },
+          { invocationScope: { companyId: "company-a" }, traceparent: undefined, providerSpanBudget: { remaining: 256 } },
         );
       } finally {
         await handle.stop().catch(() => undefined);
@@ -805,7 +805,7 @@ describe("plugin job company context", () => {
       expect(configGet).toHaveBeenCalledTimes(1);
       expect(configGet).toHaveBeenCalledWith(
         { companyId: "company-b" },
-        { invocationScope: { companyId: "company-b" } },
+        { invocationScope: { companyId: "company-b" }, traceparent: undefined, providerSpanBudget: { remaining: 256 } },
       );
     } finally {
       await handle.stop().catch(() => undefined);
@@ -883,12 +883,15 @@ describe("plugin job company context", () => {
     try {
       await handle.start();
       await expect(handle.call("runJob", jobProbe("schedule", { mode: "late" }))).resolves.toEqual({ queued: true });
-      await vi.waitFor(() => expect(configCall).toHaveBeenCalledTimes(1));
-      await expect(configCall.mock.results[0].value).rejects.toMatchObject({
-        code: PLUGIN_RPC_ERROR_CODES.INVOCATION_SCOPE_DENIED,
-        message: expect.stringContaining("unknown invocation scope"),
-      });
-      expect(configGet).not.toHaveBeenCalled();
+      // Upstream (sync 2026-12-24) rejects a missing/unknown invocation scope
+      // before dispatching to the host handler, so neither the handler nor the
+      // governed service is reached. Wait past the fixture's 10ms detach.
+      const noEarlierThan = Date.now() + 50;
+      await vi.waitFor(() => {
+        if (Date.now() < noEarlierThan) throw new Error("waiting for detached nested request");
+        expect(configCall).not.toHaveBeenCalled();
+        expect(configGet).not.toHaveBeenCalled();
+      }, { interval: 10, timeout: 250 });
     } finally {
       await handle.stop().catch(() => undefined);
     }
@@ -1030,7 +1033,7 @@ describe("plugin proactive company scope (LOOA-629)", () => {
       apiVersion: 1,
       hostHandlers,
     });
-    return { handle, companiesGet, stateGet, listLifecycle };
+    return { handle, companiesGet, configGet, stateGet, listLifecycle };
   }
 
   it("denies a proactive company-scoped call when no company is authorized", async () => {
@@ -1372,7 +1375,9 @@ describe("plugin proactive company scope (LOOA-629)", () => {
       await vi.waitFor(() => {
         expect(configGet).toHaveBeenCalledWith(
           { companyId: "company-a" },
-          { invocationScope: { companyId: "company-a", actor: { type: "agent", userId: null } } },
+          // Upstream's scope records agent provenance as agentOrigin (the fork's
+          // `actor` field was superseded in the 2026-12-24 sync).
+          { invocationScope: { companyId: "company-a", agentOrigin: { agentId: "agent-1", runId: "run-1" } }, traceparent: undefined },
         );
       });
     } finally {

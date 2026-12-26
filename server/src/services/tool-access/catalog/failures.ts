@@ -125,7 +125,7 @@ export function sanitizeHttpFailure(error: unknown): {
     if (code === "composio_broker_retired" || code === CREDENTIAL_DESTINATION_CHANGED) {
       return { status: "error", message: error.message, code };
     }
-    if (typeof code === "string" && code.startsWith("remote_http_")) {
+    if (typeof code === "string" && (code.startsWith("remote_http_") || code === "mcp_remote_redirect_rejected")) {
       return { status: "error", message: error.message, code };
     }
     if (isOAuthEndpointRejection(error)) {

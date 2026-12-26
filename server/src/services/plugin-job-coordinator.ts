@@ -471,8 +471,8 @@ export function createPluginJobCoordinator(
           { pluginId, pluginKey, jobCount: jobDeclarations.length },
           "syncing job declarations from manifest",
         );
+        await jobStore.syncJobDeclarations(pluginId, jobDeclarations);
       }
-      await jobStore.syncJobDeclarations(pluginId, jobDeclarations);
       if (!isCurrentGeneration(pluginId, generation)) return false;
       await scheduler.registerPlugin(pluginId);
       // Re-check after registerPlugin resolves: if stop(), plugin.disabled, or

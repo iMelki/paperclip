@@ -455,7 +455,8 @@ function readyWebhookPlugin() {
   };
 }
 
-describe.sequential("plugin webhook company scope", () => {
+// Sequential by config (sequence.concurrent: false); vitest 5 has no describe.sequential.
+describe("plugin webhook company scope", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRegistry.getById.mockResolvedValue(readyWebhookPlugin());
@@ -528,7 +529,8 @@ describe.sequential("plugin webhook company scope", () => {
   });
 });
 
-describe.sequential("plugin company-scoped diagnostics and trusted loopback routes", () => {
+// Sequential by config (sequence.concurrent: false); vitest 5 has no describe.sequential.
+describe("plugin company-scoped diagnostics and trusted loopback routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRegistry.getById.mockResolvedValue(readyWebhookPlugin());
@@ -692,7 +694,8 @@ describe.sequential("plugin company-scoped diagnostics and trusted loopback rout
   });
 });
 
-describe.sequential("scoped plugin API routes", () => {
+// Sequential by config (sequence.concurrent: false); vitest 5 has no describe.sequential.
+describe("scoped plugin API routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });

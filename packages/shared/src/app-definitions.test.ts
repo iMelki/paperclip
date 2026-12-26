@@ -378,7 +378,8 @@ describe("AppDefinition catalog", () => {
   it("separates GitHub tools from the review bot without changing the provider identity", () => {
     const github = getConnectableAppDefinition("github")!;
     const bot = getConnectableAppDefinition("github-code-review-bot")!;
-    expect(github.methods.map((method) => method.key)).toEqual(["managed", "mcp-key", "github-app"]);
+    // Fork: the native GitHub OAuth App method (rest-oauth) is appended after upstream's methods.
+    expect(github.methods.map((method) => method.key)).toEqual(["managed", "mcp-key", "github-app", "rest-oauth"]);
     expect(github.methods.every((method) => method.purpose === "tool")).toBe(true);
     expect(github.methods.find((method) => method.key === "github-app")).toMatchObject({
       transport: "mcp_remote",

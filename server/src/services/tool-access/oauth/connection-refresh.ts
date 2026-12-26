@@ -20,7 +20,7 @@ import { conflict, HttpError, unprocessable } from "../../../errors.js";
 import { secretService } from "../../secrets.js";
 
 import type { OAuthCredentialStore } from "./credential-store.js";
-import { withoutOAuthRefreshLease, type OAuthRefreshLeases } from "./refresh-leases.js";
+import { withoutOAuthRefreshLease, type OAuthConnectionSnapshotConditions, type OAuthRefreshLeases } from "./refresh-leases.js";
 import { oauthExpiresAtMs, oauthSecretRef } from "./client-settings.js";
 import { connectionSetupUrl, connectionReconnectUrl } from "../identifiers.js";
 import { singleFlight } from "../single-flight.js";
@@ -41,9 +41,11 @@ type LegacyRefreshDependencies = {
   exchangeOAuthToken: ReturnType<typeof createOAuthClientProtocol>["exchangeOAuthToken"];
   /** Absent only in narrow test harnesses that never use machine sign-in. */
   requestClientCredentialsToken?: ClientCredentialsService["requestClientCredentialsToken"];
+  /** Fork: compare-and-set conditions for the leased connection (native GitHub OAuth snapshot). */
+  connectionSnapshot?: OAuthConnectionSnapshotConditions;
 };
 
-export function createLegacyOAuthRefresh(db: Db, { now, secrets, store, leases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken }: LegacyRefreshDependencies) {
+export function createLegacyOAuthRefresh(db: Db, { now, secrets, store, leases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken, connectionSnapshot = () => [] }: LegacyRefreshDependencies) {
   // These maps remove duplicate work inside one service instance. OAuth also
 // uses the database refresh lease below as its cross-process boundary.
 const oauthRefreshFlights = new Map<string, Promise<unknown>>();
@@ -96,6 +98,7 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
           eq(toolConnections.id, connection.id),
           eq(toolConnections.companyId, connection.companyId),
           sql`${toolConnections.config} -> 'oauth' -> 'refreshLease' ->> 'id' = ${guard.leaseId}`,
+          ...connectionSnapshot(connection),
           sql`exists (
           select 1 from ${companySecrets}
           where ${companySecrets.id} = ${guard.refreshSecretId}
@@ -378,6 +381,7 @@ const oauthRefreshFlights = new Map<string, Promise<unknown>>();
             eq(toolConnections.id, connection.id),
             eq(toolConnections.companyId, connection.companyId),
             sql`${toolConnections.config} -> 'oauth' -> 'refreshLease' ->> 'id' = ${leaseId}`,
+            ...connectionSnapshot(connection),
           ),
         )
         .returning(),

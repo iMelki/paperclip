@@ -58,7 +58,6 @@ async function handleRequest(request) {
     if (process.env.PAPERCLIP_ACPX_INITIALIZE_CANARY) {
       appendFileSync(process.env.PAPERCLIP_ACPX_INITIALIZE_CANARY, `${JSON.stringify(meta ?? null)}\n`);
     }
-    const air = request.params?.clientCapabilities?._meta?.jetbrains?.air;
     supportsTypedSessionFailure =
       Number.isInteger(air?.version) &&
       air.version >= 1 &&
@@ -80,7 +79,10 @@ async function handleRequest(request) {
   if (request.method === "session/new") return { sessionId: randomUUID() };
   if (request.method === "session/prompt") {
     if (process.env.PAPERCLIP_ACPX_TURN_SCRIPT) return scriptedPromptTurn(request);
-    if (process.env.PAPERCLIP_ACPX_TYPED_FAILURE_CANARY && process.env.PAPERCLIP_ACPX_TYPED_FAILURE_CARRIER === "update" && typedSessionFailureSupported) {
+    // Fork fixture paths (typed-failure.test.ts) are opt-in so upstream's typed-failure
+    // fixture contract below keeps the same env names.
+    const forkTypedFailureFixture = process.env.PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE === "1";
+    if (forkTypedFailureFixture && process.env.PAPERCLIP_ACPX_TYPED_FAILURE_CANARY && process.env.PAPERCLIP_ACPX_TYPED_FAILURE_CARRIER === "update" && typedSessionFailureSupported) {
       // Warnings and session-scoped incidents travel on session_info_update, not the prompt response.
       // PAPERCLIP_ACPX_TYPED_FAILURE_RECORDS replays several records (id, revision, title) in order.
       const records = process.env.PAPERCLIP_ACPX_TYPED_FAILURE_RECORDS
@@ -107,7 +109,7 @@ async function handleRequest(request) {
       }
       return { stopReason: "end_turn" };
     }
-    if (process.env.PAPERCLIP_ACPX_TYPED_FAILURE_CANARY && typedSessionFailureSupported) {
+    if (forkTypedFailureFixture && process.env.PAPERCLIP_ACPX_TYPED_FAILURE_CANARY && typedSessionFailureSupported) {
       return {
         stopReason: "end_turn",
         _meta: { jetbrains: { air: {
@@ -120,6 +122,7 @@ async function handleRequest(request) {
           },
         } } },
       };
+    }
     const typedFailure = process.env.PAPERCLIP_ACPX_TYPED_FAILURE_FILE
       ? JSON.parse(await readFile(process.env.PAPERCLIP_ACPX_TYPED_FAILURE_FILE, "utf8"))
       : {};

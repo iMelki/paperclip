@@ -168,6 +168,12 @@ async function executePluginGuardedFetch(
   init: RequestInit | undefined,
   controller: AbortController,
   overrides?: PluginHttpFetchGuardOverrides,
+  /**
+   * Fork: set only for a literal loopback URL that matched the company's host-owned
+   * trusted-loopback rules (resolveTrustedLoopbackFetchTarget). Every other URL keeps
+   * the private-network rejection.
+   */
+  trustedLoopback = false,
 ): Promise<{
   status: number;
   statusText: string;
@@ -237,7 +243,7 @@ async function executePluginGuardedFetch(
       {
         ...overrides,
         socketFactory,
-        allowPrivateNetwork: false,
+        allowPrivateNetwork: trustedLoopback,
         dnsTimeoutMs: DNS_LOOKUP_TIMEOUT_MS,
         responseTimeoutMs: PLUGIN_FETCH_TIMEOUT_MS,
         error: (message, code) => Object.assign(new Error(message), { code }),
@@ -1745,6 +1751,25 @@ export function buildHostServices(
 
     http: {
       async fetch(params) {
+        // Fork: a company's host-owned trusted-loopback rules may allow one exact local
+        // service (literal loopback address, explicit port, method and path pattern).
+        // Malformed or ambiguous loopback URLs fail closed; everything else uses
+        // upstream's DNS-pinned guarded fetch unchanged.
+        const companyId = typeof params.companyId === "string" ? params.companyId.trim() : "";
+        const method = typeof params.init?.method === "string" ? params.init.method : "GET";
+        let trustedLoopback = false;
+        if (companyId) {
+          await ensurePluginAvailableForCompany(companyId);
+          const settings = await registry.getCompanySettings(pluginId, companyId);
+          trustedLoopback = resolveTrustedLoopbackFetchTarget({
+            url: params.url,
+            method,
+            rules: getTrustedLoopbackHttpRules(settings?.settingsJson),
+          }) !== null;
+        } else {
+          resolveTrustedLoopbackFetchTarget({ url: params.url, method, rules: [] });
+        }
+
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), PLUGIN_FETCH_TIMEOUT_MS);
 
@@ -1755,6 +1780,7 @@ export function buildHostServices(
             init,
             controller,
             options.httpFetchGuard,
+            trustedLoopback,
           );
         } catch (error) {
           controller.abort();

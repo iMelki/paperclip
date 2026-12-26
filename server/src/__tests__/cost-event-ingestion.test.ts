@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, budgetPolicies, companies, costEvents, createDb, type Db } from "@paperclipai/db";
+import { activityLog, agents, budgetPolicies, companies, costEvents, createDb, type Db } from "@paperclipai/db";
+import { agentService } from "../services/agents.js";
+import { companyService } from "../services/companies.js";
 import { costService } from "../services/costs.js";
 import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -37,12 +39,12 @@ describeDatabase("immutable cost source events", () => {
     expect(outcomes.filter((outcome) => outcome.created)).toHaveLength(1);
     expect(new Set(outcomes.map((outcome) => outcome.event.id)).size).toBe(1);
     expect(await db.select().from(costEvents).where(eq(costEvents.companyId, companyId))).toHaveLength(1);
-    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
-    const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
-    expect(agent.spentMonthlyCents).toBe(25);
-    expect(company.spentMonthlyCents).toBe(25);
+    // Monthly spend is derived from the ledger on read, not stored on the row.
+    expect((await agentService(db).getById(agentId))?.spentMonthlyCents).toBe(25);
+    expect((await companyService(db).getById(companyId))?.spentMonthlyCents).toBe(25);
     const normalized = await service.createEvent(companyId, { ...data, biller: "openai", outputTokens: 0, issueId: null });
     expect(normalized.id).toBe(outcomes[0].event.id);
+    expect(await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.action, "cost.reported")))).toHaveLength(1);
   });
 
   it("rejects changed financial or attribution payloads with 409 and preserves the original", async () => {

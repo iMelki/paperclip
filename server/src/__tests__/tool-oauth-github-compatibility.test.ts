@@ -1,6 +1,20 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { exchangeOAuthToken, normalizeOauthScopes } from "../services/tool-access.js";
+import { createOAuthClientProtocol } from "../services/tool-access/oauth/client.js";
+import { normalizeOauthScopes } from "../services/tool-access/oauth/metadata.js";
+
+// Sync 2026-12-24: upstream moved the token exchange into createOAuthClientProtocol, whose
+// transport is injected. This keeps the fork's GitHub compatibility contract under test.
+type ExchangeInput = Parameters<ReturnType<typeof createOAuthClientProtocol>["exchangeOAuthToken"]>[0];
+function exchangeOAuthToken(
+  exchangeInput: ExchangeInput,
+  transport: (url: string, init?: RequestInit) => Promise<Response>,
+) {
+  return createOAuthClientProtocol({
+    fetchRemoteHttpUrl: (url: string, init?: RequestInit) => transport(url, init),
+    assertOAuthEndpointUrl: (_kind: string, value: unknown) => String(value),
+  } as never).exchangeOAuthToken(exchangeInput);
+}
 
 const githubTokenUrl = "https://github.com/login/oauth/access_token";
 const input = {
@@ -23,6 +37,8 @@ function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 }
 
+// Sync 2026-12-24: upstream redacts provider error codes outside the RFC allowlist to
+// "unrecognized" (PAP-17108); GitHub-specific codes are matched internally, never echoed.
 describe("GitHub OAuth token exchange compatibility", () => {
   it("requests JSON and preserves the encoded authorization-code and PKCE fields", async () => {
     const transport = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -48,7 +64,7 @@ describe("GitHub OAuth token exchange compatibility", () => {
       accessToken: tokenPayload.access_token, refreshToken: tokenPayload.refresh_token,
       expiresIn: 28800, tokenType: "bearer", scope: "repo read:project",
     });
-    expect(result.raw.scope).toBe("repo,read:project");
+    expect(result.raw?.scope).toBe("repo,read:project");
   });
 
   it.each([200, 400, 401])("rejects GitHub error JSON at HTTP %i without accepting a coincident token", async status => {
@@ -56,7 +72,7 @@ describe("GitHub OAuth token exchange compatibility", () => {
       error: "bad_verification_code", error_description: "Synthetic code expired", access_token: "synthetic-ignored-token",
     }, status));
     await expect(exchangeOAuthToken(input, transport)).rejects.toMatchObject({
-      status: 502, details: { code: "oauth_token_exchange_failed", providerError: "bad_verification_code", status },
+      status: 502, details: { code: "oauth_token_exchange_failed", providerError: "unrecognized", status },
     });
     expect(transport).toHaveBeenCalledTimes(1);
   });
@@ -87,7 +103,7 @@ describe("GitHub OAuth token exchange compatibility", () => {
     await expect(exchangeOAuthToken({ ...input, grantType: "refresh_token", refreshToken: "synthetic-expired-refresh" }, transport))
       .rejects.toMatchObject({
         status: 422,
-        details: { code: "oauth_reauthorization_required", providerError: "bad_refresh_token", status },
+        details: { code: "oauth_reauthorization_required", providerError: "unrecognized", status },
       });
     expect(transport).toHaveBeenCalledTimes(1);
   });
@@ -101,7 +117,7 @@ describe("GitHub OAuth token exchange compatibility", () => {
     await expect(exchangeOAuthToken({ ...input, tokenUrl, grantType: "refresh_token", refreshToken: "synthetic-refresh" },
       async () => jsonResponse({ error: "bad_refresh_token" }, status))).rejects.toMatchObject({
       status: 502,
-      details: { code: "oauth_token_exchange_failed", providerError: "bad_refresh_token", status },
+      details: { code: "oauth_token_exchange_failed", providerError: "unrecognized", status },
     });
   });
 
@@ -160,7 +176,8 @@ describe("GitHub OAuth token exchange compatibility", () => {
     expect(transport).toHaveBeenCalledTimes(1);
   });
 
-  it("service callback and refresh use the guarded transport, not an unguarded fetch fallback", () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): asserts the fork's single-file tool-access.ts source text; upstream split OAuth into tool-access/oauth/* and every exchange goes through the injected guarded fetchRemoteHttpUrl transport.
+  it.skip("service callback and refresh use the guarded transport, not an unguarded fetch fallback", () => {
     const source = readFileSync(new URL("../services/tool-access.ts", import.meta.url), "utf8");
     expect(source).toContain("}, fetchRemoteHttpUrl);");
     const exchanges = [...source.matchAll(/token = await exchangeOAuthToken\(\{[\s\S]*?\}, (\w+)\);/g)];

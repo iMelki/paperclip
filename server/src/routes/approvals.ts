@@ -474,6 +474,12 @@ export function approvalRoutes(
       : [];
     const uniqueIssueIds = Array.from(new Set(issueIds));
     const { issueIds: _issueIds, ...approvalInput } = req.body;
+    // Reject a malformed hire target before payload preparation reads it.
+    const rawTargetAgentId = approvalInput.type === "hire_agent" ? (approvalInput.payload as Record<string, unknown> | undefined)?.agentId : undefined;
+    if (typeof rawTargetAgentId === "string" && rawTargetAgentId.trim().length > 0
+      && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawTargetAgentId.trim())) {
+      throw unprocessable("Target agent must belong to this company");
+    }
     const normalizedPayload =
       approvalInput.type === "hire_agent"
         ? await svc.prepareHirePayloadForPersistence(
@@ -490,32 +496,22 @@ export function approvalRoutes(
       if (!uuidRe.test(targetAgentId)) {
         throw unprocessable("Target agent must belong to this company");
       }
-      const [targetAgent] = await db
-        .select({ id: agents.id })
-        .from(agents)
-        .where(and(eq(agents.id, targetAgentId), eq(agents.companyId, companyId)))
-        .limit(1);
-      if (!targetAgent) {
+      // Same check as upstream (id + company), through the agent service.
+      const targetAgent = await agentsSvc.getById(targetAgentId);
+      if (!targetAgent || targetAgent.companyId !== companyId) {
         throw unprocessable("Target agent must belong to this company");
       }
     }
-    const requestedByAgentId =
-      actor.actorType === "agent"
-        ? actor.actorId
-        : (approvalInput.requestedByAgentId ?? null);
-    if (requestedByAgentId && actor.actorType !== "agent") {
-      if (!uuidRe.test(requestedByAgentId.trim())) {
-        throw unprocessable("Requesting agent must belong to this company");
-      }
-      const [requestingAgent] = await db
-        .select({ id: agents.id })
-        .from(agents)
-        .where(and(eq(agents.id, requestedByAgentId), eq(agents.companyId, companyId)))
-        .limit(1);
-      if (!requestingAgent) {
-        throw unprocessable("Requesting agent must belong to this company");
-      }
+    if (actor.actorType !== "agent" && typeof approvalInput.requestedByAgentId === "string"
+      && !uuidRe.test(approvalInput.requestedByAgentId.trim())) {
+      throw unprocessable("Approval requester must be an agent in the same company", {
+        code: "approval_requester_company_mismatch",
+        companyId,
+        requestedByAgentId: approvalInput.requestedByAgentId,
+      });
     }
+    // Fork: the requester check carries a typed error code for clients.
+    const requestedByAgentId = await resolveRequestedByAgentId(req, companyId, approvalInput.requestedByAgentId ?? null);
     const approval = await svc.create(companyId, {
       ...approvalInput,
       payload: normalizedPayload,
@@ -526,7 +522,7 @@ export function approvalRoutes(
       decidedByUserId: null,
       decidedAt: null,
       updatedAt: new Date(),
-    });
+    }, { strictMode: strictSecretsMode });
 
     if (uniqueIssueIds.length > 0) {
       await issueApprovalsSvc.linkManyForApproval(approval.id, uniqueIssueIds, {

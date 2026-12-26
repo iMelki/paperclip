@@ -18,7 +18,7 @@ import {
   toolConnections,
 } from "@paperclipai/db";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { toolAccessRoutes } from "../routes/tool-access.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { errorHandler } from "../middleware/index.js";
@@ -50,7 +50,7 @@ describeEmbeddedPostgres("removing a Paperclip-managed Google connection", () =>
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-google-removal-");
     db = createDb(tempDb.connectionString, { maxConnections: 4 });
     await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     vi.restoreAllMocks();

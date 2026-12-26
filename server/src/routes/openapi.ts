@@ -336,8 +336,8 @@ import {
   finalizeOAuthAccessSchema,
   finishToolAppSchema,
   reconnectToolAppSchema,
-  reviewToolConnectionCatalogSchema,
   startToolOAuthSchema,
+  reviewToolConnectionCatalogSchema,
   completeToolOAuthCodeSchema,
   updateToolConnectionSchema,
   putToolConnectionInstallsSchema,
@@ -1471,7 +1471,6 @@ const PUBLIC_OPERATIONS = new Set([
   "GET /api/invites/{token}/test-resolution",
   "POST /api/invites/{token}/accept",
   "POST /api/join-requests/{requestId}/claim-api-key",
-  "POST /api/plugins/{pluginId}/webhooks/{endpointKey}",
   "GET /mcp/gateways/{gatewayPublicId}",
   "POST /mcp/gateways/{gatewayPublicId}",
   "GET /api/tool-gateway/gateways/{gatewayId}/mcp",
@@ -1479,6 +1478,8 @@ const PUBLIC_OPERATIONS = new Set([
   // Outside clouds fetch a company's workload identity issuer anonymously (routes/workload-identity.ts).
   "GET /oidc/companies/{companyId}/.well-known/openid-configuration",
   "GET /oidc/companies/{companyId}/jwks.json",
+  // Fork-only operations (upstream sync 2026-12-24).
+  "POST /api/plugins/{pluginId}/webhooks/{endpointKey}",
 ]);
 
 const BOARD_ONLY_PREFIXES = [
@@ -1663,40 +1664,9 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "POST /api/issues/{id}/interactions/{interactionId}/accept",
   "POST /api/issues/{id}/interactions/{interactionId}/reject",
   "POST /api/issues/{id}/interactions/{interactionId}/respond",
-  "POST /api/issues/{id}/interactions/{interactionId}/withdraw",
-  "GET /api/companies/{companyId}/tools/gallery",
-  "GET /api/companies/{companyId}/tools/github/oauth/setup",
-  "POST /api/companies/{companyId}/tools/apps/connect",
-  "POST /api/companies/{companyId}/tools/apps/{connectionId}/finish",
-  "GET /api/companies/{companyId}/tools/apps/attention",
-  "GET /api/companies/{companyId}/tools/action-requests",
-  "GET /api/companies/{companyId}/tools/examples",
-  "POST /api/companies/{companyId}/tools/examples/{id}/install",
+  "POST /api/issues/{id}/interactions/{interactionId}/skip",
+  "POST /api/issues/{id}/stalled-review-decision",
   "POST /api/companies/{companyId}/tools/examples/{id}/smoke",
-  "GET /api/companies/{companyId}/tools/applications",
-  "POST /api/companies/{companyId}/tools/applications",
-  "PATCH /api/tool-applications/{applicationId}",
-  "DELETE /api/tool-applications/{applicationId}",
-  "GET /api/companies/{companyId}/tools/connections",
-  "POST /api/companies/{companyId}/tools/connections",
-  "POST /api/companies/{companyId}/tools/connections/{connectionId}/start-authorization",
-  "GET /api/tool-connections/{connectionId}",
-  "GET /api/tool-connections/{connectionId}/grants",
-  "POST /api/tool-connections/{connectionId}/grants/installations",
-  "DELETE /api/tool-connections/{connectionId}/grants/{grantId}",
-  "GET /api/tool-connections/{connectionId}/usage",
-  "PATCH /api/tool-connections/{connectionId}",
-  "DELETE /api/tool-connections/{connectionId}",
-  "POST /api/tool-connections/{connectionId}/health-check",
-  "POST /api/tool-connections/{connectionId}/reconnect",
-  "POST /api/tool-connections/{connectionId}/catalog/refresh",
-  "GET /api/tool-connections/{connectionId}/catalog",
-  "POST /api/companies/{companyId}/tools/connections/{connectionId}/catalog/review",
-  "GET /api/tool-connections/{connectionId}/activity",
-  "GET /api/tool-connections/{connectionId}/test-agents",
-  "POST /api/tool-connections/{connectionId}/test-calls",
-  "GET /api/tool-connections/{connectionId}/test-calls/{actionRequestId}",
-  "POST /api/agents/me/connections/{connectionId}/start-authorization",
   "POST /api/agents/me/connections/{connectionId}/token",
   "GET /api/tools/oauth/callback",
   "GET /api/tools/vercel-connect/callback",
@@ -1740,6 +1710,9 @@ const BOARD_ONLY_OPERATIONS = new Set([
   // Headless identity enrollment and policy configuration are board-only.
   "POST /api/companies/{companyId}/agents/connect",
   "PATCH /api/companies/{companyId}/agent-identity-policy",
+  // Fork-only operations (upstream sync 2026-12-24).
+  "GET /api/companies/{companyId}/tools/github/oauth/setup",
+  "POST /api/companies/{companyId}/tools/connections/{connectionId}/catalog/review",
 ]);
 
 const INSTANCE_ADMIN_OPERATIONS = new Set([
@@ -3033,15 +3006,6 @@ registry.registerPath({
 });
 
 registry.registerPath({
-  method: "get",
-  path: "/api/companies/{companyId}/agent-census",
-  tags: ["agents"],
-  summary: "List the board-only agent census for a company",
-  request: { params: z.object({ companyId: z.string() }) },
-  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
-});
-
-registry.registerPath({
   "x-paperclip-transport": "rest",
   "x-paperclip-connection-management": "connections:configure",
   method: "post",
@@ -4083,36 +4047,9 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
-  path: "/api/companies/{companyId}/coordination/tasks",
-  tags: ["coordination"],
-  summary: "List coordination tasks for a company",
-  request: { params: z.object({ companyId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/issues/{rootIssueId}/coordination",
-  tags: ["coordination"],
-  summary: "Get coordination details for a root issue",
-  request: { params: z.object({ rootIssueId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/issues/{rootIssueId}/coordination/v2",
-  tags: ["coordination"],
-  summary: "Get fail-closed coordination details for a root issue",
-  request: { params: z.object({ rootIssueId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/issues/{id}",
-  tags: ["issues"],
-  summary: "Get an issue",
+  path: "/api/agents/{id}",
+  tags: ["agents"],
+  summary: "Get an agent",
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
 });
@@ -8075,25 +8012,11 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
-  path: "/api/plugins/{pluginId}/logs",
-  tags: ["plugins"],
-  summary: "Get company-scoped plugin logs",
-  request: {
-    params: z.object({ pluginId: z.string() }),
-    query: z.object({
-      companyId: z.string(),
-      limit: z.coerce.number().int().min(1).max(500).optional(),
-      level: z.string().optional(),
-      since: z.string().optional(),
-    }),
-  },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-  },
+  path: "/api/instance/settings/experimental",
+  tags: ["instance"],
+  summary: "Get experimental instance settings",
+  description: `${EXPERIMENTAL_SETTINGS_PAGE} Agent Chat is always on for every person on every instance and needs no setup. enableAgentChat is a retired compatibility key: it always reads true and written values are ignored. If someone asks to enable Agent Chat, tell them it is already on, since they are using it now; do not send them to a settings toggle.`,
+  responses: { 200: r.ok(), 401: r.unauthorized },
 });
 
 registry.registerPath({
@@ -8157,44 +8080,11 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
-  path: "/api/plugins/{pluginId}/jobs/{jobId}/runs",
-  tags: ["plugins"],
-  summary: "List company-scoped runs for a plugin job",
-  request: {
-    params: z.object({ pluginId: z.string(), jobId: z.string() }),
-    query: z.object({
-      companyId: z.string(),
-      limit: z.coerce.number().int().min(1).max(500).optional(),
-    }),
-  },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    501: r.notImplemented,
-  },
-});
-
-registry.registerPath({
-  method: "patch",
-  path: "/api/plugins/{pluginId}/jobs/{jobId}",
-  tags: ["plugins"],
-  summary: "Set a plugin job's status (pause or resume)",
-  request: {
-    params: z.object({ pluginId: z.string(), jobId: z.string() }),
-    body: jsonBody(z.object({ status: z.enum(["active", "paused"]) }).strict()),
-  },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    422: r.unprocessable,
-    501: r.notImplemented,
-  },
+  path: "/api/instance/lifecycle",
+  tags: ["instance"],
+  summary:
+    "Read the Cloud-pinned primary company's lifecycle status and how many other companies are not archived; 404 when the instance is not Cloud-managed",
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
 
 registry.registerPath({
@@ -8228,140 +8118,6 @@ registry.registerPath({
     400: r.badRequest,
     401: r.unauthorized,
     403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-    501: r.notImplemented,
-    502: r.badGateway,
-  },
-});
-
-const trustedLoopbackHttpRuleSchema = z.object({
-  method: z.string(),
-  origin: z.string(),
-  pathnamePattern: z.string(),
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/trusted-loopback-http",
-  tags: ["plugins"],
-  summary: "Read host-owned trusted loopback HTTP policy",
-  request: {
-    params: z.object({ pluginId: z.string(), companyId: z.string() }),
-  },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "put",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/trusted-loopback-http",
-  tags: ["plugins"],
-  summary: "Replace host-owned trusted loopback HTTP policy",
-  request: {
-    params: z.object({ pluginId: z.string(), companyId: z.string() }),
-    body: jsonBody(z.object({ rules: z.array(trustedLoopbackHttpRuleSchema).max(100) })),
-  },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-  },
-});
-
-const githubBoardScheduleGrantParams = z.object({
-  pluginId: z.string().uuid(),
-  companyId: z.string().uuid(),
-  projectId: z.string().uuid(),
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/github-board/release-tasks",
-  tags: ["plugins"],
-  summary: "Release manual board-import tasks to stock GitHub repository sync (company owner or admin)",
-  request: {
-    params: z.object({ pluginId: z.string().uuid(), companyId: z.string().uuid() }),
-    body: jsonBody(z.object({
-      taskIds: z.array(z.string().uuid()).min(1).max(100).describe("Unique task ids; each is released in its own transaction."),
-      dryRun: z.boolean().optional().describe("Run every check and roll back; reports would_release."),
-    }).strict()),
-  },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant",
-  tags: ["plugins"],
-  summary: "Read a native GitHub board schedule grant",
-  request: { params: githubBoardScheduleGrantParams },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant",
-  tags: ["plugins"],
-  summary: "Create or replace a native GitHub board schedule grant",
-  request: {
-    params: githubBoardScheduleGrantParams,
-    body: jsonBody(z.object({
-      expectedRevision: z.number().int().nonnegative(),
-      jobId: z.string().uuid(),
-      enabled: z.boolean().optional(),
-      maxItems: z.number().int().min(1).max(20),
-      expiresAt: z.string().datetime().nullable().describe("Use null for revocable standing authorization; a timestamp must be within 24 hours."),
-    })),
-  },
-  responses: {
-    201: r.ok(),
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-    422: r.unprocessable,
-  },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant/inspect",
-  tags: ["plugins"],
-  summary: "Inspect native GitHub board grant consistency",
-  request: { params: githubBoardScheduleGrantParams },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant/reconcile",
-  tags: ["plugins"],
-  summary: "Reconcile conflicting board grant records to a revoked state",
-  request: { params: githubBoardScheduleGrantParams, body: jsonBody(z.object({
-    expectedLegacyRevision: z.number().int().nonnegative(),
-    expectedDurableRevision: z.number().int().nonnegative(),
-  }).strict()) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant/revoke",
-  tags: ["plugins"],
-  summary: "Revoke a native GitHub board schedule grant",
-  request: {
-    params: githubBoardScheduleGrantParams,
-    body: jsonBody(z.object({ expectedRevision: z.number().int().nonnegative() })),
-  },
-  responses: {
-    200: r.ok(),
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-    422: r.unprocessable,
   },
 });
 
@@ -8369,20 +8125,12 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
-  path: "/api/plugins/{pluginId}/dashboard",
-  tags: ["plugins"],
-  summary: "Get plugin dashboard data",
-  request: {
-    params: z.object({ pluginId: z.string() }),
-    query: z.object({ companyId: z.string() }),
-  },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-  },
+  path: "/api/companies/{companyId}/invites",
+  tags: ["access"],
+  summary: "List company invites",
+  description: "Users or agents holding users:invite in this company. Lists invite records; it never returns invite tokens.",
+  request: { params: z.object({ companyId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized },
 });
 
 registry.registerPath({
@@ -8532,47 +8280,21 @@ registry.registerPath({
 });
 
 registry.registerPath({
-  method: "post",
-  path: "/api/issues/{id}/github-project-mirror",
-  tags: ["issues"],
-  summary: "Read the GitHub Project fields of a linked GitHub issue (signed-in operator, read only)",
+  method: "patch",
+  path: "/api/companies/{companyId}/members/{memberId}/permissions",
+  tags: ["access"],
+  summary: "Update explicit company member permissions",
+  description: "User-only, even for agents holding users:manage_permissions. A person makes this change on the Members page at /<prefix>/company/settings/members (prefix = the company's issue prefix); link that page as a Markdown link.",
   request: {
-    params: z.object({ id: z.string() }),
-    body: jsonBody(z.object({ objectId: z.string().uuid(), projectNodeId: z.string().optional() })),
+    params: z.object({ companyId: z.string(), memberId: z.string() }),
+    body: jsonBody(updateMemberPermissionsSchema),
   },
-  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/issues/{id}/github-project-access",
-  tags: ["issues"],
-  summary: "List, register or revoke per-operator GitHub Project read access for a linked issue",
-  request: {
-    params: z.object({ id: z.string() }),
-    body: jsonBody(z.object({ objectId: z.string().uuid(), action: z.object({ op: z.enum(["list", "saved", "register", "revoke"]) }).passthrough() })),
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    404: r.notFound,
   },
-  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/projects/{id}/external-object-summary",
-  tags: ["projects"],
-  summary: "Get external object status summary for a project",
-  request: { params: z.object({ id: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
-// ─── Org chart images ─────────────────────────────────────────────────────────
-
-registry.registerPath({
-  method: "get",
-  path: "/api/companies/{companyId}/org.svg",
-  tags: ["companies"],
-  summary: "Get org chart as SVG",
-  request: { params: z.object({ companyId: z.string() }) },
-  responses: { 200: { description: "SVG image" }, 401: r.unauthorized },
 });
 
 registry.registerPath({
@@ -11174,9 +10896,23 @@ registry.registerPath({
   method: "get",
   path: "/api/plugins/{pluginId}/logs",
   tags: ["plugins"],
-  summary: "Get plugin logs",
-  request: { params: z.object({ pluginId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized },
+  summary: "Get company-scoped plugin logs",
+  request: {
+    params: z.object({ pluginId: z.string() }),
+    query: z.object({
+      companyId: z.string(),
+      limit: z.coerce.number().int().min(1).max(500).optional(),
+      level: z.string().optional(),
+      since: z.string().optional(),
+    }),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
 });
 
 registry.registerPath({
@@ -11247,9 +10983,22 @@ registry.registerPath({
   method: "get",
   path: "/api/plugins/{pluginId}/jobs/{jobId}/runs",
   tags: ["plugins"],
-  summary: "List runs for a plugin job",
-  request: { params: z.object({ pluginId: z.string(), jobId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized },
+  summary: "List company-scoped runs for a plugin job",
+  request: {
+    params: z.object({ pluginId: z.string(), jobId: z.string() }),
+    query: z.object({
+      companyId: z.string(),
+      limit: z.coerce.number().int().min(1).max(500).optional(),
+    }),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    501: r.notImplemented,
+  },
 });
 
 registry.registerPath({
@@ -11269,7 +11018,14 @@ registry.registerPath({
   request: {
     params: z.object({ pluginId: z.string(), endpointKey: z.string() }),
   },
-  responses: { 200: r.ok(), 401: r.unauthorized },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    404: r.notFound,
+    409: r.conflict,
+    501: r.notImplemented,
+    502: r.badGateway,
+  },
 });
 
 registry.registerPath({
@@ -11277,8 +11033,17 @@ registry.registerPath({
   path: "/api/plugins/{pluginId}/dashboard",
   tags: ["plugins"],
   summary: "Get plugin dashboard data",
-  request: { params: z.object({ pluginId: z.string() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized },
+  request: {
+    params: z.object({ pluginId: z.string() }),
+    query: z.object({ companyId: z.string() }),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
 });
 
 registry.registerPath({
@@ -13419,14 +13184,6 @@ registerCurrentRoute({
 });
 
 registerCurrentRoute({
-  method: "get",
-  path: "/api/companies/{companyId}/tools/github/oauth/setup",
-  tags: ["tool-access"],
-  summary: "Get GitHub OAuth app setup details (callback URL, registration URL, requested scopes)",
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
-});
-
-registerCurrentRoute({
   "x-paperclip-transport": "rest",
   "x-paperclip-connection-management": "connections:read",
   method: "get",
@@ -13767,25 +13524,6 @@ registerCurrentRoute({
   summary: "Get tool connection usage",
 });
 
-const toolConnectionInstallSnapshotResponseSchema = z.object({
-  connectionId: z.string().uuid(),
-  installs: z.array(z.object({
-    id: z.string().uuid(),
-    companyId: z.string().uuid(),
-    connectionId: z.string().uuid(),
-    targetType: z.enum(["company", "agent"]),
-    targetId: z.string(),
-    createdByAgentId: z.string().uuid().nullable(),
-    createdByUserId: z.string().nullable(),
-    createdAt: z.string(),
-  })),
-  accessMode: z.enum(["reachability_only", "extend_connection_access"]),
-  reachabilityOnly: z.boolean(),
-  installOwnedAccessBindingCount: z.number().int().nonnegative(),
-  nonInstallOwnedAppBindingCount: z.number().int().nonnegative(),
-  removedLegacyAccessBindingCount: z.number().int().nonnegative().optional(),
-});
-
 registerCurrentRoute({
   "x-paperclip-transport": "rest",
   "x-paperclip-connection-management": "connections:profiles",
@@ -13839,14 +13577,7 @@ registerCurrentRoute({
   method: "get",
   path: "/api/tool-connections/{connectionId}/installs",
   tags: ["tool-access"],
-  summary: "Read tool connection installs and their effective access mode",
-  responses: {
-    200: r.ok(toolConnectionInstallSnapshotResponseSchema),
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-  },
+  summary: "List tool connection installs",
 });
 
 registerCurrentRoute({
@@ -13857,15 +13588,6 @@ registerCurrentRoute({
   tags: ["tool-access"],
   summary: "Sync tool connection installs",
   body: putToolConnectionInstallsSchema,
-  responses: {
-    200: r.ok(toolConnectionInstallSnapshotResponseSchema),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-    422: r.unprocessable,
-  },
 });
 
 registerCurrentRoute({
@@ -14048,22 +13770,6 @@ registerCurrentRoute({
   tags: ["tool-access"],
   summary: "List a tool connection catalog",
   description: QUARANTINED_ACTION_REVIEW,
-});
-
-registerCurrentRoute({
-  method: "post",
-  path: "/api/companies/{companyId}/tools/connections/{connectionId}/catalog/review",
-  tags: ["tool-access"],
-  summary: "Review quarantined tool catalog entries with hash preconditions",
-  body: reviewToolConnectionCatalogSchema,
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-  },
 });
 
 registerCurrentRoute({
@@ -15299,6 +15005,242 @@ registerCurrentRoute({
   tags: ["ai-connections"], summary: "Submit the browser code for an owned local Claude sign-in",
   body: z.object({ browserCode: browserCodeSchema }),
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
+});
+
+// ---- Fork-only routes (upstream sync 2026-12-24) ----
+
+const githubBoardScheduleGrantParams = z.object({
+  pluginId: z.string().uuid(),
+  companyId: z.string().uuid(),
+  projectId: z.string().uuid(),
+});
+
+const trustedLoopbackHttpRuleSchema = z.object({
+  method: z.string(),
+  origin: z.string(),
+  pathnamePattern: z.string(),
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/agent-census",
+  tags: ["agents"],
+  summary: "List the board-only agent census for a company",
+  request: { params: z.object({ companyId: z.string() }) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/coordination/tasks",
+  tags: ["coordination"],
+  summary: "List coordination tasks for a company",
+  request: { params: z.object({ companyId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/issues/{rootIssueId}/coordination",
+  tags: ["coordination"],
+  summary: "Get coordination details for a root issue",
+  request: { params: z.object({ rootIssueId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/issues/{rootIssueId}/coordination/v2",
+  tags: ["coordination"],
+  summary: "Get fail-closed coordination details for a root issue",
+  request: { params: z.object({ rootIssueId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "patch",
+  path: "/api/plugins/{pluginId}/jobs/{jobId}",
+  tags: ["plugins"],
+  summary: "Set a plugin job's status (pause or resume)",
+  request: {
+    params: z.object({ pluginId: z.string(), jobId: z.string() }),
+    body: jsonBody(z.object({ status: z.enum(["active", "paused"]) }).strict()),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    422: r.unprocessable,
+    501: r.notImplemented,
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/trusted-loopback-http",
+  tags: ["plugins"],
+  summary: "Read host-owned trusted loopback HTTP policy",
+  request: {
+    params: z.object({ pluginId: z.string(), companyId: z.string() }),
+  },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "put",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/trusted-loopback-http",
+  tags: ["plugins"],
+  summary: "Replace host-owned trusted loopback HTTP policy",
+  request: {
+    params: z.object({ pluginId: z.string(), companyId: z.string() }),
+    body: jsonBody(z.object({ rules: z.array(trustedLoopbackHttpRuleSchema).max(100) })),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/github-board/release-tasks",
+  tags: ["plugins"],
+  summary: "Release manual board-import tasks to stock GitHub repository sync (company owner or admin)",
+  request: {
+    params: z.object({ pluginId: z.string().uuid(), companyId: z.string().uuid() }),
+    body: jsonBody(z.object({
+      taskIds: z.array(z.string().uuid()).min(1).max(100).describe("Unique task ids; each is released in its own transaction."),
+      dryRun: z.boolean().optional().describe("Run every check and roll back; reports would_release."),
+    }).strict()),
+  },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant",
+  tags: ["plugins"],
+  summary: "Read a native GitHub board schedule grant",
+  request: { params: githubBoardScheduleGrantParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant",
+  tags: ["plugins"],
+  summary: "Create or replace a native GitHub board schedule grant",
+  request: {
+    params: githubBoardScheduleGrantParams,
+    body: jsonBody(z.object({
+      expectedRevision: z.number().int().nonnegative(),
+      jobId: z.string().uuid(),
+      enabled: z.boolean().optional(),
+      maxItems: z.number().int().min(1).max(20),
+      expiresAt: z.string().datetime().nullable().describe("Use null for revocable standing authorization; a timestamp must be within 24 hours."),
+    })),
+  },
+  responses: {
+    201: r.ok(),
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    422: r.unprocessable,
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant/inspect",
+  tags: ["plugins"],
+  summary: "Inspect native GitHub board grant consistency",
+  request: { params: githubBoardScheduleGrantParams },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant/reconcile",
+  tags: ["plugins"],
+  summary: "Reconcile conflicting board grant records to a revoked state",
+  request: { params: githubBoardScheduleGrantParams, body: jsonBody(z.object({
+    expectedLegacyRevision: z.number().int().nonnegative(),
+    expectedDurableRevision: z.number().int().nonnegative(),
+  }).strict()) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/plugins/{pluginId}/companies/{companyId}/projects/{projectId}/github-board/schedule-grant/revoke",
+  tags: ["plugins"],
+  summary: "Revoke a native GitHub board schedule grant",
+  request: {
+    params: githubBoardScheduleGrantParams,
+    body: jsonBody(z.object({ expectedRevision: z.number().int().nonnegative() })),
+  },
+  responses: {
+    200: r.ok(),
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    422: r.unprocessable,
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/github-project-mirror",
+  tags: ["issues"],
+  summary: "Read the GitHub Project fields of a linked GitHub issue (signed-in operator, read only)",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: jsonBody(z.object({ objectId: z.string().uuid(), projectNodeId: z.string().optional() })),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/github-project-access",
+  tags: ["issues"],
+  summary: "List, register or revoke per-operator GitHub Project read access for a linked issue",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: jsonBody(z.object({ objectId: z.string().uuid(), action: z.object({ op: z.enum(["list", "saved", "register", "revoke"]) }).passthrough() })),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/tools/github/oauth/setup",
+  tags: ["tool-access"],
+  summary: "Get GitHub OAuth app setup details (callback URL, registration URL, requested scopes)",
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/tools/connections/{connectionId}/catalog/review",
+  tags: ["tool-access"],
+  summary: "Review quarantined tool catalog entries with hash preconditions",
+  body: reviewToolConnectionCatalogSchema,
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+  },
 });
 
 for (const [method, path, summary] of [

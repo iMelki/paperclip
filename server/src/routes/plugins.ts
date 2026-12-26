@@ -34,7 +34,7 @@ import { Router } from "express";
 import { registerGitHubProjectScheduleGrantRoutes } from "./plugin-github-project-schedule-grants.js";
 import { registerGitHubBoardImportReleaseRoutes } from "./plugin-github-board-import-release.js";
 import type { Request, Response } from "express";
-import { and, desc, eq, gte, inArray } from "drizzle-orm";
+import { and, desc, eq, gte } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -115,7 +115,6 @@ import {
   type PluginWebhookRateLimitOptions,
 } from "./plugin-webhook-rate-limit.js";
 
-import { pluginWebhookDeliveries } from "@paperclipai/db";
 /**
  * Floor: when the hosting operator hides the Plugins settings surface
  * (`instance.plugins` in PAPERCLIP_HIDDEN_SETTINGS), plugin lifecycle and
@@ -769,27 +768,6 @@ export function pluginRoutes(
       throw forbidden("Agent authentication required");
     }
     await issuesSvc.assertCheckoutOwner(issueId, req.actor.agentId, runId);
-  }
-
-  /**
-   * Company ids that bound tenant-attributed plugin reads.
-   *
-   * `plugin_logs`, `plugin_job_runs` and `plugin_webhook_deliveries` carry a
-   * `company_id` attribution (NULL for instance-scope rows). Instance
-   * administrators (and the local implicit board) keep the instance-wide view;
-   * every other board actor is restricted to its own companies, so a member of
-   * one company cannot read another company's operational rows.
-   *
-   * Returns `null` for the unscoped instance-wide view.
-   */
-  function pluginOperationalReadCompanyIds(req: Request): string[] | null {
-    if (req.actor.type !== "board") {
-      return [];
-    }
-    if (req.actor.source === "local_implicit" || req.actor.isInstanceAdmin) {
-      return null;
-    }
-    return req.actor.companyIds ?? [];
   }
 
   async function resolvePluginAuditCompanyIds(req: Request): Promise<string[]> {
@@ -2362,16 +2340,10 @@ export function pluginRoutes(
     const level = req.query.level as string | undefined;
     const since = req.query.since as string | undefined;
 
-    const companyIds = pluginOperationalReadCompanyIds(req);
-    if (companyIds && companyIds.length === 0) {
-      res.json([]);
-      return;
-    }
-
-    const conditions = [eq(pluginLogs.pluginId, plugin.id)];
-    if (companyIds) {
-      conditions.push(inArray(pluginLogs.companyId, companyIds));
-    }
+    const conditions = [
+      eq(pluginLogs.pluginId, plugin.id),
+      eq(pluginLogs.companyId, companyId),
+    ];
     if (level) {
       conditions.push(eq(pluginLogs.level, level));
     }
@@ -3189,20 +3161,16 @@ export function pluginRoutes(
       // Step 7: Persist delivery record only after the worker verifies and accepts it.
       const finishedAt = new Date();
       const durationMs = finishedAt.getTime() - startedAt.getTime();
-      const [delivery] = await db
-        .insert(pluginWebhookDeliveries)
-        .values({
-          pluginId: plugin.id,
-          companyId,
-          webhookKey: endpointKey,
-          status: "success",
-          payload: storedPayload,
-          headers: pluginWebhookJsonbValue(storedHeaders),
-          durationMs,
-          startedAt,
-          finishedAt,
-        })
-        .returning({ id: pluginWebhookDeliveries.id });
+      const delivery = await registry.createWebhookDelivery(plugin.id, endpointKey, companyId, {
+        payload: storedPayload,
+        headers: pluginWebhookJsonbValue(storedHeaders),
+        startedAt,
+      });
+      await registry.updateWebhookDelivery(delivery.id, {
+        status: "success",
+        durationMs,
+        finishedAt,
+      });
 
       res.status(200).json({
         deliveryId: delivery.id,
@@ -3229,6 +3197,58 @@ export function pluginRoutes(
         status: "failed",
         error: errorMessage,
       });
+    }
+  });
+
+  // ===========================================================================
+  // Company-scoped host-owned trusted loopback HTTP policy
+  // ===========================================================================
+
+  router.get("/plugins/:pluginId/companies/:companyId/trusted-loopback-http", async (req, res) => {
+    assertInstanceAdmin(req);
+    const { pluginId, companyId } = req.params;
+    assertCompanyAccess(req, companyId);
+
+    const plugin = await resolvePlugin(registry, pluginId);
+    if (!plugin) {
+      res.status(404).json({ error: "Plugin not found" });
+      return;
+    }
+
+    const settings = await registry.getCompanySettings(plugin.id, companyId);
+    const rules = getTrustedLoopbackHttpRules(settings?.settingsJson);
+    res.json({ pluginId: plugin.id, companyId, rules });
+  });
+
+  router.put("/plugins/:pluginId/companies/:companyId/trusted-loopback-http", async (req, res) => {
+    assertInstanceAdmin(req);
+    const { pluginId, companyId } = req.params;
+    assertCompanyAccess(req, companyId);
+
+    const plugin = await resolvePlugin(registry, pluginId);
+    if (!plugin) {
+      res.status(404).json({ error: "Plugin not found" });
+      return;
+    }
+
+    try {
+      const rules = parseTrustedLoopbackHttpRules(
+        (req.body as { rules?: unknown } | undefined)?.rules,
+      );
+      await registry.setCompanyTrustedLoopbackHttpRules(plugin.id, companyId, rules);
+      await logPluginMutationActivity(req, "plugin.trusted_loopback_http.updated", plugin.id, {
+        pluginId: plugin.id,
+        pluginKey: plugin.pluginKey,
+        companyId,
+        ruleCount: rules.length,
+      }, companyId);
+      res.json({ pluginId: plugin.id, companyId, rules });
+    } catch (error) {
+      if (error instanceof TrustedLoopbackHttpPolicyError) {
+        res.status(400).json({ code: error.code, error: error.message });
+        return;
+      }
+      throw error;
     }
   });
 
@@ -3413,8 +3433,6 @@ export function pluginRoutes(
       return;
     }
 
-    const companyIds = pluginOperationalReadCompanyIds(req);
-
     // --- Worker diagnostics ---
     let worker: {
       status: string;
@@ -3504,25 +3522,7 @@ export function pluginRoutes(
     }> = [];
 
     try {
-      const deliveryConditions = [eq(pluginWebhookDeliveries.pluginId, plugin.id)];
-      if (companyIds) {
-        deliveryConditions.push(inArray(pluginWebhookDeliveries.companyId, companyIds));
-      }
-      const deliveries = await db
-        .select({
-          id: pluginWebhookDeliveries.id,
-          webhookKey: pluginWebhookDeliveries.webhookKey,
-          status: pluginWebhookDeliveries.status,
-          durationMs: pluginWebhookDeliveries.durationMs,
-          error: pluginWebhookDeliveries.error,
-          startedAt: pluginWebhookDeliveries.startedAt,
-          finishedAt: pluginWebhookDeliveries.finishedAt,
-          createdAt: pluginWebhookDeliveries.createdAt,
-        })
-        .from(pluginWebhookDeliveries)
-        .where(and(...deliveryConditions))
-        .orderBy(desc(pluginWebhookDeliveries.createdAt))
-        .limit(10);
+      const deliveries = await registry.listWebhookDeliveries(plugin.id, companyId, 10);
 
       recentWebhookDeliveries = deliveries.map((d) => ({
         id: d.id,

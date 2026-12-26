@@ -5,11 +5,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, vi, type Mock } from "vites
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../../__tests__/helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "../../../__tests__/helpers/external-test-database.js";
 import { runningProcesses } from "../../../adapters/index.js";
-import { terminateLocalService } from "../../local-service-supervisor.js";
+import { terminateLocalService, type LocalServiceTerminationResult } from "../../local-service-supervisor.js";
 import { createHeartbeatRunState } from "../run-state.js";
 import { createHeartbeatRunPreparation } from "../run-preparation.js";
 import { createHeartbeatLifecycle, type HeartbeatLifecycleDependencies } from "../run-lifecycle.js";
 import type { HeartbeatRunControlDependencies } from "../run-control.js";
+const TERMINATED: LocalServiceTerminationResult = { pid: null, attempted: true, confirmedStopped: true, outcome: "terminated" };
 
 type TestCallbacks = HeartbeatRunControlDependencies & ReturnType<typeof createHeartbeatLifecycle> & {
   getRun: Mock<HeartbeatRunControlDependencies["getRun"]>;
@@ -85,7 +86,7 @@ export function setupRunControlDatabase(name: string, ready: (db: Db) => void) {
     await database?.cleanup();
   });
   beforeEach(async () => {
-    vi.mocked(terminateLocalService).mockReset().mockResolvedValue(undefined);
+    vi.mocked(terminateLocalService).mockReset().mockResolvedValue(TERMINATED);
     await db.execute(sql`truncate table companies restart identity cascade`);
   });
   afterEach(() => runningProcesses.clear());

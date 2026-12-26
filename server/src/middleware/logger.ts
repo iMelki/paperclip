@@ -5,8 +5,9 @@ import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Logger } from "pino";
-import { pinoHttp } from "pino-http";
+import { pinoHttp, type Options } from "pino-http";
 import { HTTP_LOG_REDACT_PATHS, redactCredentialHeaders } from "./http-log-redaction.js";
+import { hardenHttpLoggerOptions } from "./http-logger.js";
 import {
   isPrivateWebhookHttpRequest,
   isSecretSensitiveHttpRequest,
@@ -156,8 +157,11 @@ function abortedRequestMessage(req: IncomingMessage, res: ServerResponse) {
   return `${req.method} ${requestLogUrl(req)} — request aborted${res.headersSent ? " during response" : " before response"}`;
 }
 
-export function createHttpLogger(baseLogger: Logger) {
-  return pinoHttp({
+export function createHttpLogger(
+  baseLogger: Logger,
+  harden: (options: Options) => Options = (options) => options,
+) {
+  return pinoHttp(harden({
     logger: baseLogger,
     serializers: {
       req(req: Record<string, unknown> & { url?: unknown }) {
@@ -319,7 +323,7 @@ export function createHttpLogger(baseLogger: Logger) {
       }
       return {};
     },
-  });
+  }));
 }
 
-export const httpLogger = createHttpLogger(logger);
+export const httpLogger = createHttpLogger(logger, hardenHttpLoggerOptions);

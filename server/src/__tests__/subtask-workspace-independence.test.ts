@@ -15,6 +15,7 @@ import {
   projects,
 } from "@paperclipai/db";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -63,7 +64,7 @@ describeEmbeddedPostgres("subtasks never share an ancestor's execution workspace
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-subtask-workspace-");
     db = createDb(tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     await db.delete(activityLog);

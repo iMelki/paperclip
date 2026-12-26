@@ -135,12 +135,22 @@ export function approvalRecords(db: Db) {
       return rows[0] ?? null;
     },
 
-    create: (companyId: string, data: Omit<typeof approvals.$inferInsert, "companyId">) =>
-      writeApprovalChange(db, companyId, tx => tx
+    create: async (
+      companyId: string,
+      data: Omit<typeof approvals.$inferInsert, "companyId">,
+      options?: { strictMode?: boolean },
+    ) => {
+      // Fork: every hire_agent approval payload is prepared for persistence
+      // (secret normalization + permission boundary) at create time.
+      const payload = data.type === "hire_agent"
+        ? await prepareHirePayloadForPersistence(companyId, data.payload, options)
+        : data.payload;
+      return writeApprovalChange(db, companyId, tx => tx
         .insert(approvals)
-        .values({ ...data, companyId })
+        .values({ ...data, companyId, payload })
         .returning()
-        .then((rows) => rows[0])),
+        .then((rows) => rows[0]));
+    },
 
     // Cancel an open (pending/revision_requested) approval without a board
     // decision — e.g. when its paired agent is terminated during duplicate
@@ -231,7 +241,17 @@ export function approvalRecords(db: Db) {
         })
         .where(and(eq(approvals.id, id), eq(approvals.status, "revision_requested")))
         .returning()
-        .then((rows) => rows[0]), { approvalId: id });
+        .then((rows) => {
+          // Fork: a resubmit that lost the compare-and-set says so instead of returning nothing.
+          const updated = rows[0] ?? null;
+          if (!updated) {
+            throw unprocessable("Approval state changed before resubmission could be applied", {
+              code: "approval_resubmit_not_applied",
+              approvalId: id,
+            });
+          }
+          return updated;
+        }), { approvalId: id });
     },
 
     listComments: async (approvalId: string, options?: { companyId?: string }) => {

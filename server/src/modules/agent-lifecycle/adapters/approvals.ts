@@ -1,3 +1,4 @@
+import { isPausedAgentSetup } from "@paperclipai/shared";
 import { agentAppearanceSchema } from "@paperclipai/shared";
 import { approvals, type Db } from "@paperclipai/db";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
@@ -61,6 +62,11 @@ export function hireApprovalService(db: Db, effects: LifecycleEffects) {
             appearance: payload.appearance == null ? undefined : agentAppearanceSchema.parse(payload.appearance),
             role: String(payload.role ?? "general"),
             title: typeof payload.title === "string" ? payload.title : null,
+            // Fork: a standalone hire approval applies its complete reviewed snapshot.
+            ...(typeof payload.icon === "string" ? { icon: payload.icon } : {}),
+            ...(typeof payload.runtimeConfig === "object" && payload.runtimeConfig !== null
+              ? { runtimeConfig: payload.runtimeConfig as Record<string, unknown> } : {}),
+            ...(typeof payload.defaultEnvironmentId === "string" ? { defaultEnvironmentId: payload.defaultEnvironmentId } : {}),
             reportsTo: typeof payload.reportsTo === "string" ? payload.reportsTo : null,
             capabilities: typeof payload.capabilities === "string" ? payload.capabilities : null,
             adapterType: String(payload.adapterType ?? "process"),
@@ -76,12 +82,15 @@ export function hireApprovalService(db: Db, effects: LifecycleEffects) {
                 : null,
             status: "idle",
             spentMonthlyCents: 0,
-            permissions: undefined,
+            permissions: typeof payload.permissions === "object" && payload.permissions !== null
+              ? payload.permissions as Record<string, unknown> : undefined,
             lastHeartbeatAt: null,
           }, { runnerResolved: true, createdByUserId: approval!.requestedByAgentId ? null : approval!.requestedByUserId, responsibleUserId: approval!.requestedByUserId });
           agentId = created.id;
         }
-        if (approval && agentId && typeof payload.budgetMonthlyCents === "number" && payload.budgetMonthlyCents > 0) {
+        // Fork: a board paused setup approval never creates a spending policy.
+        const pausedSetup = isPausedAgentSetup(payload.metadata);
+        if (approval && agentId && !pausedSetup && typeof payload.budgetMonthlyCents === "number" && payload.budgetMonthlyCents > 0) {
           await effects.setAgentBudget(tx, publications, companyId, agentId, payload.budgetMonthlyCents, userId);
         }
       } else if (applied && agentId) {

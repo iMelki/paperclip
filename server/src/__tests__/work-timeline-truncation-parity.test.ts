@@ -20,6 +20,7 @@ import {
   issues,
 } from "@paperclipai/db";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -37,7 +38,7 @@ describeEmbeddedPostgres("work timeline truncation discovery and straddling pari
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-work-timeline-parity-");
     db = createDb(tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     await db.delete(activityLog);

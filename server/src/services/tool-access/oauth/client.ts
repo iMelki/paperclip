@@ -1,5 +1,5 @@
 import { HttpError, unprocessable } from "../../../errors.js";
-import { asRecord, originOf } from "./metadata.js";
+import { asRecord, normalizeOauthScopes, originOf } from "./metadata.js";
 import { normalizeOAuthProviderError, oauthProviderErrorMessage } from "./provider-errors.js";
 import type { OAuthProviderEndpoints, OAuthTokenEndpointAuthMethod, OAuthTransport } from "./types.js";
 import { oauthApplicationType } from "./client-metadata.js";
@@ -338,7 +338,7 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
      * assertion's `sub`, so no client_id or secret goes in the request.
      */
     clientAssertion?: string | null;
-  }) {
+  }): Promise<OAuthTokenExchangeResult> {
     const body = new URLSearchParams();
     if (input.grantType === "client_credentials") {
       body.set("grant_type", "client_credentials");
@@ -414,7 +414,10 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
     });
     const payload = (await response.json().catch(() => ({}))) as unknown;
     const record = asRecord(payload);
-    if (!response.ok || record.ok === false) {
+    // Fork (GitHub OAuth compatibility): GitHub reports token errors as JSON with HTTP 200,
+    // sometimes beside a coincident token. An `error` member is a failure at any status.
+    const reportsError = typeof record.error === "string" && record.error.trim().length > 0;
+    if (!response.ok || record.ok === false || reportsError) {
       const providerError = normalizeOAuthProviderError(record.error);
       const message = oauthProviderErrorMessage(
         providerError,
@@ -422,7 +425,10 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
       );
       if (
         input.grantType === "refresh_token" &&
-        providerError === "invalid_grant"
+        (providerError === "invalid_grant" ||
+          // Fork: GitHub reports an expired refresh token as `bad_refresh_token`.
+          // Compared against the raw code; the label in details stays upstream's allowlisted one.
+          (usesGitHubOAuthScopes(input.tokenUrl) && record.error === "bad_refresh_token"))
       ) {
         throw new HttpError(
           422,
@@ -441,7 +447,9 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
       });
     }
     const accessToken =
-      typeof record.access_token === "string" ? record.access_token : null;
+      typeof record.access_token === "string" && record.access_token.trim().length > 0
+        ? record.access_token
+        : null;
     if (!accessToken)
       throw new HttpError(
         502,
@@ -457,11 +465,31 @@ export function createOAuthClientProtocol({ fetchRemoteHttpUrl, assertOAuthEndpo
       refreshToken:
         typeof record.refresh_token === "string" ? record.refresh_token : null,
       expiresIn: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : null,
-      scope: typeof record.scope === "string" ? record.scope : null,
+      // Fork: GitHub returns granted scopes comma-separated ("repo,read:project");
+      // normalize them to the space-separated form every scope reader expects.
+      scope: typeof record.scope === "string"
+        ? (usesGitHubOAuthScopes(input.tokenUrl) ? normalizeOauthScopes(record.scope, true).join(" ") : record.scope)
+        : null,
       tokenType:
         typeof record.token_type === "string" ? record.token_type : "Bearer",
+      raw: record,
     };
   }
 
   return { requestOAuthClientRegistration, exchangeOAuthToken };
+}
+
+export type OAuthTokenExchangeResult = {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresIn: number | null;
+  scope: string | null;
+  tokenType: string;
+  /** Fork: the provider's own response, so a caller can read GitHub's original scope text. */
+  raw?: Record<string, unknown>;
+};
+
+/** Fork: GitHub's CSV scope dialect and refresh errors apply only to its exact token endpoint. */
+function usesGitHubOAuthScopes(tokenUrl: unknown): boolean {
+  return tokenUrl === "https://github.com/login/oauth/access_token";
 }

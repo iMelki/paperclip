@@ -1,3 +1,4 @@
+import { isPausedAgentSetup } from "@paperclipai/shared";
 import { preserveAgentInteractionPermissions } from "../../../lib/agent-interaction-permissions.js";
 import type { LifecycleEffects } from "./effects.js";
 import { randomUUID } from "node:crypto";
@@ -36,7 +37,10 @@ export function agentRecords(db: Db, effects: LifecycleEffects) {
         const pauseReason = options?.setupOnly ? "setup" : data.pauseReason;
         const [company] = await tx.select({ status: companies.status }).from(companies).where(eq(companies.id, companyId));
         const companyHolds = company?.status === "paused" ? ["company_paused"] : company?.status === "archived" ? ["company_archived"] : [];
-        const holds = [...(status === "paused" ? [pauseReason ?? "manual"] : []), ...companyHolds];
+        // Fork: a board paused setup that waits for approval carries its manual hold on the
+        // pending row, so approving it lands paused (inert) instead of starting the agent.
+        const holds = [...(status === "paused" ? [pauseReason ?? "manual"]
+          : status === "pending_approval" && pauseReason === "manual" ? ["manual"] : []), ...companyHolds];
         const prepareSetup = options?.setupOnly && !companyHolds.length && await effects.setupRequiresPreparation(txDb, companyId, prepared.defaultEnvironmentId, prepared);
         const keepsPreparation = setup !== undefined && status !== "pending_approval" && status !== "terminated" && !holds.length
           && (setup.lifecycleState === "preparing" || setup.lifecycleState === "verifying")
@@ -148,13 +152,16 @@ export function agentRecords(db: Db, effects: LifecycleEffects) {
         const patch = await effects.prepareHireApproval(txDb, existing, approvedPayload);
         const [company] = await tx.select({ status: companies.status }).from(companies).where(eq(companies.id, existing.companyId));
         const holds = existing.lifecycleHolds.filter(hold => hold !== "company_paused" && hold !== "company_archived");
+        // Fork: approving a board paused setup keeps it inert (paused, manual hold).
+        if ((isPausedAgentSetup(existing.metadata) || isPausedAgentSetup(asPayloadRecord(approvedPayload).metadata))
+          && !holds.includes("manual")) holds.unshift("manual");
         if (company?.status === "paused") holds.push("company_paused");
         if (company?.status === "archived") holds.push("company_archived");
         if(!holds.length)await effects.beforeConnectionEligibilityRestore?.(txDb,existing.companyId,existing.id);
         await effects.notifyWork(txDb);
         const updated = await tx
           .update(agents)
-          .set({ ...patch, status: "paused", lifecycleState: holds.length ? "pausing" : "preparing", lifecycleHolds: holds, pauseReason: holds[0] ?? null, lifecycleVersion: existing.lifecycleVersion + 1, lifecycleError: null, lifecycleOperation: sql`jsonb_build_object('id', ${randomUUID()}::text, 'hostComplete', false, 'completedPluginIds', '[]'::jsonb, 'attempts', 0, 'responsibleUserId', coalesce(nullif(${agents.lifecycleOperation}->'responsibleUserId', 'null'::jsonb), to_jsonb(${requestedByUserId ?? null}::text)))`, updatedAt: new Date() })
+          .set({ ...patch, status: "paused", lifecycleState: holds.length ? "pausing" : "preparing", lifecycleHolds: holds, pauseReason: holds[0] ?? null, ...(holds.length ? { pausedAt: existing.pausedAt ?? new Date() } : {}), lifecycleVersion: existing.lifecycleVersion + 1, lifecycleError: null, lifecycleOperation: sql`jsonb_build_object('id', ${randomUUID()}::text, 'hostComplete', false, 'completedPluginIds', '[]'::jsonb, 'attempts', 0, 'responsibleUserId', coalesce(nullif(${agents.lifecycleOperation}->'responsibleUserId', 'null'::jsonb), to_jsonb(${requestedByUserId ?? null}::text)))`, updatedAt: new Date() })
           .where(
             expectedCompanyId
               ? and(eq(agents.id, id), eq(agents.companyId, expectedCompanyId), eq(agents.status, "pending_approval"))
@@ -181,4 +188,8 @@ export function agentRecords(db: Db, effects: LifecycleEffects) {
     },
 
   };
+}
+
+function asPayloadRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

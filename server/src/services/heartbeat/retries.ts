@@ -76,6 +76,7 @@ import { logger } from "../../middleware/logger.js";
 import { parseObject } from "../../adapters/utils.js";
 import { logActivity } from "../activity-log.js";
 import { readContinuationAttempt } from "../recovery/index.js";
+import { ACPX_PROVIDER_QUOTA_ERROR_CODE, acpxProviderQuotaHeartbeatRetryNotBefore } from "../recovery/acpx-provider-quota.js";
 import { transientRetryWithinTaskCap } from "../recovery/task-automatic-attempts.js";
 import { withRecoveryContext } from "../recovery/status-only-context.js";
 import {
@@ -369,7 +370,13 @@ function readTransientRetryNotBeforeFromRun(
 
 export function readTransientRecoveryContractFromRun(
   run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode" | "resultJson">,
+  now = new Date(),
 ) {
+  if (run.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE) {
+    // No parsed reset: do not retry. A parsed reset is the earliest due time.
+    const retryNotBefore = acpxProviderQuotaHeartbeatRetryNotBefore(run, now);
+    return retryNotBefore ? { errorFamily: "provider_quota" as const, retryNotBefore } : null;
+  }
   const errorFamily = readHeartbeatRunErrorFamily(run);
   return errorFamily === "transient_upstream" ||
     errorFamily === "provider_quota"
@@ -751,7 +758,7 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
     const transientRecovery =
       (retryReason === BOUNDED_TRANSIENT_HEARTBEAT_RETRY_REASON
         || retryReason === INTERACTION_CONTINUATION_INFRA_RETRY_REASON && run.errorCode === REPOSITORY_CATALOG_UNAVAILABLE_CODE)
-        ? readTransientRecoveryContractFromRun(run)
+        ? readTransientRecoveryContractFromRun(run, now)
         : null;
     const codexTransientFallbackMode =
       agent.adapterType === "codex_local" && run.errorCode !== REPOSITORY_CATALOG_UNAVAILABLE_CODE &&

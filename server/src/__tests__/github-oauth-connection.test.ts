@@ -15,7 +15,8 @@ import { githubProjectAuthorizationDigest, githubProjectConsentDigest } from "..
 import { toolAccessRoutes } from "../routes/tool-access.js";
 import { errorHandler } from "../middleware/index.js";
 import { logger } from "../middleware/logger.js";
-import { createHttpLogger } from "../middleware/http-logger.js";
+import { hardenHttpLoggerOptions } from "../middleware/http-logger.js";
+import { createHttpLogger } from "../middleware/logger.js";
 import pino from "pino";
 import { githubOAuthToolDescriptors } from "../services/github-oauth-transport.js";
 import { BOARD_IMPORT_FIXTURE_SETUP_TIMEOUT_MS, startBoardImportFixtureDatabase } from "./helpers/board-import-fixture-db.js";
@@ -349,7 +350,7 @@ describe("native GitHub OAuth service and routes (mandatory private PostgreSQL)"
       resetTransport(); const fixture = await seed();
       const connected = await fixture.service.connectGalleryApp(fixture.companyId, { ...connectInput(fixture),
         configValues: { expectedGitHubLogin: USER.login, githubPrivateRepoAccess: optIn } }, fixture.actor);
-      expect(connected.connection.config.githubPrivateRepoAccess).toBe(false);
+      expect(connected.connection.config?.githubPrivateRepoAccess).toBe(false);
       const begun = await begin(fixture, connected.connectionId);
       expect(new URL(begun.started.authorizationUrl).searchParams.get("scope")).toBe("read:project public_repo");
     }
@@ -461,7 +462,7 @@ describe("native GitHub OAuth service and routes (mandatory private PostgreSQL)"
     const sink = pino({ level: "trace" }, { write: (line: string) => { lines.push(line); } });
     try {
       const fixture = await seed();
-      const app = express(); app.use(express.json()); app.use(createHttpLogger(sink));
+      const app = express(); app.use(express.json()); app.use(createHttpLogger(sink, hardenHttpLoggerOptions));
       app.use((req, _res, next) => { req.actor = routeActor(fixture); next(); });
       app.use("/api", toolAccessRoutes(db)); app.use(errorHandler);
       const connected = await request(app).post(`/api/companies/${fixture.companyId}/tools/apps/connect`).send(connectInput(fixture)).expect(201);

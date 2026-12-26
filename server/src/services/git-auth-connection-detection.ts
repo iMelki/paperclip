@@ -400,7 +400,7 @@ function didRecoverGitHubAuth(
       }
     }
     if (cmd.kind === "git" && cmd.subcommand === "push") {
-      // A successful `git push` already proved remote write auth; quiet or
+      // A successful push (read from a transcript; nothing pushes here) already proved remote write auth; quiet or
       // "Everything up-to-date" output may omit the remote URL, while non-GitHub
       // remote URLs are already excluded above.
       if (!failedRepoSlug || !succeededRepoSlug || succeededRepoSlug === failedRepoSlug) {

@@ -5811,7 +5811,8 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
               ? toolStalledMessage
               : compactionLoopTripped
                 ? compactionExhausted!.message
-                : formatTerminalSessionFailure(resultErrorMessage(terminal), failureDiagnostic);
+                // Fork: a typed session failure surfaces its own redacted title.
+                : terminalSessionFailureMessage ?? formatTerminalSessionFailure(resultErrorMessage(terminal), failureDiagnostic);
         const contextWindowExhausted = compactionLoopTripped
           || (!timedOut && !channelLost && !toolStalled && terminal.status === "failed"
             && Boolean(compactionGuard?.isExhaustedFailureMessage?.(errorMessage)));

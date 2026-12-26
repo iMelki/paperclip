@@ -820,6 +820,11 @@ export async function readMcpHttpResponse(
     return inspect(parse(data));
   };
   try {
+    // A single JSON body that declares more than the limit is refused before it is
+    // read; the finally block cancels the stream, so the server stops sending it.
+    if (!isStream && Number(response.headers.get("content-length")) > maxBytes) {
+      throw new McpHttpResponseError("too_large", "MCP response exceeded the size limit");
+    }
     while (true) {
       const { value, done } = await reader.read();
       bytes += value?.byteLength ?? 0;

@@ -8,7 +8,10 @@ vi.mock("../middleware/logger.js", () => {
   const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn(), child: () => logger };
   return { logger };
 });
-vi.mock("@paperclipai/plugin-sdk", () => ({ PLUGIN_RPC_ERROR_CODES: { TIMEOUT: -32003 } }));
+vi.mock("@paperclipai/plugin-sdk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@paperclipai/plugin-sdk")>()),
+  PLUGIN_RPC_ERROR_CODES: { TIMEOUT: -32003 },
+}));
 
 const job = { id: "job-synthetic", pluginId: "plugin-synthetic", jobKey: "sync.synthetic", status: "active",
   schedule: "* * * * *", nextRunAt: new Date("2026-10-23T00:00:00Z") };
@@ -45,7 +48,7 @@ function fixture(initialPlan?: PluginJobDispatchPlan) {
     // No manifest in this fixture declares the legacy `scope: "company"` fan-out.
     getJobDeclarationScope: vi.fn(async () => "instance" as const),
   };
-  const worker = { isRunning: vi.fn(() => true), getProactiveCompanyScopes: vi.fn(() => []), call: vi.fn(async (..._args: unknown[]) => undefined) };
+  const worker = { isRunning: vi.fn(() => true), getProactiveCompanyScopes: vi.fn(() => []), call: vi.fn(async (..._args: unknown[]): Promise<unknown> => undefined) };
   const resolve = vi.fn(async () => plan!);
   const scheduler = createPluginJobScheduler({ db: db as never, jobStore: store as never,
     workerManager: worker as never, jobTimeoutMs: 10000,

@@ -256,6 +256,7 @@ it("delivers two-notice batches via plugin (including host ctx.config.get) and f
           : undefined,
       isRunning: (id: string) => id === notifierPlugin.id,
       setProactiveCompanyScopes: vi.fn(),
+      getProactiveCompanyScopes: vi.fn(() => []),
       stopAll: vi.fn(),
       diagnostics: vi.fn(() => []),
       call: vi.fn(async (_pluginId: string, method: string, params: unknown) => {

@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { activityLog, companies, createDb } from "@paperclipai/db";
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -42,7 +43,7 @@ describeEmbeddedPostgres("activity log plugin event bridge", () => {
       clearPlugin: () => {},
       subscriptionCount: () => 0,
     } satisfies PluginEventBus);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   beforeEach(async () => {
     emitted.length = 0;

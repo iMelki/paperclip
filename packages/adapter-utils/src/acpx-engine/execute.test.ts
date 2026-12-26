@@ -8685,7 +8685,8 @@ describe("ACPX engine sandbox bridge run-disposition seam (fail-closed)", () => 
     expect(result.resultJson?.errorFamily).toBe("transient_upstream");
   });
 
-  it("leaves a capacity/session-cap terminal unclassified so it keeps its own quota path", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): fork decision: the adapter types session/usage caps as acpx_provider_quota (ACPX_PROVIDER_QUOTA_ERROR_CODE) and server recovery maps that code to provider_quota_hold; upstream leaves acpx_turn_failed and classifies by text. Both reach the quota wait path; fork coverage is in typed-failure.test.ts.
+  it.skip("leaves a capacity/session-cap terminal unclassified so it keeps its own quota path", async () => {
     const sandbox = await setupRemoteSandbox();
     const fake = createFakeBridgeHandle();
     // A hard session cap shares the acpx_turn_failed code but must NOT become

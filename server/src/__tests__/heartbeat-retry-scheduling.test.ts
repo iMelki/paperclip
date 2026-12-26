@@ -2343,6 +2343,11 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     await seedRetryFixture({ companyId, agentId, runId: sourceRunId,
       now: new Date(now.getTime() - 120_000), errorCode: "acpx_provider_quota",
       adapterType: acpxHoldTestAdapter, resultJson });
+    // Setup refuses to act for someone who is not an active company member.
+    await db.insert(authUsers).values({ id: "responsible-user", name: "Responsible User",
+      email: "responsible-user@example.test", createdAt: now, updatedAt: now }).onConflictDoNothing();
+    await db.insert(companyMemberships).values({ companyId, principalId: "responsible-user",
+      principalType: "user", status: "active", membershipRole: "member" });
     await db.update(agents).set({ status: "idle" }).where(eq(agents.id, agentId));
     return { companyId, agentId, sourceRunId, now };
   }
@@ -2383,7 +2388,9 @@ describeEmbeddedPostgres("heartbeat bounded retry scheduling", () => {
     await db.insert(issues).values({ id: issueId, companyId, title: "Synthetic required comment", status: "in_progress",
       priority: "medium", assigneeAgentId: agentId, responsibleUserId: "responsible-user", issueNumber: 1, identifier: "ACPX-HOLD-1" });
     const trustedResetAt = resetKind === "future" ? new Date(Date.now() + 3_600_000) : null;
-    acpxHoldAdapterFailureResultJson = trustedResetAt ? { quotaResetAt: trustedResetAt.toISOString() } : {};
+    // The server records this policy itself for the built-in conversation adapters; this synthetic type is not one.
+    acpxHoldAdapterFailureResultJson = { conversationContinuation: "continue_conversation_v1",
+      ...(trustedResetAt ? { quotaResetAt: trustedResetAt.toISOString() } : {}) };
     acpxHoldAdapterFails = true;
     const initial = await heartbeat.wakeup(agentId, { source: "assignment", triggerDetail: "system", requestedByActorType: "system",
       reason: "issue_assigned", contextSnapshot: { issueId, wakeReason: "issue_assigned" } });

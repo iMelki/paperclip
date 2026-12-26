@@ -152,7 +152,7 @@ export function adapterMismatchLabel(adapterType: string): string {
   return typeof label === "string" && label.trim() ? label : adapterType;
 }
 
-function AdapterMismatchWarning({
+export function AdapterMismatchWarning({
   requestedAdapterType,
   hiredAdapterType,
 }: {

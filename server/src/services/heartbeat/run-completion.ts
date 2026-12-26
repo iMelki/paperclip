@@ -62,6 +62,7 @@ import { McpOAuthError } from "../public-mcp/oauth.js";
 import { NON_RETRYABLE_PREFLIGHT_FAILURE_CODES, isHeartbeatRunTerminalStatus } from "./run-lifecycle.js";
 import { ChatControlRecoveryUnresolvedError } from "./queue.js";
 import { readTransientRecoveryContractFromRun, readHeartbeatRunErrorFamily, isTransientWorkspacePreparationCode } from "./retries.js";
+import { ACPX_PROVIDER_QUOTA_ERROR_CODE, readAcpxProviderQuotaAutomaticWakeHold } from "../recovery/acpx-provider-quota.js";
 import { isInteractionOwnedTransientSetupCode } from "../failed-preparation-retry.js";
 import { RemoteWorkspacePreparationTimeoutError, REMOTE_WORKSPACE_RESTORE_FAILED_CODE, findRemoteWorkspaceRestoreError, isRemoteWorkspaceGitAuthFailedError, isRemoteWorkspaceGitNetworkFailedError, isRemoteWorkspaceSandboxDiskFullError } from "../remote-workspace-transport.js";
 import { isPluginWorkspaceLifecycleChangedError, PLUGIN_WORKSPACE_LIFECYCLE_CHANGED_CODE } from "../plugin-workspace-lifecycle-error.js";
@@ -1039,6 +1040,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           (finalizedRun
             ? readHeartbeatRunErrorFamily(finalizedRun) === "provider_quota"
             : runErrorCode === "provider_quota") ||
+          (finalizedRun ? finalizedRun.errorCode : runErrorCode) === ACPX_PROVIDER_QUOTA_ERROR_CODE ||
           isWorkspaceSyncConflictFailure(adapterResult.errorMessage)),
       wasFirstHeartbeat: timerClaimWasFirstHeartbeat(run),
     });
@@ -1310,7 +1312,10 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       );
       const conversationSettled = await settleConversationTurn(db, livenessRun);
       await releaseIssueExecutionAndPromote(livenessRun, {
+        // Fork: release the lock normally, but never create a new automatic
+        // recovery wake while the dedicated provider quota is held.
         suppressImmediateRecovery: conversationSettled ||
+          readAcpxProviderQuotaAutomaticWakeHold(livenessRun) !== null ||
           readNonEmptyString(
             parseObject(livenessRun.contextSnapshot).goalControlRequestId,
           ) !== null ||

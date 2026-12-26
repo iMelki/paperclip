@@ -22,6 +22,22 @@ import { approvalService } from "../services/approvals.ts";
 import { redactHireApprovalConfigForPersistence } from "../services/hire-approval-payload.ts";
 import { REDACTED_EVENT_VALUE } from "../redaction.ts";
 import { paperclipRunnerSupportsPlatform } from "@paperclipai/shared";
+import { normalizeAgentPermissions } from "../lib/agent-permissions.js";
+/** Sync 2026-12-24: upstream removed agentService().create; tests insert the row directly. */
+async function insertTestAgent(
+  executor: ReturnType<typeof createDb>,
+  companyId: string,
+  data: Omit<typeof agents.$inferInsert, "companyId">,
+) {
+  const role = data.role ?? "general";
+  const [row] = await executor
+    .insert(agents)
+    .values({ ...data, companyId, role, adapterType: data.adapterType ?? "process",
+      permissions: normalizeAgentPermissions(data.permissions, { role }) })
+    .returning();
+  return row!;
+}
+
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -45,6 +61,17 @@ function pauseApprovalUpdateBeforeReturning(
 ) {
   return new Proxy(source, {
     get(target, property, receiver) {
+      // Upstream sync 2026-12-24: approval writes now run in a transaction that first
+      // locks the approval row, so a writer can no longer be held mid-UPDATE while another
+      // connection decides. The stale writer is held after its read and before its write
+      // transaction instead, which is the same stale-read race the compare-and-set guards.
+      if (property === "transaction") {
+        return async (...args: unknown[]) => {
+          reachedUpdate.resolve();
+          await releaseUpdate.promise;
+          return (target.transaction as (...a: unknown[]) => unknown)(...args);
+        };
+      }
       if (property !== "update") {
         const value = Reflect.get(target, property, receiver);
         return typeof value === "function" ? value.bind(target) : value;
@@ -167,9 +194,14 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
       metadata: { source: "hire-form" },
       status: "pending_approval",
       spentMonthlyCents: 0,
-      permissions: {},
+      // Upstream sync 2026-12-24: upstream's create default for {} now grants
+      // canCreateAgents; this fixture states the reviewed engineer permissions explicitly.
+      permissions: { canCreateAgents: false, canCreateSkills: true },
       lastHeartbeatAt: null,
-    });
+    // Upstream sync 2026-12-24: requestHire now resolves the agent runner unless the caller
+    // already did (routes pass runnerResolved). This fixture is a historical legacy-Codex hire
+    // with a custom command, which upstream's Paperclip Runner selection would refuse.
+    }, { runnerResolved: true });
     const approval = await approvalSvc.create(companyId, {
       type: "hire_agent",
       requestedByAgentId: null,
@@ -269,7 +301,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await insertTestAgent(db, companyId, {
       name: "Frozen Permissions",
       role: "engineer",
       adapterType: "process",
@@ -312,7 +344,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await insertTestAgent(db, companyId, {
       name: "Baseline Custodian",
       role: "engineer",
       adapterType: "codex_local",
@@ -377,8 +409,11 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     expect(JSON.stringify(resubmittedRow?.payload)).not.toContain("sk-persisted");
 
     await approvalSvc.approve(approval.id, "board-user", "Approve restored baseline");
+    // Upstream sync 2026-12-24: an approved hire now enters upstream's lifecycle as
+    // paused/preparing (activation to idle is asynchronous), as the sibling test asserts.
     await expect(agentSvc.getById(pending.id)).resolves.toMatchObject({
-      status: "idle",
+      status: "paused",
+      lifecycleState: "preparing",
       adapterConfig: {
         env: {
           EMPTY_API_KEY: { type: "plain", value: "" },
@@ -490,7 +525,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     let agentId = randomUUID();
     if (mode === "other-company") {
       const otherCompanyId = await seedCompany();
-      const otherAgent = await agentService(db).create(otherCompanyId, {
+      const otherAgent = await insertTestAgent(db, otherCompanyId, {
         name: "Other tenant pending",
         role: "engineer",
         adapterType: "codex_local",
@@ -502,7 +537,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
         permissions: {},
         lastHeartbeatAt: null,
       });
-      agentId = otherAgent.id;
+      agentId = otherAgent.id as typeof agentId;
     }
 
     await expect(
@@ -535,7 +570,7 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const companyId = await seedCompany();
     const agentSvc = agentService(db);
     const approvalSvc = approvalService(db);
-    const pending = await agentSvc.create(companyId, {
+    const pending = await insertTestAgent(db, companyId, {
       name: "Transactional Codex",
       role: "engineer",
       adapterType: "codex_local",

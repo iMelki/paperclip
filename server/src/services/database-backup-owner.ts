@@ -41,12 +41,16 @@ export function createDatabaseBackupOwner(options: {
       const retention = await options.getRetention();
       const verifyCheckpoint = trigger === "idle" || existsSync(idleBackupWakeMarker(options.backupDir));
 
+      // Fork opt-in (#125): PAPERCLIP_DB_BACKUP_PRESERVE_ALL=1 selects native pg_dump with no
+      // pruning and no JavaScript fallback. Default off keeps the retention-driven behaviour.
+      const preserveAllBackups = /^(1|true|yes|on)$/i.test(process.env.PAPERCLIP_DB_BACKUP_PRESERVE_ALL ?? "");
       const result = await runDatabaseBackup({
         connectionString: options.connectionString,
         backupDir: options.backupDir,
         retention,
         filenamePrefix: "paperclip",
         verifyBeforePrune: verifyCheckpoint ? verifyIdleDatabaseBackup : undefined,
+        ...(preserveAllBackups ? { backupEngine: "pg_dump" as const, preserveAll: true } : {}),
       });
       if (verifyCheckpoint) {
         if (trigger !== "idle") await clearIdleBackupWakeRequired(options.backupDir);

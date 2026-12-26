@@ -155,6 +155,7 @@ import {
   closeDedicatedDbConnections,
 } from "@paperclipai/db";
 import detectPort from "detect-port";
+import { resolveListenPort } from "./listen-port.js";
 import { createApp } from "./app.js";
 import { serverDatabaseClientOptions } from "./services/controller-process-identity.js";
 import { installRunIntakeStallWatch, stopRunIntakeStallWatch } from "./services/run-intake-stall-watch.js";
@@ -977,9 +978,10 @@ async function startServerWithDatabaseTeardown(
   }
 
   const requestedListenPort = config.port;
-  const listenPort = await detectPort({
+  const listenPort = await resolveListenPort({
     port: requestedListenPort,
-    hostname: config.host,
+    host: config.host,
+    strictPort: config.strictPort,
   });
   if (config.authBaseUrlMode === "explicit" && config.authPublicBaseUrl) {
     config.authPublicBaseUrl = rewriteLoopbackUrlPort(config.authPublicBaseUrl, listenPort);

@@ -1472,6 +1472,10 @@ export function createPluginWorkerHandle(
     }
     if (method === "performAction" && isRecord(params.actorContext)) {
       const companyId = readNonEmptyString(params.actorContext.companyId);
+      // Fork: an action whose route-level companyId disagrees with its
+      // authenticated actor company gets no scope at all.
+      const routeCompanyId = readNonEmptyString(params.companyId);
+      if (companyId && routeCompanyId && routeCompanyId !== companyId) return null;
       const agentId = params.actorContext.type === "agent" ? readNonEmptyString(params.actorContext.agentId) : null;
       const runId = readNonEmptyString(params.actorContext.runId);
       return companyId ? { companyId, ...(agentId ? { agentOrigin: { agentId, runId } } : {}) } : null;
@@ -1513,6 +1517,16 @@ export function createPluginWorkerHandle(
         }
       }
       return { companyId: directCompanyId };
+    }
+
+    // Fork: jobs are dispatched without a company envelope. Use the
+    // host-authorized configuration set only when it identifies exactly one
+    // company, matching webhook tenant resolution. Zero or several configured
+    // companies keep the unscoped path; company-scoped jobs get an explicit
+    // host-chosen companyId from the scheduler (handled above). Never select a
+    // tenant from worker-controlled settings.
+    if (method === "runJob" && proactiveCompanyScopes.size === 1) {
+      return { companyId: proactiveCompanyScopes.values().next().value! };
     }
 
     if (method === "onEvent" && isRecord(params.event)) {
@@ -3083,9 +3097,15 @@ export function createPluginWorkerHandle(
       (message as { paperclipInvocationId?: unknown }).paperclipInvocationId,
     );
     if (!invocationId) {
-      if (Array.from(activeInvocations.values()).some(entry => entry.scope.agentOrigin)) {
-        return { invalidInvocationScope: true };
-      }
+      // Fork: a headerless company call during any active or retained
+      // invocation is ambiguous on this shared worker pipe. Fail closed instead
+      // of letting a detached continuation shed its original company
+      // provenance and be reclassified as proactive. (Upstream fails closed
+      // only while an agent-origin invocation is active; this is a superset.)
+      const hasActiveInvocation = activeInvocations.size > 0 ||
+        retiredActionInvocations.size > 0 ||
+        Array.from(pendingRequests.values()).some((pending) => pending.invocationId);
+      if (hasActiveInvocation) return { invalidInvocationScope: true };
       // No host-issued invocation is being echoed. This is a genuinely
       // proactive worker→host call (timer/loop). If it references a company the
       // plugin is authorized to act on proactively, resolve it to that
@@ -3103,7 +3123,16 @@ export function createPluginWorkerHandle(
       return {};
     }
     const entry = activeInvocations.get(invocationId);
-    if (!entry) return { invalidInvocationScope: true };
+    if (!entry) {
+      // Fork: a successful non-blocking action can return before a detached
+      // continuation has completed. The host retains its original scope only
+      // for this brief, host-minted record; an unknown, failed, or expired id
+      // remains denied and can never be rebound from worker-controlled params.
+      const retired = retiredActionInvocations.get(invocationId);
+      return retired
+        ? { invocationScope: retired.scope, traceparent: retired.traceparent }
+        : { invalidInvocationScope: true };
+    }
     return { invocationScope: entry.scope, traceparent: entry.traceparent, providerSpanBudget:entry.providerSpanBudget };
   }
 
@@ -4233,7 +4262,9 @@ export function createPluginWorkerHandle(
                 appliedConfigs.set(scopeKey, { seq: configSequence, params: structuredClone(configParams) });
               }
             }
-            settle(resolve, response.result as HostToWorkerMethods[M][1]);
+            // Fork: a successful performAction retains its scope briefly for a
+            // detached continuation (RETIRED_ACTION_INVOCATION_GRACE_MS).
+            settle(resolve, response.result as HostToWorkerMethods[M][1], method === "performAction");
           } else if ("error" in response && response.error) {
             settle(reject, new JsonRpcCallError(sanitizeSensitiveRpcError(method, response.error)));
           } else {

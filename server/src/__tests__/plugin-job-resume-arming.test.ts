@@ -171,7 +171,8 @@ async function createApp(world: ReturnType<typeof makeWorld>) {
   return app;
 }
 
-describe.sequential("resume arms the schedule safely", { timeout: 30_000 }, () => {
+// Sequential by config (sequence.concurrent: false); vitest 5 has no describe.sequential.
+describe("resume arms the schedule safely", { timeout: 30_000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRegistry.getById.mockResolvedValue({

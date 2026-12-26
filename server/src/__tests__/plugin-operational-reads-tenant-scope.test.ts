@@ -15,6 +15,7 @@ import { errorHandler } from "../middleware/index.js";
 import { pluginRoutes } from "../routes/plugins.js";
 import { pluginJobStore } from "../services/plugin-job-store.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -164,7 +165,7 @@ describeEmbeddedPostgres("plugin operational reads are company-scoped", () => {
       { id: deliveryB, pluginId, companyId: companyB, webhookKey: "hook", status: "failed", error: "company B delivery error", payload: { who: "B" }, createdAt: new Date(base + 1_000) },
       { id: deliveryInstance, pluginId, companyId: null, webhookKey: "hook", status: "success", payload: { who: "instance" }, createdAt: new Date(base + 2_000) },
     ]);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     // Fixtures are seeded once for the suite; nothing mutates them.

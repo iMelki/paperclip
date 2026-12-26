@@ -344,7 +344,7 @@ describe("agent permission routes", () => {
     return { errorHandler, agentRoutes };
   });
 
-  function createApp(actor: Record<string, unknown>, dbOptions: { requireBoardApprovalForNewAgents?: boolean } = {}) {
+  function createApp(actor: Record<string, unknown>, dbOptions: RouteDbOptions = {}) {
     const { errorHandler, agentRoutes } = routeModules.value;
     const app = express();
     app.use(express.json());
@@ -355,7 +355,15 @@ describe("agent permission routes", () => {
       };
       next();
     });
-    app.use("/api", agentRoutes(createDbStub(dbOptions) as any));
+    // Fork census tests read the stub's recorded queries through app.locals.
+    const testDb = createDbStub(dbOptions);
+    app.locals.agentRouteTestDb = testDb;
+    app.use("/api", agentRoutes(testDb as any));
+    // Upstream sync 2026-12-24: building the router now starts upstream's provider-trace
+    // retention sweep (one db.select). That is router setup, not a census request, so the
+    // census assertions count only what requests select.
+    testDb.select.mockClear();
+    testDb.censusQueries.length = 0;
     app.use(errorHandler);
     return app;
   }
@@ -762,6 +770,7 @@ describe("agent permission routes", () => {
       pauseReason: "manual",
       metadata: { "paperclip.pausedSetup": true },
     });
+    mockAgentService.updateAndTransition.mockResolvedValue({ ...baseAgent, status: "idle" });
     const app = await createApp({
       type: "board",
       userId: "board-user",
@@ -778,8 +787,10 @@ describe("agent permission routes", () => {
     if (expected === 409) {
       expect(res.body.code).toBe("agent_paused_setup_unconfigured");
       expect(mockAgentService.update).not.toHaveBeenCalled();
+      expect(mockAgentService.updateAndTransition).not.toHaveBeenCalled();
     } else {
-      expect(mockAgentService.update).toHaveBeenCalledWith(agentId, expect.objectContaining({ status: "idle" }), expect.anything());
+      // Upstream sync 2026-12-24: a status change is now a lifecycle command (resume).
+      expect(mockAgentService.updateAndTransition).toHaveBeenCalledWith(agentId, "resume", expect.anything(), expect.anything());
     }
   });
 
@@ -796,6 +807,7 @@ describe("agent permission routes", () => {
       pauseReason: "manual",
       metadata: { "paperclip.pausedSetup": true },
     });
+    mockAgentService.updateAndTransition.mockResolvedValue({ ...baseAgent, status: "idle" });
     const app = await createApp({
       type: "board",
       userId: "board-user",
@@ -815,9 +827,11 @@ describe("agent permission routes", () => {
     } else {
       expect(res.body?.code).not.toBe("agent_paused_setup_unconfigured");
       expect(res.status, JSON.stringify(res.body)).toBe(200);
-      expect(mockAgentService.update).toHaveBeenCalledWith(
+      // Upstream sync 2026-12-24: the resume is a lifecycle command carrying the config patch.
+      expect(mockAgentService.updateAndTransition).toHaveBeenCalledWith(
         agentId,
-        expect.objectContaining({ status: "idle", adapterConfig: expect.objectContaining({ command: "echo" }) }),
+        "resume",
+        expect.objectContaining({ adapterConfig: expect.objectContaining({ command: "echo" }) }),
         expect.anything(),
       );
     }
@@ -3187,7 +3201,9 @@ describe("agent permission routes", () => {
     ["skills", { desiredSkills: ["fixture-skill"] }],
     ["execution environment", { defaultEnvironmentId: "33333333-3333-4333-8333-333333333333" }],
     ["configured adapter", { adapterType: "codex_local" }],
-    ["runtime extensions", { runtimeConfig: { modelProfiles: { cheap: { adapterConfig: {} } } } }],
+    // Upstream sync 2026-12-24: upstream's schema now rejects runtimeConfig.modelProfiles outright
+    // (400), so the runtime-extension probe uses an extension the schema still accepts.
+    ["runtime extensions", { runtimeConfig: { debug: { providerTrace: "raw" } } }],
     ["spending limits", { budgetMonthlyCents: 100 }],
   ];
 

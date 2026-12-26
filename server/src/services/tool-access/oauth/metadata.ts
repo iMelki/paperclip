@@ -1,5 +1,6 @@
 import type { OAuthConnectionSettings } from "./types.js";
 import { remoteEndpoint } from "../connection-methods.js";
+import { unprocessable } from "../../../errors.js";
 
 export function asRecord(value: unknown): Record<string, unknown> {
   if (value && typeof value === "object" && !Array.isArray(value))
@@ -127,7 +128,20 @@ export function oauthConfig(connection: Pick<OAuthConnectionSettings, "config">)
   return metadata;
 }
 
-export function normalizeOauthScopes(value: unknown): string[] {
+/**
+ * Fork: GitHub's CSV dialect is opt-in (`githubCsv`); a comma remains an opaque scope
+ * character for other providers, whose parsing is unchanged.
+ */
+export function normalizeOauthScopes(value: unknown, githubCsv = false): string[] {
+  if (githubCsv) {
+    const entries = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[, \t\r\n]+/) : [];
+    if (entries.some((item) => typeof item !== "string"
+      || (item.trim().length > 0 && /[^\x21-\x7e]|["\\,]/.test(item.replace(/^ +| +$/g, ""))))) {
+      throw unprocessable("GitHub OAuth scopes contain a malformed scope token", { code: "oauth_scope_invalid" });
+    }
+    return [...new Set((entries as string[]).filter((item) => item.trim().length > 0)
+      .map((item) => item.replace(/^ +| +$/g, "")))];
+  }
   if (Array.isArray(value))
     return value.filter(
       (item): item is string =>

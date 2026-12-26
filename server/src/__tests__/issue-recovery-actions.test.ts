@@ -1352,7 +1352,10 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       // reset carried in resultJson can say when the quota is over.
       error: "usage-limit exceeded - resets soon",
       errorCode: "acpx_provider_quota",
-      resultJson: { quotaResetAt: resetAt.toISOString() },
+      resultJson: {
+        quotaResetAt: resetAt.toISOString(),
+        executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
+      },
       startedAt: new Date(failedAt.getTime() - 60_000),
       finishedAt: failedAt,
       contextSnapshot: { issueId: sourceIssueId },

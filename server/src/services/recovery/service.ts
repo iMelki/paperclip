@@ -166,7 +166,13 @@ import { isBoardOwnedBudgetBlock } from "../budget-block-ownership.js";
 import { unadmittedChatWakeupCondition } from "../durable-chat-wakeup.js";
 import { issueRecoveryActionService, SOURCE_TERMINAL_RESOLUTION } from "../issue-recovery-actions.js";
 import { PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS } from "../system-recovery-state.js";
-import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "../provider-quota-reset.js";
+import {
+  isProviderQuotaActionRequired,
+  parseProviderQuotaClockReset,
+  parseScopedProviderQuotaClockReset,
+  PROVIDER_QUOTA_RESET_WINDOW_CHARS,
+  type ProviderQuotaResetScope,
+} from "../provider-quota-reset.js";
 import { hasUnverifiedNativeWorkspaceFinalizationOwner } from "../native-runtime/native-workspace-finalization-recovery-state.js";
 import {
   legacyExecutionNeedsReconciliationWithEvidence,
@@ -997,6 +1003,9 @@ export const ISSUE_TERMINAL_MIN_RUN_AGE_MS = 60_000;
 // never from the rest of the result (summaries and stdout can quote it).
 const PROVIDER_QUOTA_ERROR_RE =
   /(?:you(?:'|’)ve hit your (?:\w+ )?limit|usage limit(?: reached| exceeded)?|provider quota|quota (?:limit )?exceeded|model (?:is )?at capacity)/i;
+const CLAUDE_SESSION_LIMIT_RE = /you(?:'|’)ve hit your (?:usage|session) limit/i;
+// A calendar-dated reset ("resets Nov 12, 6pm (UTC)"), which the fork's clock-only reader does not handle.
+const DATED_RESET_RE = /\b(?:try again at|resets?(?:\s+(?:at|on))?)\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?\s+\d{1,2}/i;
 const CONFIGURATION_INCOMPLETE_ERROR_RE =
   /(?:model_not_found|model [^\n]{0,120} not found|missing (?:api )?(?:key|credentials?)|credentials? (?:are |is )?missing|no (?:api )?(?:key|credentials?) (?:was |were )?(?:found|configured|provided)|api key (?:is )?(?:not set|unavailable)|dot must be paired with a verified event subscription|dot(?:'|’)s event subscription expired)/i;
 
@@ -1010,7 +1019,9 @@ export function classifyAdapterFailureForRecovery(
   latestRun: Pick<
     NonNullable<LatestIssueRun>,
     "error" | "errorCode" | "resultJson"
-  >,
+  > &
+    // Fork: when the run failed anchors a clock-only reset (see parseScopedProviderQuotaClockReset).
+    Partial<Pick<NonNullable<LatestIssueRun>, "startedAt" | "createdAt" | "finishedAt">>,
   now = new Date(),
 ): AdapterFailureRecoveryClassification {
   if (isProviderQuotaActionRequired(latestRun, now)) return null;
@@ -1034,23 +1045,69 @@ export function classifyAdapterFailureForRecovery(
   // A refused exact resume keeps its interrupted attempt for operators in
   // `error` and `nativeExactResumeRefusal`. Recovery follows the refusal only.
   const { nativeExactResumeRefusal: _interruptedAttempt, ...currentResult } = resultJson;
-  const error = [
-    latestRun.errorCode ?? "",
-    currentRunFailureText(latestRun) ?? "",
-    JSON.stringify(currentResult),
-  ].join("\n");
+  const ownError = currentRunFailureText(latestRun);
+  const failedAt = latestRun.finishedAt ?? latestRun.startedAt ?? latestRun.createdAt ?? null;
+  // Fork: the ACP provider-quota code carries its own parsed reset. No reset is not
+  // permission to invent an automatic wake; an older generated backoff cannot become a
+  // trusted reset.
+  if (latestRun.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE) {
+    const followUp = classifyAcpxProviderQuotaFollowUp(latestRun, now);
+    if (!followUp.notBefore) return { kind: "provider_quota_hold" };
+    return {
+      kind: "provider_quota",
+      retryAt: followUp.notBefore.getTime() > now.getTime() ? followUp.notBefore : now,
+      parsedResetTime: true,
+    };
+  }
+  if (latestRun.errorCode === "acpx_turn_failed") {
+    // Fork: every failed ACP turn carries this code, so only Claude's own statement in the
+    // error or stop reason counts; transcript text elsewhere in the result must not park the
+    // issue in quota wait or mark it blocked.
+    const evidence = [ownError, currentResult.stopReason]
+      .filter((value): value is string => typeof value === "string")
+      .join("\n");
+    if (!CLAUDE_SESSION_LIMIT_RE.test(evidence)) return null;
+    return buildProviderQuotaClassification(resultJson, evidence, now, {
+      boundResetWindow: true,
+      failedAt,
+      acceptSessionLimit: true,
+    });
+  }
+  // Fork: only the run's own error counts, for the quota verdict and for the reset clock
+  // alike. The result JSON holds summaries, output and transcripts, where an agent can quote
+  // any wording ("usage limit reached", "resets 10:40pm", "try again at"); that text neither
+  // parks the run as a quota wait nor sets when it retries. The marker an adapter records
+  // after it judged provider error evidence itself (`errorFamily`) is trusted.
+  const ownErrorText = [latestRun.errorCode ?? "", ownError ?? ""].join("\n");
+  const error = [ownErrorText, JSON.stringify(currentResult)].join("\n");
   if (
     latestRun.errorCode === "configuration_incomplete" ||
     CONFIGURATION_INCOMPLETE_ERROR_RE.test(error)
   ) {
     return { kind: "configuration_incomplete" };
   }
+  const sessionLimitInOwnError = typeof ownError === "string" && CLAUDE_SESSION_LIMIT_RE.test(ownError);
   if (
     latestRun.errorCode !== "provider_quota" &&
-    !PROVIDER_QUOTA_ERROR_RE.test(error)
-  )
+    currentResult.errorFamily !== "provider_quota" &&
+    !PROVIDER_QUOTA_ERROR_RE.test(ownErrorText) &&
+    !sessionLimitInOwnError
+  ) {
     return null;
+  }
+  return buildProviderQuotaClassification(resultJson, ownErrorText, now, {
+    failedAt,
+    acceptSessionLimit: sessionLimitInOwnError,
+  });
+}
 
+function buildProviderQuotaClassification(
+  resultJson: Record<string, unknown>,
+  // Trusted evidence only: the run's own error (and stop reason on the ACP path).
+  error: string,
+  now: Date,
+  options: { boundResetWindow?: boolean; failedAt?: Date | null; acceptSessionLimit?: boolean } = {},
+): AdapterFailureRecoveryClassification {
   const persistedRetryAt =
     readNonEmptyString(resultJson.retryNotBefore) ??
     readNonEmptyString(resultJson.transientRetryNotBefore) ??
@@ -1070,14 +1127,38 @@ export function classifyAdapterFailureForRecovery(
     };
   }
 
-  const parsedClockReset = parseProviderQuotaClockReset(error, now);
+  const genericMatch = PROVIDER_QUOTA_ERROR_RE.exec(error);
+  const sessionMatch = options.acceptSessionLimit ? CLAUDE_SESSION_LIMIT_RE.exec(error) : null;
+  const quotaMatch = genericMatch && sessionMatch
+    ? (sessionMatch.index < genericMatch.index ? sessionMatch : genericMatch)
+    : (genericMatch ?? sessionMatch);
+  // The ACP path only reads a clock that sits right after Claude's statement: its evidence
+  // joins several fields, so a clock far from it belongs to something else. Other adapters
+  // (for example Codex's "...or try again at 3:42 PM") put `try again at` after long upgrade
+  // text, so it is read anywhere; `resets` is only trusted next to the quota statement.
+  const scope: ProviderQuotaResetScope | undefined = quotaMatch
+    ? {
+      start: quotaMatch.index,
+      end: quotaMatch.index + quotaMatch[0].length + PROVIDER_QUOTA_RESET_WINDOW_CHARS,
+      acp: options.boundResetWindow === true,
+    }
+    : undefined;
+  const parsedClockReset = parseScopedProviderQuotaClockReset(error, now, scope, options.failedAt);
   if (parsedClockReset) {
-    return {
-      kind: "provider_quota",
-      // A calendar reset read after it passed has released the wait.
-      retryAt: parsedClockReset > now ? parsedClockReset : now,
-      parsedResetTime: true,
-    };
+    return { kind: "provider_quota", retryAt: parsedClockReset, parsedResetTime: true };
+  }
+  // Upstream's calendar-dated weekly resets ("resets Nov 12, 6pm (UTC)"), read only inside
+  // the span next to the quota statement. A date read after it passed has released the wait.
+  const scopedText = scope ? error.slice(scope.start, scope.end) : "";
+  if (scope && DATED_RESET_RE.test(scopedText)) {
+    const datedReset = parseProviderQuotaClockReset(scopedText, now);
+    if (datedReset) {
+      return {
+        kind: "provider_quota",
+        retryAt: datedReset > now ? datedReset : now,
+        parsedResetTime: true,
+      };
+    }
   }
   return {
     kind: "provider_quota",
@@ -5113,7 +5194,12 @@ export function recoveryService(
             providerQuotaRetryNotBefore: classification.retryAt.toISOString(),
           }
         : { errorFamily: "configuration_incomplete" };
-    const errorCode = isClaudeCodeVersionFailure(latestRun) ? latestRun.errorCode : classification.kind;
+    // Fork: the dedicated ACPX code carries the parsed provider reset (`quotaResetAt`)
+    // that later sweeps read, so it stays on the run. The recovery family is
+    // recorded separately in `errorFamily` and `recoveryClassification`.
+    const keepsErrorCode = isClaudeCodeVersionFailure(latestRun)
+      || (latestRun.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE && classification.kind === "provider_quota");
+    const errorCode = keepsErrorCode ? latestRun.errorCode : classification.kind;
 
     return {
       ...latestRun,
@@ -5694,7 +5780,17 @@ export function recoveryService(
         result.operatorCancelExempted += 1;
         continue;
       }
+      const recoveryNow = new Date();
+      // Fork: an ACPX quota failure without a trusted reset holds the task as it is.
+      // Nothing is replayed, so there is no outcome to reconcile either.
+      const quotaFailureRun = executionRecoverySource ?? (
+        isStrandedIssueRecoveryIssue(issue) && latestRun?.agentId === agentId ? latestRun : null
+      );
+      const providerQuotaHeld = quotaFailureRun !== null
+        && isUnsuccessfulTerminalIssueRun(quotaFailureRun)
+        && classifyAdapterFailureForRecovery(quotaFailureRun, recoveryNow)?.kind === "provider_quota_hold";
       if (
+        !providerQuotaHeld &&
         executionRecoverySource &&
         executionRecoverySource.agentId === agentId &&
         ["failed", "timed_out", "interrupted", "cancelled"].includes(
@@ -5809,7 +5905,12 @@ export function recoveryService(
         result.skipped += 1;
         continue;
       }
-      const recoveryNow = new Date();
+      // Unknown quota alone must not escalate an already-created recovery
+      // issue. Separate org and budget safety checks above remain effective.
+      if (providerQuotaHeld) {
+        result.skipped += 1;
+        continue;
+      }
       const providerQuotaMonitorRun =
         issue.status === "in_review"
           ? participantLatestRunForRecovery

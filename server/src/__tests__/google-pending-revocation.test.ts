@@ -16,7 +16,7 @@ import {
   userSecretDefinitions,
 } from "@paperclipai/db";
 import { and, eq, sql } from "drizzle-orm";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import {
   connectManagedGmail as connectManagedGmailFixture,
   deleteManagedGoogleTestRows,
@@ -57,7 +57,7 @@ describeEmbeddedPostgres("retrying an unconfirmed Google access removal", () => 
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-google-retry-");
     db = createDb(tempDb.connectionString, { maxConnections: 4 });
     await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     vi.restoreAllMocks();

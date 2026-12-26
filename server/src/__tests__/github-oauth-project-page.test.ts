@@ -69,7 +69,7 @@ describe("fixed server-owned GitHub Project page reader", () => {
     await expect(readGitHubOAuthProjectPage(page, headers, fetch)).rejects.toThrow(/^github_project_/);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
-  it.each([
+  it.each<ResponseInit>([
     { status: 401 }, { status: 403 }, { status: 302, headers: { location: "https://evil.test" } },
     { headers: { "Content-Type": "text/html" } },
     { headers: { "Content-Type": "application/json", "content-length": "1000001" } },

@@ -16,7 +16,12 @@ function defaultPermissionsForRole(role: string): NormalizedAgentPermissions {
 }
 
 function normalizeAgentPermissions(permissions: unknown, role: string): NormalizedAgentPermissions {
-  return normalizeStoredAgentPermissions(permissions, { context: "stored", role: role.trim().toLowerCase() });
+  const normalized = normalizeStoredAgentPermissions(permissions, { context: "stored", role: role.trim().toLowerCase() });
+  // A hire snapshot may only narrow role defaults: an explicit board-visible false
+  // stays false (upstream reads an unrecorded CEO false on a stored row as true).
+  const record = permissions !== null && typeof permissions === "object" && !Array.isArray(permissions)
+    ? permissions as Record<string, unknown> : null;
+  return record?.canCreateAgents === false ? { ...normalized, canCreateAgents: false } : normalized;
 }
 
 const APPROVED_AGENT_PATCH_FIELDS = [
@@ -395,4 +400,10 @@ function assertHireApprovalPayloadIsRestorable(
   pendingAgent: Record<string, unknown>,
 ): void {
   restoreHireApprovalPayloadFromPendingAgent(payload, pendingAgent);
+}
+
+/** True when any applied field of a persisted hire approval payload still holds a redaction marker. */
+export function hireApprovalPayloadHasRedactedMarker(payload: Record<string, unknown>): boolean {
+  return APPROVED_AGENT_PATCH_FIELDS.some((field) =>
+    Object.prototype.hasOwnProperty.call(payload, field) && containsRedactedMarker(payload[field]));
 }

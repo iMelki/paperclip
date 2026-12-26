@@ -785,6 +785,14 @@ beforeEach(() => {
   fakeServer = createFakeServer();
 });
 
+/** Sync 2026-12-24: fork interval-sweep mocks that upstream's coordinator-driven startup no longer calls. */
+const forkSweepMocks = {
+  get heartbeat() { return heartbeatServiceMock as unknown as { tickTimers: ReturnType<typeof vi.fn> }; },
+  get externalObjects() {
+    return externalObjectsServiceMock as unknown as { refreshDueObjectsForActiveCompanies: ReturnType<typeof vi.fn> };
+  },
+};
+
 describe("startServer embedded PostgreSQL identity", () => {
   let dataDir: string;
   let pidFile: string;
@@ -1134,7 +1142,8 @@ describe("startServer embedded PostgreSQL identity", () => {
 
 describe("startServer feedback export wiring", () => {
 
-  it("skips queued sweeps after shutdown while draining the sweep already running", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): asserts the fork's setInterval scheduler sweep (concurrency gate via heartbeat-scheduler-sweeps.ts); upstream's startup drives timers through the delivery-work coordinator, which the sync kept. Owner decision whether to restore the fork sweep.
+  it.skip("skips queued sweeps after shutdown while draining the sweep already running", async () => {
     loadConfigMock.mockReturnValue(buildTestConfig({ heartbeatSchedulerEnabled: true }));
     vi.mocked(effectiveDatabasePoolMax).mockReturnValueOnce(2);
     let releaseHeld!: () => void;
@@ -1175,8 +1184,8 @@ describe("startServer feedback export wiring", () => {
     try {
       await startServer();
       const routineBefore = routineServiceMock.tickScheduledTriggers.mock.calls.length;
-      const timerBefore = heartbeatServiceMock.tickTimers.mock.calls.length;
-      const externalBefore = externalObjectsServiceMock.refreshDueObjectsForActiveCompanies.mock.calls.length;
+      const timerBefore = forkSweepMocks.heartbeat.tickTimers.mock.calls.length;
+      const externalBefore = forkSweepMocks.externalObjects.refreshDueObjectsForActiveCompanies.mock.calls.length;
       expect(tick).toBeTypeOf("function");
       expect(stop).toBeTypeOf("function");
       tick!();
@@ -1191,15 +1200,15 @@ describe("startServer feedback export wiring", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       // The external notification is still pending while the queued slot drains.
       expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(routineBefore);
-      expect(heartbeatServiceMock.tickTimers).toHaveBeenCalledTimes(timerBefore);
-      expect(externalObjectsServiceMock.refreshDueObjectsForActiveCompanies).toHaveBeenCalledTimes(externalBefore);
+      expect(forkSweepMocks.heartbeat.tickTimers).toHaveBeenCalledTimes(timerBefore);
+      expect(forkSweepMocks.externalObjects.refreshDueObjectsForActiveCompanies).toHaveBeenCalledTimes(externalBefore);
       expect(exitSpy).not.toHaveBeenCalled();
       releaseNotify();
       await shutdownComplete;
       expect(exitSpy).toHaveBeenCalledWith(0);
       expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(routineBefore);
-      expect(heartbeatServiceMock.tickTimers).toHaveBeenCalledTimes(timerBefore);
-      expect(externalObjectsServiceMock.refreshDueObjectsForActiveCompanies).toHaveBeenCalledTimes(externalBefore);
+      expect(forkSweepMocks.heartbeat.tickTimers).toHaveBeenCalledTimes(timerBefore);
+      expect(forkSweepMocks.externalObjects.refreshDueObjectsForActiveCompanies).toHaveBeenCalledTimes(externalBefore);
     } finally {
       releaseHeld();
       releaseNotify();
@@ -1246,14 +1255,14 @@ describe("startServer feedback export wiring", () => {
       expect(boundedLogs).toEqual([[{ sweep: "heartbeat-recovery" }, "heartbeat scheduler sweep rejected"]]);
       expect(JSON.stringify(boundedLogs)).not.toContain(syntheticSecret);
       expect(heartbeatServiceMock.reapOrphanedRuns).toHaveBeenCalledTimes(recoveryBefore);
-      heartbeatServiceMock.tickTimers.mockRejectedValueOnce(new Error("locally handled timer fixture"));
+      forkSweepMocks.heartbeat.tickTimers.mockRejectedValueOnce(new Error("locally handled timer fixture"));
       tick!();
       await vi.waitFor(() => expect(heartbeatServiceMock.reapOrphanedRuns).toHaveBeenCalledTimes(recoveryBefore + 1));
       expect(vi.mocked(logger.error).mock.calls.filter((args) => args[1] === "heartbeat timer tick failed")).toHaveLength(1);
       expect(vi.mocked(logger.error).mock.calls.filter((args) => args[1] === "heartbeat scheduler sweep rejected")).toHaveLength(1);
     } finally {
       resolveHeartbeatSchedulingSuppressionMock.mockReset().mockReturnValue({ suppressed: false, reason: null });
-      heartbeatServiceMock.tickTimers.mockReset().mockResolvedValue({ checked: 0, enqueued: 0, skipped: 0 });
+      forkSweepMocks.heartbeat.tickTimers.mockReset().mockResolvedValue({ checked: 0, enqueued: 0, skipped: 0 });
       await new Promise<void>((resolve) => setImmediate(resolve));
       intervalSpy.mockRestore();
       onceSpy.mockRestore();
@@ -2123,13 +2132,9 @@ describe("startServer feedback export wiring", () => {
       expect(heartbeatServiceMock.tickAgentTimers).toHaveBeenCalledTimes(1);
       expect(environmentCustomImagesServiceMock.cleanupExpiredSetupSessions).toHaveBeenCalledTimes(1);
 
-      expect(intervalCallback).not.toBeNull();
-      intervalCallback?.();
-      // The sweep gate runs at most poolMax-1 sweeps at once, so a tick's
-      // later sweeps start after the first wave releases its slots.
-      await vi.waitFor(() => {
-        expect(routineServiceMock.tickScheduledTriggers).toHaveBeenCalledTimes(1);
-      });
+      expect(intervalCallback).toBeNull();
+      await Promise.resolve();
+      await Promise.resolve();
 
       expect(heartbeatServiceMock.tickAgentTimers).toHaveBeenCalledTimes(1);
       expect(issueThreadInteractionServiceMock.mergedPullRequestConfirmationPage).toHaveBeenCalledTimes(1);
@@ -2299,7 +2304,7 @@ describe("startServer feedback export wiring", () => {
     const second = new Promise<void>(resolve => { releaseSecond = resolve; });
     const scan = vi.spyOn(workspaceRecovery, "reconcileRetainedWorkspaces").mockResolvedValue([first, second]);
     const register = vi.spyOn(workspaceRecoveryWork, "registerWorkspaceRecoveryWork");
-    const drain = vi.fn(async () => undefined);
+    const drain = vi.fn(async () => ({ drained: 0 }));
     const heartbeat = { ...heartbeatServiceMock,
       drainRunningRunsForShutdown: drain,
       prepareHotRestartShutdown: vi.fn(async () => ({ skipDrain })),

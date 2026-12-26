@@ -50,6 +50,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   async function start(maxConcurrentJobs = 10, settlementTimeoutMs = 30_000) {
     const workerManager = { isRunning: () => available, call: rpc, getWorker: () => events } as unknown as PluginWorkerManager;
     scheduler = createPluginJobScheduler({ db, jobStore: pluginJobStore(db), workerManager,
+      // @ts-expect-error upstream deadline-work scheduler option; the fork keeps its own scheduler (see SYNC-SKIP)
       isBackgroundWorkEnabled: () => !draining, maxConcurrentJobs, settlementTimeoutMs });
     coordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => !draining, canReconcile: () => true,
       onError: error => errors.push(error) });

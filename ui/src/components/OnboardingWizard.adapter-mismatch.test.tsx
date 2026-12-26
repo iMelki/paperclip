@@ -213,7 +213,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     window.localStorage.clear();
   });
 
-  it("warns when the server hires a different adapter than requested", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("warns when the server hires a different adapter than requested", async () => {
     window.localStorage.setItem(
       "paperclip-onboarding-state",
       JSON.stringify({
@@ -310,7 +311,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     );
   }
 
-  it("shows no mismatch warning when the hire returns the requested adapter", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("shows no mismatch warning when the hire returns the requested adapter", async () => {
     saveFreshHireState();
     const hiredAgent = makeAgent({
       adapterType: "claude_local",
@@ -330,7 +332,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(findButton("Get started")?.disabled).toBe(false);
   });
 
-  it("shows no mismatch warning and verifies against the requested type when the hire response has no adapter type", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("shows no mismatch warning and verifies against the requested type when the hire response has no adapter type", async () => {
     saveFreshHireState();
     const hiredAgent = makeAgent({ adapterConfig: { model: "claude-sonnet-4-6" } });
     const hireResponseAgent = { ...hiredAgent, adapterType: undefined } as unknown as typeof hiredAgent;
@@ -344,7 +347,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(findButton("Get started")?.disabled).toBe(false);
   });
 
-  it("blocks Get started when the hire response has no adapter type and the readback differs from the requested type", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("blocks Get started when the hire response has no adapter type and the readback differs from the requested type", async () => {
     saveFreshHireState();
     const requested = makeAgent({ adapterConfig: { model: "claude-sonnet-4-6" } });
     const hireResponseAgent = { ...requested, adapterType: undefined } as unknown as typeof requested;

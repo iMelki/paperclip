@@ -629,7 +629,8 @@ describe("automatic tailscale_https default for managed worktree runtimes", () =
  * the range while the listener is held; the server vitest config already runs
  * files one at a time (pool forks, maxWorkers 1, sequence.concurrent false).
  */
-describe.sequential("real-port allocation skips a held loopback port", () => {
+// Sequential by config (sequence.concurrent: false); vitest 5 has no describe.sequential.
+describe("real-port allocation skips a held loopback port", () => {
   it("picks the next free pair when the lowest free app port is held by a real listener", async () => {
     const heldPort = await findFreeExposureAppPort(RUNTIME_EXPOSURE_APP_PORT_MIN);
     const holder = net.createServer();

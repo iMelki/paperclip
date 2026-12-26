@@ -43,9 +43,11 @@ describe("tool access validators", () => {
   });
 
   it.each([
+    // Sync 2026-12-24: upstream gives transportConfig no creation default (the service stores
+    // config there when omitted); the remaining defaults are unchanged. See the next test.
     [createToolConnectionSchema, { name: "Connection" }, {
       authKind: "none", ownership: "customer", connectionKind: "managed",
-      transportConfig: {}, credentialSecretRefs: [],
+      credentialSecretRefs: [],
     }],
     [createToolProfileSchema, { profileKey: "test", name: "Profile" }, {
       status: "active", defaultAction: "deny",
@@ -61,6 +63,10 @@ describe("tool access validators", () => {
     }],
   ] as const)("retains creation defaults %#", (schema, input, defaults) => {
     expect(schema.parse(input)).toMatchObject(defaults);
+  });
+
+  it("leaves transportConfig unset on create so the service can store config there", () => {
+    expect(createToolConnectionSchema.parse({ name: "Connection" }).transportConfig).toBeUndefined();
   });
 
   it("accepts only nonempty reviewed Workspace service groups", () => {

@@ -3,11 +3,12 @@ import { assertNoInitialAgentInteractionPermissions, preserveAgentInteractionPer
 import { assertEphemeralAgentInstructions } from "./agent-instructions.js";
 import { initializeDurableAgentFiles } from "./agent-file-durability.js";
 import { notifyAttentionRetentionWork } from "./retention-work-notifications.js";
-import { agentAppearanceSchema, randomAgentAppearance } from "@paperclipai/shared";
+import { agentAppearanceSchema, isPausedAgentSetup, pausedAgentSetupFields, randomAgentAppearance } from "@paperclipai/shared";
 import { normalizePaperclipRunnerAdapterConfig } from "@paperclipai/adapter-utils/server-utils";
-import { agents, toolConnectionInstalls, principalPermissionGrants, type Db } from "@paperclipai/db";
-import { eq } from "drizzle-orm";
+import { agents, companyOnboardingSeeds, issues, toolConnectionInstalls, principalPermissionGrants, type Db } from "@paperclipai/db";
+import { and, eq, isNull } from "drizzle-orm";
 import { unprocessable } from "../errors.js";
+import { hireApprovalPayloadHasRedactedMarker, restoreHireApprovalPayloadFromPendingAgent } from "./hire-approval-payload.js";
 import { agentRecordQueries, isPlainRecord, configPatchFromApprovalPayload, normalizeRuntimeConfigForNewAgent,
   deduplicateAgentName, type CreateAgentData, type CreateAgentOptions, type AgentConfigurationPatch, type AgentHireRecord } from "../lib/agent-records.js";
 import { CEO_HIRING_DENIAL_KEY, normalizeAgentPermissions, permissionsImplyLowTrust, NEW_STANDARD_AGENT_DEFAULT_GRANT_KEYS,
@@ -125,8 +126,23 @@ export async function initializeAgentHire(txDb: Db, created: AgentHireRecord, op
 }
 
 export async function prepareAgentHireApproval(txDb: Db, existing: AgentHireRecord, approvedPayload?: Record<string, unknown> | null): Promise<AgentConfigurationPatch> {
-  const approvedPatch = approvedPayload ? configPatchFromApprovalPayload(approvedPayload) : {};
+  // Fork: hire approvals keep secret values redacted at rest; restore the applied
+  // fields from the pending agent's own baseline before the patch is built.
+  const restoredPayload = approvedPayload && hireApprovalPayloadHasRedactedMarker(approvedPayload)
+    ? restoreHireApprovalPayloadFromPendingAgent(approvedPayload, existing as unknown as Record<string, unknown>)
+    : approvedPayload;
+  const approvedPatch = restoredPayload ? configPatchFromApprovalPayload(restoredPayload) : {};
   const patch = { ...approvedPatch } as AgentConfigurationPatch;
+  // Fork: an approved board paused setup stays inert whatever the approval payload
+  // asks for: no runtime, environment, grants, timers or spending limit.
+  if (isPausedAgentSetup(existing.metadata) || isPausedAgentSetup(approvedPayload?.metadata)) {
+    const inert = pausedAgentSetupFields(existing.metadata);
+    Object.assign(patch, { adapterType: inert.adapterType, adapterConfig: inert.adapterConfig,
+      runtimeConfig: inert.runtimeConfig, defaultEnvironmentId: inert.defaultEnvironmentId,
+      budgetMonthlyCents: inert.budgetMonthlyCents, permissions: inert.permissions,
+      metadata: { ...(isPlainRecord(patch.metadata) ? patch.metadata : {}), ...inert.metadata } });
+    return patch;
+  }
   const hasApprovedAdapterConfig = Object.prototype.hasOwnProperty.call(patch, "adapterConfig") && isPlainRecord(patch.adapterConfig);
   if (
     Object.prototype.hasOwnProperty.call(patch, "adapterConfig") &&
@@ -186,4 +202,23 @@ export async function completeAgentHireApproval(txDb: Db, updated: AgentHireReco
       })),
     ).onConflictDoNothing();
   }
+  await assignSeededOnboardingTask(tx, updated.companyId, updated.id);
+}
+
+/**
+ * Fork: an onboarding seed applied while the lead's hire was pending left its
+ * first task unassigned, because a pending hire cannot be an assignee. Approval
+ * is the moment that lead can take it. The seed row is the durable pointer;
+ * only that issue is touched, and only while it has no assignee.
+ */
+async function assignSeededOnboardingTask(tx: Db, companyId: string, agentId: string) {
+  const [seed] = await tx
+    .select({ agentId: companyOnboardingSeeds.agentId, issueId: companyOnboardingSeeds.issueId })
+    .from(companyOnboardingSeeds)
+    .where(eq(companyOnboardingSeeds.companyId, companyId));
+  if (!seed?.issueId || seed.agentId !== agentId) return;
+  await tx
+    .update(issues)
+    .set({ assigneeAgentId: agentId, updatedAt: new Date() })
+    .where(and(eq(issues.id, seed.issueId), eq(issues.companyId, companyId), isNull(issues.assigneeAgentId)));
 }

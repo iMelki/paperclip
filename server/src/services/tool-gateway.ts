@@ -5659,6 +5659,7 @@ export function createToolGatewayService(
     return parseRemoteHttpEndpoint(
       value,
       (message, code) => new ToolGatewayHttpError(422, message, code),
+      { allowEmbeddedCredentials: true },
     ).toString();
   }
 

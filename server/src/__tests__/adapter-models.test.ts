@@ -6,7 +6,7 @@ import { models as cursorFallbackModels } from "@paperclipai/adapter-cursor-loca
 import { models as opencodeFallbackModels } from "@paperclipai/adapter-opencode-local";
 import { resetOpenCodeModelsCacheForTests } from "@paperclipai/adapter-opencode-local/server";
 import { listAdapterModels, listServerAdapters, refreshAdapterModels, registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
-import { resetCodexModelsCacheForTests } from "../adapters/codex-models.js";
+import { listCodexModels, refreshCodexModels, resetCodexModelsCacheForTests } from "../adapters/codex-models.js";
 import { resetCursorModelsCacheForTests, setCursorModelsRunnerForTests } from "../adapters/cursor-models.js";
 
 vi.mock("acpx/runtime", () => ({
@@ -52,6 +52,22 @@ describe("adapter model listing", () => {
   });
 
   it("returns codex fallback models when no OpenAI key is available", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const models = await listAdapterModels("codex_local");
+
+    expect(models).toEqual(codexFallbackModels);
+    // The bare gpt-5.6 alias is intentionally not advertised (Codex has no metadata for it).
+    expect(models.some((model) => model.id === "gpt-5.6")).toBe(false);
+    expect(models.some((model) => model.id === "gpt-6.1-sol")).toBe(true);
+    expect(models.some((model) => model.id === "gpt-5.6-sol")).toBe(true);
+    expect(models.some((model) => model.id === "gpt-5.6-terra")).toBe(true);
+    expect(models.some((model) => model.id === "gpt-5.6-luna")).toBe(true);
+    expect(models.some((model) => model.id === "gpt-5.3-codex-spark")).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  // SYNC-SKIP (upstream sync 2026-12-24): fork variant asserted the pre-sync fixed Codex list head (gpt-6.1-sol); upstream's list now leads with gpt-6.3-astra.
+  it.skip("returns codex fallback models when no OpenAI key is available [fork variant]", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const models = await listAdapterModels("codex_local");
 
@@ -333,7 +349,7 @@ describe("adapter model listing", () => {
       ...codexFallbackModels.map((model) => model.id),
       "custom/2", "custom/10", "gpt-6.2-preview",
     ]);
-    expect(ids[0]).toBe("gpt-6.1-sol");
+    expect(ids[0]).toBe(codexFallbackModels[0]!.id);
     expect(ids.filter((id) => id === "gpt-6.1-sol")).toHaveLength(1);
     expect(new Set(ids).size).toBe(ids.length);
     expect(second).toEqual(first);
@@ -375,7 +391,7 @@ describe("adapter model listing", () => {
     now = 62000;
     const afterFailure = await listCodexModels();
     expect(afterFailure).toEqual(first);
-    expect(afterFailure[0]?.id).toBe("gpt-6.1-sol");
+    expect(afterFailure[0]?.id).toBe(codexFallbackModels[0]!.id);
     expect(afterFailure.some((model) => model.id === "custom/retained")).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });

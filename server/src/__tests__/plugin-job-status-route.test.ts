@@ -89,7 +89,8 @@ const pausedJob = { id: "job-1", jobKey: "sync.example", status: "paused" };
 
 // The route module graph is large and imported cold. Import it once in a hook with its own budget,
 // so no test's budget pays for it (the graph grew with the native board schedule-grant routes).
-describe.sequential("PATCH /plugins/:pluginId/jobs/:jobId", { timeout: 30_000 }, () => {
+// Sequential by config (sequence.concurrent: false); vitest 5 has no describe.sequential.
+describe("PATCH /plugins/:pluginId/jobs/:jobId", { timeout: 30_000 }, () => {
   beforeAll(async () => {
     await Promise.all([import("../routes/plugins.js"), import("../middleware/index.js")]);
   }, 180_000);

@@ -6856,7 +6856,7 @@ describeEmbeddedPostgres("workspace runtime service control persistence", () => 
     if (!externalRuntimeControlDatabaseUrl) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-workspace-runtime-control-");
     db = createDb(externalRuntimeControlDatabaseUrl ?? tempDb!.connectionString,
       externalRuntimeControlDatabaseUrl ? { maxConnections: 4 } : undefined);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     if (externalRuntimeControlDatabaseUrl) await closeRegisteredClients(externalRuntimeControlDatabaseUrl, { scope: "database" });

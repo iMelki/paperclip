@@ -39,6 +39,7 @@ import {
 } from "drizzle-orm";
 import { RECOVERY_ORIGIN_KINDS } from "../recovery/index.js";
 import { visibleIssueCondition } from "../issue-visibility.js";
+import { readAcpxProviderQuotaAutomaticWakeHold } from "../recovery/acpx-provider-quota.js";
 import { REVIEW_PATH_RECOVERY_INSTRUCTION } from "../recovery/review-path-recovery.js";
 import { withRecoveryContext } from "../recovery/status-only-context.js";
 import { logActivity, publishActivity, type ActivityPublication } from "../activity-log.js";
@@ -1394,11 +1395,34 @@ export function createHeartbeatScheduling(
     return eligible;
   }
 
+  // Fork: a held ACPX provider quota stops timer wakes. A known reset moves the
+  // deadline to the reset; an unknown one leaves the timer idle until a newer
+  // run settles, without touching the agent's heartbeat cursor.
+  async function agentTimerDeadline(agent: typeof agents.$inferSelect, now: Date): Promise<number | null> {
+    const deadline = await nextTimerHeartbeatAt(agent, now);
+    if (deadline === null) return null;
+    const [latestRun] = await db
+      .select({ errorCode: heartbeatRuns.errorCode, resultJson: heartbeatRuns.resultJson })
+      .from(heartbeatRuns)
+      .where(
+        and(
+          eq(heartbeatRuns.companyId, agent.companyId),
+          eq(heartbeatRuns.agentId, agent.id),
+          inArray(heartbeatRuns.status, ["failed", "succeeded"]),
+        ),
+      )
+      .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+      .limit(1);
+    const hold = readAcpxProviderQuotaAutomaticWakeHold(latestRun, now);
+    if (!hold) return deadline;
+    return hold.retryNotBefore === null ? null : Math.max(deadline, Date.parse(hold.retryNotBefore));
+  }
+
   async function nextAgentTimerAt(now = new Date()): Promise<number | null> {
     if ((await getSchedulingSuppression(true)).suppressed) return null;
     let next: number | null = null;
     for (const { agent } of await eligibleTimerAgents()) {
-      const deadline = await nextTimerHeartbeatAt(agent, now);
+      const deadline = await agentTimerDeadline(agent, now);
       if (deadline !== null) next = next === null ? deadline : Math.min(next, deadline);
     }
     return next;
@@ -1410,7 +1434,7 @@ export function createHeartbeatScheduling(
     for (const { agent, intervalSec } of await eligibleTimerAgents()) {
       if (!canContinue()) break;
       checked++;
-      const deadline = await nextTimerHeartbeatAt(agent, now);
+      const deadline = await agentTimerDeadline(agent, now);
       if (deadline === null || deadline > now.getTime()) continue;
       if (!canContinue()) break;
       const timerClaim = await claimDueTimerHeartbeat(agent, now, intervalSec);

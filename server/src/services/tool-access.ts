@@ -189,7 +189,7 @@ import { resolveOAuthBrokerAvailability, resolveOAuthBrokerConnector, resolveOAu
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { createVercelConnectClient, deriveVercelConnectSubject, vercelConnectIntegrationStatus, type VercelConnectClient } from "./vercel-connect.js";
 
-import { type RemoteMcpHeaderSummary } from "./remote-mcp-headers.js";
+import { assertRemoteMcpHeaderPolicy, type RemoteMcpHeaderSummary } from "./remote-mcp-headers.js";
 type ToolAccessServiceOptions = {
   deploymentMode?: DeploymentMode;
   deploymentExposure?: DeploymentExposure;
@@ -1119,7 +1119,10 @@ export function toolAccessService(
   const credentialStore = createOAuthCredentialStore(db, secrets);
   const { syncCredentialBindings, annotateSavedOAuthClientSecret, oauthClientForConnection, createOrRotateOAuthSecret, getOAuthGrantRow, resolveOAuthGrantSecret } = credentialStore;
   const ensureOAuthClient = createOAuthClientRegistration(db, { now, options, store: credentialStore, getConnectionRow, requestOAuthClientRegistration });
-  const refreshLeases = createOAuthRefreshLeases(db, now, getConnectionRow, getOAuthGrantRow);
+  // Fork: native GitHub OAuth connections pin their whole snapshot on every refresh write.
+  const oauthConnectionSnapshot = (connection: typeof toolConnections.$inferSelect) =>
+    isNativeGitHubOAuthConnection(connection) ? gitHubConnectionSnapshot(connection) : [];
+  const refreshLeases = createOAuthRefreshLeases(db, now, getConnectionRow, getOAuthGrantRow, oauthConnectionSnapshot);
   // Later dependencies are reached through closures: they are only called at request time.
   const clientCredentials = createClientCredentialsService(db, {
     now, secrets, store: credentialStore, exchangeOAuthToken, getConnectionRow, fetchRemoteHttpUrl, assertOAuthEndpointUrl,
@@ -1131,7 +1134,7 @@ export function toolAccessService(
     ),
   });
   const { requestClientCredentialsToken } = clientCredentials;
-  const maybeRefreshOAuthCredentials = createLegacyOAuthRefresh(db, { now, secrets, store: credentialStore, leases: refreshLeases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken });
+  const maybeRefreshOAuthCredentials = createLegacyOAuthRefresh(db, { now, secrets, store: credentialStore, leases: refreshLeases, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken, connectionSnapshot: oauthConnectionSnapshot });
   const refreshOAuthGrantCredentials = createOAuthGrantRefresh(db, { now, store: credentialStore, leases: refreshLeases, currentCloudConnector, getConnectionRow, exchangeOAuthToken, requestClientCredentialsToken });
   const { refreshManagedGitHubGrantAccess, syncGitHubGrantBindings, sweepGitHubConnectionContinuity, nextGitHubConnectionContinuityAt, githubConnectionContinuitySchedule } = createGitHubGrantContinuity(db, { now, currentCloudConnector, refreshOAuthGrantCredentials, resolveOAuthGrantSecret });
   const vercelCredentials = createVercelCredentialService(db, now, vercelConnect);
@@ -2067,9 +2070,21 @@ export function toolAccessService(
 
   async function connectGalleryApp(
     companyId: string,
-    input: ConnectToolApp,
+    requestedInput: ConnectToolApp,
     actor?: ActorInfo,
   ): Promise<ConnectToolAppResult> {
+    // Fork compatibility: the fork's clients name the gallery method `methodKey`;
+    // upstream's field is `connectionMethodKey`. Accept either, never two different ones.
+    if (requestedInput.methodKey && requestedInput.connectionMethodKey
+      && requestedInput.methodKey !== requestedInput.connectionMethodKey) {
+      throw badRequest("methodKey and connectionMethodKey name different connection methods");
+    }
+    const input: ConnectToolApp = requestedInput.methodKey && !requestedInput.connectionMethodKey
+      ? { ...requestedInput, connectionMethodKey: requestedInput.methodKey }
+      : requestedInput;
+    // Fork: static headers are stored readable, so a policy that carries a credential
+    // is refused with its reason before the app, connection or secrets exist.
+    assertRemoteMcpHeaderPolicy(input.configValues);
     await actor?.managementContext?.reauthorize();
     const definition = input.galleryKey
       ? getConnectableAppDefinition(input.galleryKey)
@@ -2849,8 +2864,10 @@ export function toolAccessService(
       config = normalizeGoogleSheetsConnectionConfig(config);
       await assertGoogleSheetsSpreadsheetOwnership(companyId, config);
     }
-    if (transport === "mcp_remote")
+    if (transport === "mcp_remote") {
+      assertRemoteMcpHeaderPolicy(config);
       await assertRemoteConnectionEndpointsAllowed(config);
+    }
     if (transport === "local_stdio") await stdioTemplateId(companyId, config);
     await assertLocalStdioCanBeEnabled(transport, false);
 
@@ -5999,8 +6016,10 @@ export function toolAccessService(
         stage: "caller_only",
         allowExistingToolConnectionReuse: true,
       });
-      if (transport === "mcp_remote")
+      if (transport === "mcp_remote") {
+        assertRemoteMcpHeaderPolicy(config, input.transportConfig ?? config);
         await assertRemoteConnectionEndpointsAllowed(config);
+      }
       if (transport === "local_stdio") await stdioTemplateId(companyId, config);
       await assertLocalStdioCanBeEnabled(transport, input.enabled ?? false, config);
       await assertGoogleSheetsSpreadsheetOwnership(companyId, config);
@@ -6109,6 +6128,7 @@ export function toolAccessService(
     ...toolActivity,
 
     listConnectionInstalls,
+    getConnectionInstallSnapshot: connectionInstalls.getConnectionInstallSnapshot,
     putConnectionInstalls: connectionInstalls.putConnectionInstalls,
     ensureAgentConnectionInstalls: connectionInstalls.ensureAgentConnectionInstalls,
 
@@ -6132,8 +6152,10 @@ export function toolAccessService(
         const app = getConnectableAppDefinition(config.sourceTemplateKey);
         if (app) normalizeConnectionMethodConfig(connectionMethodForConnection(app, { ...existing, config }), asRecord(config.methodConfig));
       }
-      if (existing.transport === "mcp_remote")
+      if (existing.transport === "mcp_remote") {
+        assertRemoteMcpHeaderPolicy(config, input.transportConfig ?? config);
         await assertRemoteConnectionEndpointsAllowed(config);
+      }
       if (existing.transport === "local_stdio")
         await stdioTemplateId(existing.companyId, config);
       await assertLocalStdioCanBeEnabled(

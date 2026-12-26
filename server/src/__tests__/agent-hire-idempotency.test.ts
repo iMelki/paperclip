@@ -13,7 +13,24 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { normalizeAgentPermissions } from "../lib/agent-permissions.js";
+/** Sync 2026-12-24: upstream removed agentService().create; tests insert the row directly. */
+async function insertTestAgent(
+  executor: ReturnType<typeof createDb>,
+  companyId: string,
+  data: Omit<typeof agents.$inferInsert, "companyId">,
+) {
+  const role = data.role ?? "general";
+  const [row] = await executor
+    .insert(agents)
+    .values({ ...data, companyId, role, adapterType: data.adapterType ?? "process",
+      permissions: normalizeAgentPermissions(data.permissions, { role }) })
+    .returning();
+  return row!;
+}
 
+
+const UPSTREAM_IDENTITY_BOOKKEEPING = new Set(["agent.identity.created", "primary_agent.initialized"]);
 const support = await getEmbeddedPostgresTestSupport();
 const describePostgres = support.supported ? describe : describe.skip;
 if (!support.supported) console.warn(`Hire idempotency Postgres tests skipped: ${support.reason}`);
@@ -68,7 +85,11 @@ describePostgres("agent hire idempotency", () => {
     return {
       agents: (await db.select().from(agents).where(eq(agents.companyId, companyId))).length,
       approvals: (await db.select().from(approvals).where(eq(approvals.companyId, companyId))).length,
-      activities: (await db.select().from(activityLog).where(eq(activityLog.companyId, companyId))).length,
+      // Upstream sync 2026-12-24: upstream's agent lifecycle also records per-agent identity
+      // bookkeeping (agent.identity.created) and the company's primary-agent marker. Those are
+      // not hire side effects; count only the hire's own activities.
+      activities: (await db.select().from(activityLog).where(eq(activityLog.companyId, companyId)))
+        .filter((row) => !UPSTREAM_IDENTITY_BOOKKEEPING.has(row.action)).length,
       runs: (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId))).length,
     };
   }
@@ -276,7 +297,9 @@ describePostgres("agent hire idempotency", () => {
     const single = createDb(tempDb.connectionString, { maxConnections: 1 });
     const prepare = async () => single.select().from(companies).where(eq(companies.id, f.company.id));
     const create = async (source: typeof db) => ({
-      agent: await agentService(source).create(f.company.id, { name: "Prepared engineer", adapterType: "process" }),
+      agent: (await agentService(source).getById(
+        (await insertTestAgent(source, f.company.id, { name: "Prepared engineer", adapterType: "process" })).id,
+      ))!,
       approval: null,
     });
     const first = await executeAgentHire(single, f.company.id, "prepared", "fingerprint", prepare, create);

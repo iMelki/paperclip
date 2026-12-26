@@ -3,6 +3,7 @@ import {
   isHighConfidenceStaticSecretValue,
   normalizeStaticHeaderValueForInspection,
 } from "@paperclipai/shared";
+import { badRequest } from "../errors.js";
 
 const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
@@ -295,6 +296,18 @@ export function readRemoteMcpHeaderPolicy(source: RemoteMcpHeaderPolicySource): 
     passthroughAllowlist: [...new Set(passthroughAllowlist)],
     metadataHeaders: [...new Set(metadataHeaders)],
   };
+}
+
+/** Refuse a malformed or secret-bearing header policy before anything is saved. */
+export function assertRemoteMcpHeaderPolicy(config: unknown, transportConfig: unknown = config): void {
+  try {
+    readRemoteMcpHeaderPolicy({ config, transportConfig });
+  } catch (error) {
+    if (error instanceof RemoteMcpHeaderValidationError) {
+      throw badRequest(error.message, { code: error.code, reason: error.reason });
+    }
+    throw error;
+  }
 }
 
 function normalizeHeaderRecord(

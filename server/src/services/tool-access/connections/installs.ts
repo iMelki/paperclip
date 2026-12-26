@@ -10,7 +10,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, teamMembers, teams, toolAccessAuditEvents, toolConnectionInstalls, toolConnections, toolProfileBindings, toolProfileEntries, toolProfiles } from "@paperclipai/db";
 import type { ToolConnection, ToolConnectionInstall, ToolConnectionInstallSnapshot, PutToolConnectionInstalls } from "@paperclipai/shared";
-import { unprocessable } from "../../../errors.js";
+import { conflict, unprocessable } from "../../../errors.js";
 import { permissionsImplyLowTrust } from "../../../lib/agent-permissions.js";
 import { logActivity } from "../../activity-log.js";
 import { agentLowTrustPermissionsSql } from "../connection-access-boundary.js";
@@ -41,6 +41,64 @@ export async function readConnectionInstallRows(
       asc(toolConnectionInstalls.targetId),
     );
   return rows.map(toConnectionInstall);
+}
+
+/**
+ * Fork: the install set with its access mode, derived from the stored app profile
+ * rather than from the last request (doc/MCP-ACCESS-GOVERNANCE.md, "Install
+ * reachability versus authority"). Installs extend action access only while the
+ * profile holds a connection-wide include. A partial or changed extension is a
+ * conflict, never a misleading mode.
+ */
+export async function readConnectionInstallSnapshot(
+  db: Db,
+  companyId: string,
+  connectionId: string,
+): Promise<ToolConnectionInstallSnapshot> {
+  const [installs, [profile]] = await Promise.all([
+    readConnectionInstallRows(db, companyId, connectionId),
+    db.select().from(toolProfiles)
+      .where(and(eq(toolProfiles.companyId, companyId), eq(toolProfiles.profileKey, `app:${connectionId}`)))
+      .limit(1),
+  ]);
+  const [bindings, entries] = profile
+    ? await Promise.all([
+        db.select().from(toolProfileBindings)
+          .where(and(eq(toolProfileBindings.companyId, companyId), eq(toolProfileBindings.profileId, profile.id))),
+        db.select().from(toolProfileEntries)
+          .where(and(eq(toolProfileEntries.companyId, companyId), eq(toolProfileEntries.profileId, profile.id))),
+      ])
+    : [[], []];
+  const installOwned = bindings.filter((binding) => {
+    const metadata = binding.metadata as Record<string, unknown> | null;
+    return metadata?.source === "tool_connection_install" && metadata.connectionId === connectionId;
+  });
+  const includes = entries.filter((entry) =>
+    entry.selectorType === "connection" && entry.effect === "include" && entry.connectionId === connectionId);
+  const counts = {
+    installOwnedAccessBindingCount: installOwned.length,
+    nonInstallOwnedAppBindingCount: bindings.length - installOwned.length,
+  };
+  if (!profile || installOwned.length === 0 || includes.length === 0) {
+    return { connectionId, installs, accessMode: "reachability_only", reachabilityOnly: true, ...counts };
+  }
+  const targets = new Set(installs.map((install) => `${install.targetType}:${install.targetId}`));
+  const exact = installOwned.length === targets.size
+    && installOwned.every((binding) => targets.has(`${binding.targetType}:${binding.targetId}`))
+    && profile.status === "active" && profile.defaultAction === "deny" && entries.length === 1;
+  if (!exact) {
+    throw conflict("Tool connection install access state is inconsistent.", {
+      code: "install_access_state_inconsistent",
+      connectionId,
+      installCount: installs.length,
+      ...counts,
+      appProfileStatus: profile.status,
+      appProfileDefaultAction: profile.defaultAction,
+      appProfileEntryCount: entries.length,
+      connectionIncludeEntryCount: includes.length,
+    });
+  }
+  return { connectionId, installs, accessMode: "extend_connection_access", reachabilityOnly: false, ...counts };
 }
 
 export function createConnectionInstalls(db: Db, { now, getConnectionRow, assertOptionalAgent }: InstallDependencies) {
@@ -308,6 +366,10 @@ export function createConnectionInstalls(db: Db, { now, getConnectionRow, assert
   return {
     resolveInstalledConnectionsForAgent,
     listConnectionInstalls,
+    getConnectionInstallSnapshot: async (connectionId: string, companyId?: string) => {
+      const connection = await getConnectionRow(connectionId, companyId);
+      return readConnectionInstallSnapshot(db, connection.companyId, connection.id);
+    },
     putConnectionInstalls: async (
       connectionId: string,
       input: PutToolConnectionInstalls,
@@ -366,6 +428,7 @@ export function createConnectionInstalls(db: Db, { now, getConnectionRow, assert
         targetId: string;
         profileId: string;
       }> = [];
+      let removedLegacyAccessBindingCount = 0;
       await db.transaction(async (tx) => {
         if (connection.connectionPurpose === "ai") await notifyDeliveryWork(tx, DELIVERY_QUEUES.connection, connection.companyId);
         await lockToolConnectionRuntimeInputs(tx, connection.companyId, connection.id);
@@ -479,9 +542,35 @@ export function createConnectionInstalls(db: Db, { now, getConnectionRow, assert
             })),
           );
         }
-        if (requested.size > 0 && connection.connectionPurpose !== "ai") {
+        if (input.accessMode === "reachability_only") {
+          // Fork: an explicit reachability-only sync also withdraws the bindings
+          // earlier installs created. Operator-authored bindings stay.
+          const removed = await tx
+            .delete(toolProfileBindings)
+            .where(and(
+              eq(toolProfileBindings.companyId, connection.companyId),
+              sql`${toolProfileBindings.profileId} in (select ${toolProfiles.id} from ${toolProfiles}
+                where ${toolProfiles.companyId} = ${connection.companyId} and ${toolProfiles.profileKey} = ${`app:${connection.id}`})`,
+              sql`${toolProfileBindings.metadata}->>'source' = 'tool_connection_install'`,
+              sql`${toolProfileBindings.metadata}->>'connectionId' = ${connection.id}`,
+            ))
+            .returning({ id: toolProfileBindings.id });
+          removedLegacyAccessBindingCount = removed.length;
+        } else if (requested.size > 0 && connection.connectionPurpose !== "ai") {
+          const extendsAccess = input.accessMode === "extend_connection_access";
           const profile = await appProfileForConnection(tx, connection);
-          for (const install of additions) {
+          if (extendsAccess) {
+            // Fork: the explicit, attended opt-in to every action of the connection.
+            await tx.insert(toolProfileEntries).values({
+              companyId: connection.companyId,
+              profileId: profile.id,
+              selectorType: "connection",
+              effect: "include",
+              applicationId: connection.applicationId,
+              connectionId: connection.id,
+            });
+          }
+          for (const install of extendsAccess ? requested.values() : additions) {
             const [binding] = await tx
               .insert(toolProfileBindings)
               .values({
@@ -548,11 +637,8 @@ export function createConnectionInstalls(db: Db, { now, getConnectionRow, assert
         });
       }
       return {
-        connectionId: connection.id,
-        installs: await listConnectionInstalls(
-          connection.id,
-          connection.companyId,
-        ),
+        ...await readConnectionInstallSnapshot(db, connection.companyId, connection.id),
+        removedLegacyAccessBindingCount,
       };
     },
     ensureAgentConnectionInstalls: async (

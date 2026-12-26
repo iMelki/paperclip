@@ -24,7 +24,7 @@ import {
   type ToolAccessContext,
 } from "../services/tool-access-policy.js";
 import { compilePolicySelector } from "../services/tool-access/policy-selector-index.js";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { createListingFixture } from "./helpers/tool-gateway-listing-fixture.js";
 import { stagingShapedToolPolicies } from "./helpers/tool-policy-index-fixture.js";
 
@@ -594,7 +594,7 @@ describeEmbeddedPostgres("tool policy index decisions", () => {
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tool-policy-index-");
     db = createDb(tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await tempDb?.cleanup();

@@ -86,7 +86,7 @@ import {
 import { authorizeAndLoadConnectionRead, filterConnectionManagementRows, filterConnectionManagementPolicies, connectionManagementGuard, requiredConnectionUserAction, connectionRequestActor, connectionRequestContext, connectionRequestUserId } from "./connection-management-authz.js";
 import {
   describeConnectionCapabilitiesRead,
-  listAuthorizedConnectionInstalls,
+  readAuthorizedConnectionInstallSnapshot,
   loadAuthorizedConnectionCatalog,
   loadConnectionGrantsPayload,
   resolveAuthorizedConnectionRef,
@@ -1097,6 +1097,19 @@ export function toolAccessRoutes(
     const redirectUri = oauthRedirectUri(_req);
     const clientId = new URL(OAUTH_CLIENT_ID_METADATA_DOCUMENT_PATH, new URL(redirectUri).origin).toString();
     res.type("application/json").json(oauthClientIdMetadataDocument({ clientId, redirectUri }));
+  });
+
+  // Fork route (upstream sync 2026-12-24): GitHub OAuth App setup facts.
+  router.get("/companies/:companyId/tools/github/oauth/setup", async (req, res) => {
+    assertBoard(req);
+    assertCompanyAccess(req, req.params.companyId as string);
+    res.json({
+      callbackUrl: oauthRedirectUri(req),
+      registrationUrl: "https://github.com/settings/applications/new",
+      requestedScopes: [...GITHUB_OAUTH_REQUESTED_SCOPES],
+      // Requested only after the operator explicitly opts in to private repositories.
+      privateRepoRequestedScopes: [...GITHUB_OAUTH_PRIVATE_REQUESTED_SCOPES],
+    });
   });
 
   router.post("/companies/:companyId/tools/apps/connect", managementGuard("connections:configure", "POST /companies/:companyId/tools/apps/connect", { personal: true }), validate(connectToolAppSchema), async (req, res) => {
@@ -2591,8 +2604,7 @@ export function toolAccessRoutes(
   router.get("/tool-connections/:connectionId/installs", managementGuard("connections:profiles", "GET /tool-connections/:connectionId/installs", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);
     const ref = resolveAuthorizedConnectionRef(req);
-    const installs = await listAuthorizedConnectionInstalls(db, ref);
-    res.json({ connectionId: ref.connectionId, installs });
+    res.json(await readAuthorizedConnectionInstallSnapshot(db, ref));
   });
 
   router.put(
@@ -2602,6 +2614,11 @@ export function toolAccessRoutes(
       assertBoardOrAgent(req);
       const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
       if (!connection) return;
+      if (req.body.accessMode === "extend_connection_access") {
+        // Fork: this mode turns on every action, so it stays an attended manager step.
+        assertBoard(req);
+        await assertBoardToolPermission(req, connection.companyId, "tools:manage_connections");
+      }
       const existingInstalls = await db
         .select()
         .from(toolConnectionInstalls)
@@ -3107,6 +3124,49 @@ export function toolAccessRoutes(
     });
     res.json(result);
   });
+
+  // Fork route (upstream sync 2026-12-24): board review of quarantined catalog entries.
+  router.post(
+    "/companies/:companyId/tools/connections/:connectionId/catalog/review",
+    validate(reviewToolConnectionCatalogSchema),
+    async (req, res) => {
+      assertBoard(req);
+      const companyId = req.params.companyId as string;
+      assertCompanyAccess(req, companyId);
+      const existing = await svc.getConnection(
+        req.params.connectionId as string,
+      );
+      if (existing.companyId !== companyId) {
+        throw notFound("Tool connection not found");
+      }
+      await assertBoardToolPermission(
+        req,
+        companyId,
+        "tools:manage_connections",
+      );
+      const result = await catalogReview.reviewConnectionCatalog({
+        companyId,
+        connectionId: existing.id,
+        body: req.body,
+        actor: getActorInfo(req),
+      });
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: req.actor.userId ?? "board",
+        action: "tool_connection.catalog_reviewed",
+        entityType: "tool_connection",
+        entityId: existing.id,
+        details: {
+          activatedCount: result.activatedCount,
+          keptQuarantinedCount: result.keptQuarantinedCount,
+          unchangedCount: result.unchangedCount,
+          catalogEntryIds: result.catalog.map((entry) => entry.id),
+        },
+      });
+      res.json(result);
+    },
+  );
 
   router.get("/tool-connections/:connectionId/catalog", managementGuard("connections:read", "GET /tool-connections/:connectionId/catalog", { personal: true }), async (req, res) => {
     assertBoardOrAgent(req);

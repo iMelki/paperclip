@@ -57,7 +57,7 @@ describe("logger translateTime respects TZ environment variable", () => {
     await import("../middleware/logger.js");
 
     expect(mockTransport).toHaveBeenCalledOnce();
-    const { targets } = mockTransport.mock.calls[0][0] as {
+    const { targets } = mockTransport.mock.calls[0][0] as unknown as {
       targets: Array<{ options: Record<string, unknown> }>;
     };
     expect(targets.length).toBeGreaterThan(0);

@@ -1,7 +1,7 @@
 import { oauthConfig } from "./metadata.js";
 import { usesClientCredentials } from "./client-credentials.js";
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { connectionGrants, toolConnections } from "@paperclipai/db";
 import { conflict, HttpError, unprocessable } from "../../../errors.js";
@@ -38,7 +38,13 @@ export function oauthRefreshLeaseId(
   return typeof lease.id === "string" && lease.id ? lease.id : null;
 }
 
-export function createOAuthRefreshLeases(db: Db, now: () => Date, getConnectionRow: (idOrUid: string, companyId?: string) => Promise<typeof toolConnections.$inferSelect>, getOAuthGrantRow: OAuthCredentialStore["getOAuthGrantRow"]) {
+/**
+ * Fork: extra compare-and-set conditions for a connection row (native GitHub OAuth pins its
+ * whole configuration snapshot, so a refresh never writes over a concurrent reconnect).
+ */
+export type OAuthConnectionSnapshotConditions = (connection: typeof toolConnections.$inferSelect) => SQL[];
+
+export function createOAuthRefreshLeases(db: Db, now: () => Date, getConnectionRow: (idOrUid: string, companyId?: string) => Promise<typeof toolConnections.$inferSelect>, getOAuthGrantRow: OAuthCredentialStore["getOAuthGrantRow"], connectionSnapshot: OAuthConnectionSnapshotConditions = () => []) {
   async function clearOAuthRefreshLease(
     connection: typeof toolConnections.$inferSelect,
     leaseId: string,
@@ -58,6 +64,7 @@ export function createOAuthRefreshLeases(db: Db, now: () => Date, getConnectionR
             eq(toolConnections.id, latest.id),
             eq(toolConnections.companyId, latest.companyId),
             sql`${toolConnections.config} -> 'oauth' -> 'refreshLease' ->> 'id' = ${leaseId}`,
+            ...connectionSnapshot(latest),
           ),
         )
         .returning(),
@@ -125,6 +132,7 @@ export function createOAuthRefreshLeases(db: Db, now: () => Date, getConnectionR
                 eq(toolConnections.companyId, latest.companyId),
                 sql`${toolConnections.config} = ${JSON.stringify(latest.config)}::jsonb`,
                 sql`${toolConnections.config} #>> '{oauth,refreshLease,id}' is null`,
+                ...connectionSnapshot(latest),
               ),
             )
             .returning(),

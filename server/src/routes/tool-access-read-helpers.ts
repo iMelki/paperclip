@@ -2,7 +2,7 @@ import type { Request } from "express";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, type toolCatalogEntries, type toolConnections } from "@paperclipai/db";
-import type { ToolCatalogEntry, ToolConnectionInstall } from "@paperclipai/shared";
+import type { ToolCatalogEntry, ToolConnectionInstallSnapshot } from "@paperclipai/shared";
 import { notFound } from "../errors.js";
 import { createConcurrencyLimiter } from "../services/attention-summary-enrichment.js";
 import { getActorTeamIds, withFreshAuthorizationReads } from "../services/authorization-read-scope.js";
@@ -10,7 +10,7 @@ import { connectionManagementService } from "../services/connection-management.j
 import { readConnectionCatalogRows } from "../services/tool-access/catalog/reader.js";
 import { dedicatedIdentityAgentIds } from "../services/tool-access/connections/agent-grant.js";
 import { readConnectionGrantRows } from "../services/tool-access/connections/grants.js";
-import { readConnectionInstallRows } from "../services/tool-access/connections/installs.js";
+import { readConnectionInstallSnapshot } from "../services/tool-access/connections/installs.js";
 import type { ToolGatewayService } from "../services/tool-gateway.js";
 import { assertCompanyAccess, hasCompanyAccess } from "./authz.js";
 import { connectionRequestContext, connectionRequestUserId } from "./connection-management-authz.js";
@@ -40,11 +40,11 @@ export function resolveAuthorizedConnectionRef(req: Request): AuthorizedConnecti
   return { connectionId, companyId };
 }
 
-export function listAuthorizedConnectionInstalls(
+export function readAuthorizedConnectionInstallSnapshot(
   db: Db,
   ref: AuthorizedConnectionRef,
-): Promise<ToolConnectionInstall[]> {
-  return readConnectionInstallRows(db, ref.companyId, ref.connectionId);
+): Promise<ToolConnectionInstallSnapshot> {
+  return readConnectionInstallSnapshot(db, ref.companyId, ref.connectionId);
 }
 
 export async function loadAuthorizedConnectionCatalog(params: {

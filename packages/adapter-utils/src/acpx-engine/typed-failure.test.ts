@@ -32,7 +32,7 @@ async function runFixture(
       stateDir: path.join(root, "state"),
       cwd: root,
       env: {
-        PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: providerTitle,
+        PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE: "1", PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: providerTitle,
         PAPERCLIP_ACPX_TYPED_FAILURE_SEVERITY: severity,
         PAPERCLIP_ACPX_INITIALIZE_CANARY: initializePath,
         ...extraEnv,
@@ -58,7 +58,7 @@ it.each(["startTurn", "runTurn"] as const)("%s: binds complete diagnostics to th
   }));
   const handle = await runtime.ensureSession({
     sessionKey: `callback-${method}`, agent: "custom", mode: "persistent", cwd: root,
-    sessionOptions: { env: { PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title } },
+    sessionOptions: { env: { PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE: "1", PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title } },
   });
   const failures: unknown[][] = [[], []];
   try {
@@ -96,7 +96,7 @@ it("reports the typed failure category in the run result", async () => {
 it("redacts secrets and bounds the typed failure message in the run result", async () => {
   const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
   const title = `Login failed for /home/someone/app, token=${secret}. ${"long ".repeat(200)}`;
-  const { result } = await runFixture("persistent", "error", { PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title });
+  const { result } = await runFixture("persistent", "error", { PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE: "1", PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title });
   expect(result.errorMessage).not.toContain(secret);
   expect(result.errorMessage).not.toContain("/home/someone");
   expect(result.errorMessage).toContain("Login failed");
@@ -116,7 +116,7 @@ it("redacts an update-carried failure title before it reaches the run log", asyn
   const title = `Approaching the limit at /home/someone/app, token=${secret}. ${"long ".repeat(200)}`;
   const logs: string[] = [];
   await runFixture("persistent", "warning", {
-    PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title,
+    PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE: "1", PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: title,
     PAPERCLIP_ACPX_TYPED_FAILURE_CARRIER: "update",
   }, logs);
   const joined = logs.join("\n");
@@ -138,7 +138,7 @@ it("shows a warning that arrives on session_info_update instead of dropping it",
   const handle = await runtime.ensureSession({
     sessionKey: "update-carrier", agent: "custom", mode: "persistent", cwd: root,
     sessionOptions: { env: {
-      PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: "Approaching the weekly usage limit",
+      PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE: "1", PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: "Approaching the weekly usage limit",
       PAPERCLIP_ACPX_TYPED_FAILURE_CARRIER: "update",
     } },
   });
@@ -172,7 +172,7 @@ it("applies failure id and revision rules to update-carried records", async () =
   const handle = await runtime.ensureSession({
     sessionKey: "update-revisions", agent: "custom", mode: "persistent", cwd: root,
     sessionOptions: { env: {
-      PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: "unused",
+      PAPERCLIP_ACPX_TYPED_FAILURE_FORK_FIXTURE: "1", PAPERCLIP_ACPX_TYPED_FAILURE_CANARY: "unused",
       PAPERCLIP_ACPX_TYPED_FAILURE_CARRIER: "update",
       PAPERCLIP_ACPX_TYPED_FAILURE_RECORDS: JSON.stringify(records),
     } },

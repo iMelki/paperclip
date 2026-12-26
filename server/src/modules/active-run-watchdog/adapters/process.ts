@@ -57,7 +57,15 @@ export function createProcessAdapter(): RunProcessController {
             pid: terminationPid,
             processGroupId,
           },
-          running ? { forceAfterMs: Math.max(1, running.graceSec) * 1000 } : undefined,
+          running
+            ? {
+                forceAfterMs: Math.max(1, running.graceSec) * 1000,
+                // Fork process identity: a live in-memory child is trusted. A persisted
+                // fallback pid alone is not, so the supervisor stays fail-closed for it.
+                ...(running.child.exitCode == null && running.child.signalCode == null
+                  ? { trustedPid: true, trustedProcessGroup: true } : {}),
+              }
+            : undefined,
         );
         runningProcesses.delete(input.runId);
         const stillAlive =

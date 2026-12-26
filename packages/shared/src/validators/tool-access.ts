@@ -357,13 +357,9 @@ export type CreateToolConnection = z.infer<typeof createToolConnectionSchema>;
 
 // Zod 4 applies defaults inside optional fields. A PATCH must preserve omitted
 // transport and credential fields instead of injecting creation defaults.
-export const updateToolConnectionSchema = createToolConnectionSchema.omit({ applicationId: true }).partial().extend({
-  authKind: toolConnectionAuthKindSchema.optional(),
-  ownership: toolConnectionOwnershipSchema.optional(),
-  connectionKind: toolConnectionKindSchema.optional(),
-  transportConfig: toolTransportConfigSchema.optional(),
-  credentialSecretRefs: z.array(toolCredentialSecretRefSchema).optional(),
-}).refine(
+// Upstream's objectWithoutDefaults strips every creation default (including connectionPurpose),
+// which the fork's explicit field list missed.
+export const updateToolConnectionSchema = objectWithoutDefaults(createToolConnectionSchema.omit({ applicationId: true })).partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "At least one tool connection field is required" },
 );

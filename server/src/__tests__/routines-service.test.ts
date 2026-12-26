@@ -71,6 +71,7 @@ vi.mock("../adapters/index.ts", async () => {
   return { ...actual, getServerAdapter: vi.fn(() => ({ supportsLocalAgentJwt: false, execute: routineAdapterExecute })) };
 });
 
+const externalUrl = resolveExternalTestDatabaseUrl("PAPERCLIP_ROUTINES_TEST_DATABASE_URL");
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 const originalSecretsProviderEnv = process.env.PAPERCLIP_SECRETS_PROVIDER;
@@ -98,8 +99,9 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
   beforeAll(async () => {
-    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-routines-service-");
-    db = createDb(tempDb.connectionString);
+    process.env.PAPERCLIP_API_URL = "http://localhost:3100";
+    if (!externalUrl) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-routines-service-");
+    db = createDb(externalUrl ?? tempDb!.connectionString);
   }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
@@ -4131,9 +4133,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       const { trigger } = await svc.createTrigger(routine.id, {
         kind: "schedule",
         label: "daily",
+        enabled: true,
         cronExpression: "0 0 * * *",
         timezone: "UTC",
-      }, {});
+      }, { requester: null });
       const pastDue = new Date("2020-01-01T00:00:00.000Z");
       await db.update(routineTriggers).set({ nextRunAt: pastDue }).where(eq(routineTriggers.id, trigger.id));
 
@@ -4196,9 +4199,10 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       const { trigger } = await svc.createTrigger(routine.id, {
         kind: "schedule",
         label: "daily",
+        enabled: true,
         cronExpression: "0 0 * * *",
         timezone: "UTC",
-      }, {});
+      }, { requester: null });
       await db.update(routineRevisions).set({ responsibleUserId: revokedId }).where(eq(routineRevisions.routineId, routine.id));
       await db.update(routineTriggers).set({ nextRunAt: new Date("2020-01-01T00:00:00.000Z") }).where(eq(routineTriggers.id, trigger.id));
 

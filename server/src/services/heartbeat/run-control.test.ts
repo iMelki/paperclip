@@ -14,7 +14,7 @@ import {
 import { AdapterStopTimeoutError } from "../adapter-stop-timeout.js";
 import { HttpError } from "../../errors.js";
 import { captureException } from "../../sentry.js";
-import { terminateLocalService } from "../local-service-supervisor.js";
+import { terminateLocalService, type LocalServiceTerminationResult } from "../local-service-supervisor.js";
 import { publishLiveEvent } from "../live-events.js";
 import { createHeartbeatRunState } from "./run-state.js";
 import { createHeartbeatRunControl } from "./run-control.js";
@@ -31,6 +31,7 @@ import { callbacks, runControlPostgresSupport, setupRunControlDatabase } from ".
 import { LEASE_RELEASE_FAST_ATTEMPTS, LEASE_RELEASE_SLOW_RETRY_MS } from "../environment-lease-release-deferral.js";
 import { agentExecutionStopBlocker } from "../agent-execution-stop.js";
 import { closeWarmNativeSessionsForEnvironment } from "../native-runtime/native-session-executor.js";
+const TERMINATED: LocalServiceTerminationResult = { pid: null, attempted: true, confirmedStopped: true, outcome: "terminated" };
 
 vi.mock("../native-runtime/native-session-executor.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../native-runtime/native-session-executor.js")>();
@@ -915,7 +916,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
     const cancellationLookup = vi.spyOn(deps.processRunCancellationSettlements, "get");
     let releaseTermination!: () => void;
     const terminating = new Promise<void>(resolve => { releaseTermination = resolve; });
-    vi.mocked(terminateLocalService).mockReturnValue(terminating);
+    vi.mocked(terminateLocalService).mockReturnValue(terminating.then(() => TERMINATED));
     const first = createHeartbeatRunControl(db, deps).cancelRunInternal(run.id, "Stop", { terminationGraceMs: 1 });
     await vi.waitFor(() => expect(deps.processRunCancellationSettlements.has(run.id)).toBe(true));
     const second = createHeartbeatRunControl(db, deps).cancelRunInternal(run.id, "Stop again");
@@ -931,7 +932,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
     expect(deps.startNextQueuedRunForAgent).toHaveBeenCalledTimes(1);
     expect(deps.processRunCancellationSettlements.size).toBe(0);
     expect(runningProcesses.has(run.id)).toBe(false);
-    expect(terminateLocalService).toHaveBeenCalledWith({ pid: 424242, processGroupId: 424242 }, { forceAfterMs: 100, signal: "SIGINT" });
+    expect(terminateLocalService).toHaveBeenCalledWith({ pid: 424242, processGroupId: 424242 }, { forceAfterMs: 100, signal: "SIGINT", trustedPid: true, trustedProcessGroup: true });
   });
 
   it("joins concurrent Stop requests when a second Stop arrives while the first getAgent read is pending", async () => {
@@ -966,7 +967,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
     const cancellationLookup = vi.spyOn(deps.processRunCancellationSettlements, "get");
     deps.activeRunExecutions.add(run.id);
     let rejectTermination!: (error: Error) => void;
-    vi.mocked(terminateLocalService).mockReturnValue(new Promise<void>((_resolve, reject) => { rejectTermination = reject; }));
+    vi.mocked(terminateLocalService).mockReturnValue(new Promise<LocalServiceTerminationResult>((_resolve, reject) => { rejectTermination = reject; }));
     const first = createHeartbeatRunControl(db, deps).cancelRunInternal(run.id);
     await vi.waitFor(() => expect(deps.processRunCancellationSettlements.has(run.id)).toBe(true));
     const second = createHeartbeatRunControl(db, deps).cancelRunInternal(run.id);

@@ -137,7 +137,7 @@ import { DEFAULT_AGENT_ROLE } from "../lib/onboarding-agent-role";
 import { Badge } from "@/components/ui/badge";
 import { useOnboardingAgentConfigReview } from "../hooks/useOnboardingAgentConfigReview";
 import { usePersistOnboardingAgentConfig } from "../hooks/usePersistOnboardingAgentConfig";
-import { OnboardingConfigurationReview } from "./OnboardingConfigurationReview";
+import { AdapterMismatchWarning } from "./OnboardingConfigurationReview";
 import { adapterConfigIncludes } from "../lib/onboarding-agent-config";
 import {
   captureOnboardingAdvancedToggled,
@@ -584,6 +584,9 @@ function OnboardingWizardInner({
     string | null
   >((saved?.createdCompanyPrefix as string) ?? null);
   const [createdAgentId, setCreatedAgentId] = useState<string | null>((saved?.createdAgentId as string) ?? null);
+  // Fork: the server can hire a different adapter than the one requested; say so before launch.
+  const [hiredAdapterMismatch, setHiredAdapterMismatch] =
+    useState<{ requestedAdapterType: string; hiredAdapterType: string } | null>(null);
   useAgentPrewarm({
     agentId: createdAgentId,
     companyId: createdCompanyId,
@@ -2280,6 +2283,11 @@ function OnboardingWizardInner({
       });
 
       if (!isCurrent()) return;
+      setHiredAdapterMismatch(
+        typeof agent.adapterType === "string" && agent.adapterType && agent.adapterType !== requestAdapterType
+          ? { requestedAdapterType: requestAdapterType, hiredAdapterType: agent.adapterType }
+          : null,
+      );
       setCreatedAgentId(agent.id);
       rememberConnectedSelection(agent.id);
       setStep(5);
@@ -3409,6 +3417,12 @@ function OnboardingWizardInner({
                   ready, and the pill above has just woken to show it — a
                   checklist restating those in three rows only asked the
                   customer to audit work they watched happen. */}
+
+              {step === 5 && hiredAdapterMismatch && (
+                <div className="mt-3">
+                  <AdapterMismatchWarning {...hiredAdapterMismatch} />
+                </div>
+              )}
 
               {/* Error (Step 4 Stage 2 renders errors inside ProviderAuthStep) */}
               {visibleError && !(step === 4 && sourceSelected) && (

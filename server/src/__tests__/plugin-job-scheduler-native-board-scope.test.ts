@@ -47,10 +47,10 @@ function setup(opts: { grantedCompanyIds: string[]; authorizedCompanyIds: string
     workerManager,
     jobTimeoutMs: 1_000,
     nativeGitHubProjectBoard: {
-      matches: () => true,
+      matches: (_jobKey: string): _jobKey is "sync.github-project-board" => true,
       resolveDispatch: vi.fn(async () => ({ scope: "company" as const, companyIds: opts.grantedCompanyIds })),
       reconcileDeclarations: vi.fn(async (_pluginId, _pluginKey, declarations) => declarations),
-      run: nativeRun,
+      run: nativeRun as never,
       cancelPlugin: vi.fn(),
       stop: vi.fn(),
     },

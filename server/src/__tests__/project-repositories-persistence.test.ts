@@ -3,7 +3,7 @@ import { companies, companyMemberships, companySecrets, connectionGrants, connec
 import { eq } from "drizzle-orm";
 import { toolAccessService } from "../services/tool-access.js";
 import { projectService } from "../services/projects.js";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 const personalTokens = vi.hoisted(() => new Map<string, string>());
 vi.mock("../services/secrets.js", () => ({ secretService: () => ({
@@ -21,7 +21,7 @@ const support = await getEmbeddedPostgresTestSupport();
     temp = await startEmbeddedPostgresTestDatabase("paperclip-repositories-");
     db = createDb(temp.connectionString);
     [companyId] = (await db.insert(companies).values({ name: "Repositories", issuePrefix: "REPO" }).returning()).map((company) => company.id);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
   afterAll(async () => { await temp?.cleanup(); });
   afterEach(() => { vi.unstubAllGlobals(); personalTokens.clear(); });
 

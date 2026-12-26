@@ -52,6 +52,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { attentionService } from "../services/attention.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -178,7 +179,7 @@ describeEmbeddedPostgres("connectionIntentService", () => {
       exp: 2,
       instance_id: "test",
     };
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await cleanup?.();

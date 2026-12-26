@@ -64,7 +64,7 @@ export async function getMonthlySpendTotal(
 }
 
 export async function createCostEventInTransaction(db: Db, companyId: string, data: Omit<typeof costEvents.$inferInsert, "companyId" | "receiptHash" | "costCents"> & { costCents: MoneyInput }, publications: ActivityPublication[] = [], actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">,
-  options: { deferBudgetEvaluation?: boolean } = {}) {
+  options: { deferBudgetEvaluation?: boolean; onSourceReplay?: () => void } = {}) {
   const parsed = ((data.usageKind === "decision" || data.usageKind === "fast_response" || data.usageKind === "prompt_injection" || data.usageKind === "responsibility_summary") ? createServiceCostEventSchema : createCostEventSchema).safeParse({ ...data, occurredAt: data.occurredAt.toISOString() });
   if (!parsed.success) throw unprocessable("Invalid cost receipt", parsed.error.flatten());
   const values = {
@@ -106,6 +106,25 @@ export async function createCostEventInTransaction(db: Db, companyId: string, da
     if (!row) throw notFound(`${label} not found`);
     if (row.companyId !== companyId) throw unprocessable(`${label} does not belong to company`);
   }
+  if (values.sourceSystem && values.sourceAccountId && values.sourceEventId) {
+    // An external source event is immutable: an identical replay returns the
+    // original row, never a second charge, evaluation or audit entry.
+    const [existing] = await db.select().from(costEvents).where(and(
+      eq(costEvents.companyId, companyId), eq(costEvents.sourceSystem, values.sourceSystem),
+      eq(costEvents.sourceAccountId, values.sourceAccountId), eq(costEvents.sourceEventId, values.sourceEventId),
+    ));
+    if (existing) {
+      const [exact] = await db.select({ costCents: sql<string>`${costEvents.costCents}::text` }).from(costEvents).where(eq(costEvents.id, existing.id));
+      const same = existing.receiptHash
+        ? existing.receiptHash === receiptHash || existing.receiptHash === legacyHash
+        // Rows ingested before receipt hashes existed are compared field by field.
+        : Object.entries(values).every(([key, value]) => receiptFingerprint(value ?? null) === receiptFingerprint(
+          key === "costCents" ? normalizeCents(exact.costCents) : existing[key as keyof typeof existing] ?? null));
+      if (!same) throw conflict("Source event identity already exists with a different cost payload");
+      options.onSourceReplay?.();
+      return { ...existing, costCentsExact: normalizeCents(exact.costCents) };
+    }
+  }
   let subscriptionId: string | null = null;
   if (values.heartbeatRunId) {
     const [run] = await db.select({ agentId: heartbeatRuns.agentId, context: heartbeatRuns.contextSnapshot }).from(heartbeatRuns).where(eq(heartbeatRuns.id, values.heartbeatRunId));
@@ -142,41 +161,21 @@ export async function createCostEventInTransaction(db: Db, companyId: string, da
 
 export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
   ensureCostSpendReadCacheHooks(db);
+  /** `created` is false only for a replayed source identity; its original row is returned unchanged. */
+  const createEventWithOutcome = async (companyId: string, data: Omit<typeof costEvents.$inferInsert, "companyId" | "receiptHash" | "costCents"> & { costCents: MoneyInput }, actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">) => {
+    if (data.idempotencyKey?.startsWith("heartbeat:")) throw unprocessable("The heartbeat idempotency namespace is reserved for run receipts");
+    let created = true;
+    const event = await withOperationAccountingTransaction(db, companyId, (tx, publications) => {
+      created = true;
+      return createCostEventInTransaction(tx, companyId, data, publications, actor, { onSourceReplay: () => { created = false; } });
+    });
+    return { event, created };
+  };
   return {
-    createEvent: async (companyId: string, data: Omit<typeof costEvents.$inferInsert, "companyId" | "receiptHash" | "costCents"> & { costCents: MoneyInput }, actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">) => {
-      if (data.idempotencyKey?.startsWith("heartbeat:")) throw unprocessable("The heartbeat idempotency namespace is reserved for run receipts");
-      const event = await withOperationAccountingTransaction(db, companyId, (tx, publications) => createCostEventInTransaction(tx, companyId, data, publications, actor));
-      return event;
-    },
+    createEvent: async (companyId: string, data: Omit<typeof costEvents.$inferInsert, "companyId" | "receiptHash" | "costCents"> & { costCents: MoneyInput }, actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">) =>
+      (await createEventWithOutcome(companyId, data, actor)).event,
 
-    /**
-     * Fork: replay-safe ingestion keyed by the source identity
-     * (sourceSystem, sourceAccountId, sourceEventId). A replay of the same
-     * source event returns the stored row with `created: false`; a replay with a
-     * different payload is a conflict.
-     */
-    createEventWithOutcome: async (companyId: string, data: Omit<typeof costEvents.$inferInsert, "companyId" | "receiptHash" | "costCents"> & { costCents: MoneyInput }, actor?: Pick<LogActivityInput, "actorType" | "actorId" | "agentId">) => {
-      if (data.sourceSystem && data.sourceAccountId && data.sourceEventId) {
-        const [existing] = await db.select().from(costEvents).where(and(
-          eq(costEvents.companyId, companyId),
-          eq(costEvents.sourceSystem, data.sourceSystem),
-          eq(costEvents.sourceAccountId, data.sourceAccountId),
-          eq(costEvents.sourceEventId, data.sourceEventId),
-        ));
-        if (existing) {
-          const samePayload = existing.agentId === data.agentId
-            && existing.provider === data.provider
-            && existing.model === data.model
-            && existing.occurredAt.getTime() === data.occurredAt.getTime()
-            && normalizeCents(String(existing.costCents)) === normalizeCents(data.costCents);
-          if (!samePayload) throw conflict("Source event identity already exists with a different cost payload");
-          return { event: existing, created: false };
-        }
-      }
-      if (data.idempotencyKey?.startsWith("heartbeat:")) throw unprocessable("The heartbeat idempotency namespace is reserved for run receipts");
-      const event = await withOperationAccountingTransaction(db, companyId, (tx, publications) => createCostEventInTransaction(tx, companyId, data, publications, actor));
-      return { event, created: true };
-    },
+    createEventWithOutcome,
 
     summary: async (companyId: string, range?: CostDateRange) => {
       const resolvedRange = resolveCostDateRange(range);

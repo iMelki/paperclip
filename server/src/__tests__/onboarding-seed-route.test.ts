@@ -639,7 +639,9 @@ describeEmbeddedPostgres("POST /api/companies/:companyId/onboarding-seed", () =>
     expect(response.body.applied).toBe(true);
     const companyAgents = await ctx.db.select().from(agents).where(eq(agents.companyId, companyId));
     expect(companyAgents).toHaveLength(1);
-    expect(companyAgents[0]?.status).toBe("idle");
+    // The lifecycle commits an ungated hire paused/preparing and activates it to
+    // idle asynchronously; it never waits for the board.
+    expect(companyAgents[0]).toMatchObject({ status: "paused", lifecycleState: "preparing", lifecycleHolds: [] });
     expect(companyAgents[0]?.role).toBe("ceo");
     const companyIssues = await ctx.db.select().from(issues).where(eq(issues.companyId, companyId));
     expect(companyIssues[0]?.assigneeAgentId).toBe(companyAgents[0]?.id);
@@ -744,5 +746,44 @@ describeEmbeddedPostgres("POST /api/companies/:companyId/onboarding-seed", () =>
     const after = await ctx.db.select().from(issues).where(eq(issues.companyId, companyId));
     expect(after).toHaveLength(1);
     expect(after[0]?.assigneeAgentId).toBe(ceo?.id);
+  });
+
+  it("assigns a previously seeded task to the lead when its pending hire is approved", async () => {
+    const { companyId, userId, app } = await seedCompany();
+    await ctx.db.update(companies).set({ requireBoardApprovalForNewAgents: true }).where(eq(companies.id, companyId));
+    expect((await post(app, companyId, SEED)).status).toBe(200);
+    const [task, other] = await ctx.db.insert(issues).values([
+      { companyId, title: "Seeded before the upgrade", status: "todo", issueNumber: 1 },
+      { companyId, title: "Unrelated work", status: "todo", issueNumber: 2 },
+    ]).returning();
+    await ctx.db.update(companyOnboardingSeeds).set({ issueId: task!.id }).where(eq(companyOnboardingSeeds.companyId, companyId));
+    const [ceo] = await ctx.db.select().from(agents).where(eq(agents.companyId, companyId));
+    const [approval] = await ctx.db.select().from(approvals)
+      .where(and(eq(approvals.companyId, companyId), eq(approvals.type, "hire_agent")));
+
+    await approvalService(ctx.db).approve(approval!.id, userId);
+
+    const after = await ctx.db.select().from(issues).where(eq(issues.companyId, companyId));
+    expect(after.find((row) => row.id === task!.id)?.assigneeAgentId).toBe(ceo!.id);
+    expect(after.find((row) => row.id === other!.id)?.assigneeAgentId).toBeNull();
+  });
+
+  it("requests the missing approval when a retry finds the pending hire without one", async () => {
+    const { companyId, app } = await seedCompany();
+    await ctx.db.update(companies).set({ requireBoardApprovalForNewAgents: true }).where(eq(companies.id, companyId));
+    expect((await post(app, companyId, SEED)).status).toBe(200);
+    // The hire committed but the seed died before its approval and record did.
+    await ctx.db.delete(approvals).where(eq(approvals.companyId, companyId));
+    await ctx.db.delete(companyOnboardingSeeds).where(eq(companyOnboardingSeeds.companyId, companyId));
+
+    expect((await post(app, companyId, SEED)).status).toBe(200);
+
+    const companyAgents = await ctx.db.select().from(agents).where(eq(agents.companyId, companyId));
+    expect(companyAgents).toHaveLength(1);
+    expect(companyAgents[0]?.status).toBe("pending_approval");
+    const hires = await ctx.db.select().from(approvals)
+      .where(and(eq(approvals.companyId, companyId), eq(approvals.type, "hire_agent")));
+    expect(hires).toHaveLength(1);
+    expect(hires[0]).toMatchObject({ status: "pending", payload: { agentId: companyAgents[0]?.id } });
   });
 });

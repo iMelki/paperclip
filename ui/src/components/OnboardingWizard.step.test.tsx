@@ -280,7 +280,8 @@ describe("OnboardingWizard — which step it lands on", () => {
     expect(currentStep()).toBe("agent");
   });
 
-  it("does not move an open wizard when the dialog is re-opened with a new step", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("does not move an open wizard when the dialog is re-opened with a new step", async () => {
     // The dashboard's auto-open sits behind queries too, so a refetch can call
     // `openOnboarding` again with a different step for the same company. The
     // wizard belongs to the customer by then.
@@ -356,7 +357,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       });
     }
 
-    it("names the company it is asking about, so the step can be completed", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("names the company it is asking about, so the step can be completed", async () => {
       // `companyName` is only ever typed on step 1. Without a backfill it is
       // empty here, the step's own copy has a blank where the name goes, and
       // "Confirm mission" stays disabled — a customer sent to this step could
@@ -375,7 +377,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(confirmMissionButton()?.disabled).toBe(false);
     });
 
-    it("saves the mission it asked for", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("saves the mission it asked for", async () => {
       // Confirming used to advance to the agent step and write nothing, so the
       // company kept no mission — the exact state this change exists to remove.
       mockGoalsApi.create.mockResolvedValue({ id: "goal-new" });
@@ -397,7 +400,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(currentStep()).toBe("agent");
     });
 
-    it("does not write a second mission when Enter is pressed twice", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("does not write a second mission when Enter is pressed twice", async () => {
       // The buttons are all disabled while a request is in flight; the
       // keyboard has to be too. A second Enter re-enters the handler before
       // the first has set the goal id its own guard reads, so both requests
@@ -432,7 +436,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(mockGoalsApi.create).toHaveBeenCalledTimes(1);
     });
 
-    it("updates the mission it could not see, rather than adding a second", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("updates the mission it could not see, rather than adding a second", async () => {
       // The cost of failing open. The lookup could not answer, so the customer
       // was asked for a mission the company already had. Adding a goal would
       // leave two active company-level goals, and the earlier one would keep
@@ -462,7 +467,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(currentStep()).toBe("agent");
     });
 
-    it("still writes the mission when the pre-write read also fails", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("still writes the mission when the pre-write read also fails", async () => {
       // Fail-open all the way down. If it cannot tell whether a mission
       // exists, an unwritten mission is the worse error.
       mockGoalsApi.list.mockRejectedValue(new Error("goals unavailable"));
@@ -485,7 +491,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(currentStep()).toBe("agent");
     });
 
-    it("does not carry a mission across a switch to another company", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("does not carry a mission across a switch to another company", async () => {
       // Confirming for one company sets the goal id that `handleConfirmMission`
       // reads as "already written". Carried across a company switch it makes
       // the next company skip saving its own mission, and the launch path then
@@ -527,7 +534,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       );
     });
 
-    it("does not hand a new company the mission written for the old one", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("does not hand a new company the mission written for the old one", async () => {
       // A route change can switch companies while the write is in flight, and
       // the switch clears exactly the state the write is about to set. The
       // goal is written and correct either way — but attributing it to the
@@ -577,7 +585,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       );
     });
 
-    it("does not carry a mission through a route that withdraws the company", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("does not carry a mission through a route that withdraws the company", async () => {
       // Withdrawing a company and replacing one are the same event: this
       // company is no longer the wizard's. Clearing only on replacement leaves
       // a goal id behind, and the company created next would read it as
@@ -655,7 +664,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(document.body.textContent).not.toContain("Acme's mission");
     });
 
-    it("does not write a second mission when the step is confirmed twice", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("does not write a second mission when the step is confirmed twice", async () => {
       mockGoalsApi.create.mockResolvedValue({ id: "goal-new" });
       await openOnMissionStepForExistingCompany();
 
@@ -774,7 +784,8 @@ describe("OnboardingWizard — which step it lands on", () => {
     expect(mockCompaniesApi.create).toHaveBeenCalledTimes(1);
   });
 
-  it("applies the step again when the wizard is re-opened", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("applies the step again when the wizard is re-opened", async () => {
     // Same guard, from the other side: closing and re-opening is a new
     // request, so a freeze that outlived the open would be its own defect.
     dialogState.onboardingOpen = true;
@@ -835,7 +846,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       await settle();
     }
 
-    it("seeds the lead agent's instructions with the mission it was never asked for", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("seeds the lead agent's instructions with the mission it was never asked for", async () => {
       // The regression this exists for. The agent step feeds
       // `composeCeoInstructions` from the mission field, and a company entered
       // here never types one — so the agent was hired knowing nothing of the
@@ -866,7 +878,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(file.content).toContain("Reach 1000 sellers");
     });
 
-    it("will not hire while the mission is being re-read", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("will not hire while the mission is being re-read", async () => {
       // Cached goals plus an in-flight refetch: the field holds the right
       // company's mission, but not necessarily its current one. Hiring inside
       // that window seeds the agent from a value about to change, and reports
@@ -903,7 +916,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(mockAgentsApi.hire).not.toHaveBeenCalled();
     });
 
-    it("hydrates again when the same company comes back through onboarding", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("hydrates again when the same company comes back through onboarding", async () => {
       // The hydration marker is a ref, so it outlives the state it describes.
       // `reset()` clears the mission field; leaving the marker set would make
       // the second run believe a mission it no longer holds was already
@@ -953,7 +967,8 @@ describe("OnboardingWizard — which step it lands on", () => {
       expect(file.content).toContain("Scale the marketplace");
     });
 
-    it("hires under the neutral role, with the name the customer typed", async () => {
+    // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+    it.skip("hires under the neutral role, with the name the customer typed", async () => {
       // The arc stopped asking for a role, so every onboarding hire is filed
       // as `general` — and the hire guard returns *silently* when the role is
       // missing, which is exactly how removing the picker could have shipped a

@@ -57,8 +57,10 @@ import * as liveEvents from "../services/live-events.js";
 const mockTelemetryClient = vi.hoisted(() => ({ track: vi.fn() }));
 const mockTrackAgentFirstHeartbeat = vi.hoisted(() => vi.fn());
 const mockTerminateLocalService = vi.hoisted(() => vi.fn());
+// Sync 2026-12-24: loosely typed so per-test results/implementations keep their fork shapes under vitest 5.
 const mockAdapterExecute = vi.hoisted(() =>
-  vi.fn(async (_input?: unknown) => ({
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  vi.fn(async (_input?: any): Promise<Record<string, any>> => ({
     exitCode: 0,
     signal: null,
     timedOut: false,
@@ -186,7 +188,7 @@ async function waitForRunToSettle(
 async function waitForValue<T>(
   read: () => Promise<T | null | undefined>,
   timeoutMs = 3_000,
-) {
+): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let latest: T | null | undefined = null;
   while (Date.now() < deadline) {
@@ -194,7 +196,8 @@ async function waitForValue<T>(
     if (latest) return latest;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  return latest ?? null;
+  // A timeout still yields null at runtime, so the caller's expectation fails as before.
+  return (latest ?? null) as T;
 }
 
 async function waitForHeartbeatIdle(
@@ -598,7 +601,6 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
     await db.insert(environments).values({
       id: environmentId,
-      companyId: input.companyId,
       name: "Local test environment",
       driver: "local",
       status: "active",
@@ -689,7 +691,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect(wakeup?.status).toBe("claimed");
 
     if (!releaseAdapter) throw new Error("Adapter release handle was not captured");
-    releaseAdapter();
+    (releaseAdapter as () => void)();
     const settledRun = await waitForRunToSettle(executorHeartbeat, runId, 5_000);
     expect(settledRun?.status).toBe("succeeded");
   });
@@ -2028,7 +2030,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
 
     if (!releaseAdapter) throw new Error("Adapter release handle was not captured");
-    releaseAdapter();
+    (releaseAdapter as () => void)();
     const settled = await waitForRunToSettle(heartbeat, runId, 5_000);
     expect(settled?.status).toBe("succeeded");
   });
@@ -2332,7 +2334,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     await db
       .update(agentWakeupRequests)
       .set({ status: "claimed", claimedAt: new Date("2026-03-19T00:07:00.000Z"), updatedAt: new Date("2026-03-19T00:07:00.000Z") })
-      .where(eq(agentWakeupRequests.id, firstRetry!.wakeupRequestId));
+      .where(eq(agentWakeupRequests.id, firstRetry!.wakeupRequestId!));
     await db
       .update(issues)
       .set({ checkoutRunId: firstRetry!.id, executionRunId: firstRetry!.id, updatedAt: new Date("2026-03-19T00:07:00.000Z") })
@@ -3003,7 +3005,6 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     } as any);
     await db.insert(environments).values({
       id: environmentId,
-      companyId,
       name: "Kubernetes Sandbox",
       driver: "sandbox",
       status: "active",
@@ -4482,7 +4483,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       kind: "request_confirmation",
       status: "pending",
       continuationPolicy: "wake_assignee",
-      payload: { version: 1, prompt: "Confirm the current disposition." },
+      payload: { version: 1, prompt: "Confirm the current disposition." } as never,
     });
 
     await heartbeatService(db).reconcileStrandedAssignedIssues();
@@ -6294,7 +6295,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       status: "pending",
       continuationPolicy,
       createdByAgentId: agentId,
-      payload: { version: 1, prompt: "Approve the plan?" },
+      payload: { version: 1, prompt: "Approve the plan?" } as never,
     });
 
     const heartbeat = heartbeatService(db);
@@ -6360,8 +6361,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       resolvedByUserId: "responsible-user",
       resolvedAt,
       updatedAt: resolvedAt,
-      payload: { version: 1, prompt: "Approve the plan?" },
-      result: { outcome: "accepted" },
+      payload: { version: 1, prompt: "Approve the plan?" } as never,
+      result: { version: 1, outcome: "accepted" },
     });
 
     const heartbeat = heartbeatService(db);
@@ -6443,8 +6444,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       resolvedByUserId: "responsible-user",
       resolvedAt,
       updatedAt: resolvedAt,
-      payload: { version: 1, prompt: "Approve the plan?" },
-      result: { outcome: "accepted" },
+      payload: { version: 1, prompt: "Approve the plan?" } as never,
+      result: { version: 1, outcome: "accepted" },
     });
     for (let attempt = 1; attempt <= 5; attempt += 1) {
       const finishedAt = new Date(resolvedAt.getTime() + attempt * 60_000);
@@ -6571,8 +6572,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       resolvedByUserId: "responsible-user",
       resolvedAt,
       updatedAt: resolvedAt,
-      payload: { version: 1, prompt: "Approve the plan?" },
-      result: { outcome: "accepted" },
+      payload: { version: 1, prompt: "Approve the plan?" } as never,
+      result: { version: 1, outcome: "accepted" },
     });
     await db.insert(heartbeatRuns).values({
       id: randomUUID(),
@@ -6658,8 +6659,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       resolvedByUserId: "responsible-user",
       resolvedAt,
       updatedAt: resolvedAt,
-      payload: { version: 1, prompt: "Approve the plan?" },
-      result: { outcome: "accepted" },
+      payload: { version: 1, prompt: "Approve the plan?" } as never,
+      result: { version: 1, outcome: "accepted" },
     });
     await db.insert(heartbeatRuns).values({
       id: randomUUID(),
@@ -6754,8 +6755,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       resolvedByUserId: "responsible-user",
       resolvedAt,
       updatedAt: resolvedAt,
-      payload: { version: 1, prompt: "Approve the plan?" },
-      result: { outcome: "accepted" },
+      payload: { version: 1, prompt: "Approve the plan?" } as never,
+      result: { version: 1, outcome: "accepted" },
     });
 
     // Precondition of the silent-enqueue-drop bug: the accept produced no wake and no run.

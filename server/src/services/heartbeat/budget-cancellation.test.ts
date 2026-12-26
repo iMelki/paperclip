@@ -6,7 +6,7 @@ import { agents, agentWakeupRequests, browserUseRuns, browserUseSessions, budget
 import { eq, inArray, sql } from "drizzle-orm";
 import { describe, expect, it, vi } from "vitest";
 import { runningProcesses } from "../../adapters/index.js";
-import { terminateLocalService } from "../local-service-supervisor.js";
+import { terminateLocalService, type LocalServiceTerminationResult } from "../local-service-supervisor.js";
 import { persistUsageReceipt } from "../usage-receipts.js";
 import { registerBudgetEnforcementWork } from "../budget-enforcement-worker.js";
 import { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
@@ -22,6 +22,7 @@ import {
   pendingBudgetRunIdsForScopeQuery,
 } from "./budget-cancellation.js";
 import { callbacks, runControlPostgresSupport, setupRunControlDatabase } from "./__tests__/run-control-fixtures.js";
+const TERMINATED: LocalServiceTerminationResult = { pid: null, attempted: true, confirmedStopped: true, outcome: "terminated" };
 
 vi.mock("../live-events.js", () => ({ publishLiveEvent: vi.fn() }));
 vi.mock("../local-service-supervisor.js", async (importOriginal) => ({
@@ -84,6 +85,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("scoped budget cancellatio
       maximumActive = Math.max(maximumActive, active);
       if (!releaseAll) await new Promise<void>(resolve => releases.set(input.pid, resolve));
       active -= 1;
+      return TERMINATED;
     });
     const deps = callbacks(db);
     const delivery = createHeartbeatRunControl(db, deps).cancelBudgetScopeWork({ companyId: company.id,
@@ -136,7 +138,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("scoped budget cancellatio
       scopeId: project.id, windowKind: "lifetime", amount: 100, notifyEnabled: false }).returning();
     let releaseTermination!: () => void;
     const termination = new Promise<void>(resolve => { releaseTermination = resolve; });
-    vi.mocked(terminateLocalService).mockImplementation(async () => termination);
+    vi.mocked(terminateLocalService).mockImplementation(async () => termination.then(() => TERMINATED));
     const deps = callbacks(db);
     const control = createHeartbeatRunControl(db, deps);
     const errors = vi.fn();
@@ -207,6 +209,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("scoped budget cancellatio
     runningProcesses.set(other.id, { child: { pid: 434343 } as never, graceSec: 4, processGroupId: 434343 });
     vi.mocked(terminateLocalService).mockImplementation(async input => {
       if (input.pid === 424242) throw new Error("provider unreachable");
+      return TERMINATED;
     });
     const deps = callbacks(db);
     const control = createHeartbeatRunControl(db, deps);
@@ -215,7 +218,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("scoped budget cancellatio
     expect((await deps.getRun(other.id))?.status).toBe("cancelled");
     expect(await deps.getRun(failed.id)).toMatchObject({ status: "running", resultJson: { startupCancellation: expect.any(Object) } });
     expect(runningProcesses.has(failed.id)).toBe(true);
-    vi.mocked(terminateLocalService).mockResolvedValue(undefined);
+    vi.mocked(terminateLocalService).mockResolvedValue(TERMINATED);
     await control.cancelBudgetScopeWork(scope);
     expect(await deps.getRun(failed.id)).toMatchObject({ status: "cancelled", resultJson: { executionCancellation: { state: "acknowledged" } } });
   });
@@ -236,6 +239,7 @@ describe.skipIf(!runControlPostgresSupport.supported)("scoped budget cancellatio
       maximumActive = Math.max(maximumActive, active);
       if (!releaseAll) await new Promise<void>(resolve => releases.set(input.pid, resolve));
       active -= 1;
+      return TERMINATED;
     });
     const deliveries = [agent, otherAgent].map(selected => createHeartbeatRunControl(db, callbacks(db))
       .cancelBudgetScopeWork({ companyId: company.id, scopeType: "agent", scopeId: selected.id }));

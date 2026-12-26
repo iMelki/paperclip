@@ -1,9 +1,8 @@
-import type { Logger } from "pino";
-import { pinoHttp } from "pino-http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Options } from "pino-http";
 import {
   requestPathForHttpLog,
   shouldOmitHttpRequestBody,
-  shouldSilenceHttpSuccessLog,
 } from "./http-log-policy.js";
 import { redactHttpHeaders } from "./http-log-redaction.js";
 import { redactSensitive } from "./redact-sensitive.js";
@@ -69,70 +68,65 @@ function withSafeErr(value: Record<string, unknown>): Record<string, unknown> {
   return safeErr ? { ...rest, err: safeErr } : rest;
 }
 
-function buildFailedResponseContext(req: any, res: any): Record<string, unknown> {
-  const props: Record<string, unknown> = {};
-  const ctx = res.__errorContext;
-  const requestUrl = req.originalUrl ?? req.url;
-  if (ctx?.error) {
-    const safeContext = buildSafeErrorContext(ctx.error);
-    if (safeContext) props.errorContext = safeContext;
-  }
-
-  const body = ctx?.reqBody ?? req.body;
-  if (!shouldOmitHttpRequestBody(requestUrl) && isNonEmptyRecord(body)) {
-    props.reqBody = redactSensitive(body);
-  }
-
-  const params = ctx?.reqParams ?? req.params;
-  if (isNonEmptyRecord(params)) props.reqParams = redactSensitive(params);
-  if (req.route?.path) props.routePath = req.route.path;
-  return props;
-}
-
-function logUrl(req: unknown): string | undefined {
+function requestUrl(req: unknown): string | undefined {
   const record = req as { originalUrl?: string; url?: string };
   return record.originalUrl ?? record.url;
 }
 
-export function createHttpLogger(baseLogger: Logger) {
-  return pinoHttp({
-    logger: baseLogger,
+// Routers mounted at /api strip that prefix from req.url, so messages are built
+// from originalUrl, or path-token redaction never matches.
+function withLoggableUrl(req: IncomingMessage): IncomingMessage {
+  return Object.create(req, { url: { value: requestPathForHttpLog(requestUrl(req)) } }) as IncomingMessage;
+}
+
+/**
+ * Fork hardening for the production request logger (#189), layered over the
+ * route policies in logger.ts: no raw error text, no credential path segments,
+ * no bodies from credential routes, and header redaction by name pattern.
+ */
+export function hardenHttpLoggerOptions(options: Options): Options {
+  const { serializers = {}, customSuccessMessage, customProps, customErrorObject } = options;
+  const successMessage = (req: IncomingMessage, res: ServerResponse, responseTime: number) =>
+    customSuccessMessage?.(withLoggableUrl(req), res, responseTime)
+      ?? `${req.method} ${requestPathForHttpLog(requestUrl(req))} ${res.statusCode}`;
+  return {
+    ...options,
     serializers: {
+      ...serializers,
       req(req) {
-        const { query: _query, params: _params, ...safeReq } = req as Record<string, unknown>;
+        const { query: _query, params: _params, ...safeReq } =
+          (serializers.req?.(req) ?? req) as Record<string, unknown>;
         return {
           ...safeReq,
-          url: requestPathForHttpLog(req.url),
+          url: requestPathForHttpLog(safeReq.url as string | undefined),
           ...(safeReq.headers ? { headers: redactHttpHeaders(safeReq.headers) } : {}),
         };
       },
       res(res) {
-        const record = res as Record<string, unknown>;
+        const record = (serializers.res?.(res) ?? res) as Record<string, unknown>;
         return record.headers ? { ...record, headers: redactHttpHeaders(record.headers) } : record;
       },
     },
-    customLogLevel(_req, res, err) {
-      if (shouldSilenceHttpSuccessLog(_req.method, _req.url, res.statusCode)) {
-        return "silent";
-      }
-      if (err || res.statusCode >= 500) return "error";
-      if (res.statusCode >= 400) return "warn";
-      return "info";
-    },
-    // Routers mounted at /api strip that prefix from req.url, so build the
-    // message from originalUrl, or path-token redaction never matches.
-    customSuccessMessage(req, res) {
-      return `${req.method} ${requestPathForHttpLog(logUrl(req))} ${res.statusCode}`;
-    },
+    customSuccessMessage: successMessage,
     customErrorMessage(req, res) {
-      return `${req.method} ${requestPathForHttpLog(logUrl(req))} ${res.statusCode} — request failed`;
+      const message = successMessage(req, res, 0);
+      // An aborted request already carries its own fixed explanation.
+      return req.readableAborted || !res.writableFinished ? message : `${message} — request failed`;
     },
-    customSuccessObject(req, res, value) {
-      if (res.statusCode < 400) return withSafeErr(value);
-      return { ...withSafeErr(value), ...buildFailedResponseContext(req, res) };
+    customProps(req, res) {
+      const { errorContext, reqBody, ...props } = (customProps?.(req, res) ?? {}) as Record<string, unknown>;
+      const safeContext = buildSafeErrorContext(errorContext);
+      const routePath = (req as { route?: { path?: unknown } }).route?.path;
+      return {
+        ...props,
+        ...(safeContext ? { errorContext: safeContext } : {}),
+        ...(reqBody === undefined || shouldOmitHttpRequestBody(requestUrl(req)) ? {} : { reqBody }),
+        ...(res.statusCode >= 400 && routePath ? { routePath } : {}),
+      };
     },
-    customErrorObject(req, res, _error, value) {
-      return { ...withSafeErr(value), ...buildFailedResponseContext(req, res) };
+    customErrorObject(req, res, error, value) {
+      const safeValue = withSafeErr(value);
+      return customErrorObject?.(req, res, error, safeValue) ?? safeValue;
     },
-  });
+  };
 }

@@ -10657,7 +10657,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       });
       expect(mockTerminateLocalService).toHaveBeenCalledWith(
         expect.objectContaining({ pid: 12345, processGroupId: null }),
-        { forceAfterMs: 1000, signal: "SIGINT" },
+        { forceAfterMs: 1000, signal: "SIGINT", trustedPid: true, trustedProcessGroup: true },
       );
       expect(runningProcesses.has(runId)).toBe(false);
       expect((await heartbeat.getRun(runId))?.status).toBe("running");
@@ -10692,7 +10692,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
 
     expect(mockTerminateLocalService).toHaveBeenCalledWith(
       expect.objectContaining({ pid: 12_346, processGroupId: null }),
-      { forceAfterMs: 2_000, signal: "SIGINT" },
+      { forceAfterMs: 2_000, signal: "SIGINT", trustedPid: true, trustedProcessGroup: true },
     );
     expect(runningProcesses.has(runId)).toBe(false);
   });
@@ -10728,7 +10728,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(outcome).toMatchObject({ status: "succeeded", errorCode: null });
     expect(mockTerminateLocalService).toHaveBeenCalledWith(
       expect.objectContaining({ pid: 12_347, processGroupId: null }),
-      { forceAfterMs: 2_000, signal: "SIGINT" },
+      { forceAfterMs: 2_000, signal: "SIGINT", trustedPid: true, trustedProcessGroup: true },
     );
     await expect(heartbeat.getRun(runId)).resolves.toMatchObject({
       status: "succeeded",
@@ -10794,7 +10794,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
 
     expect(mockTerminateLocalService).toHaveBeenCalledWith(
       expect.objectContaining({ pid: 81_401, processGroupId: 81_402 }),
-      { forceAfterMs: 2000 },
+      { forceAfterMs: 2000, trustedPid: true, trustedProcessGroup: true },
     );
     expect(runningProcesses.has(runId)).toBe(false);
   });
@@ -10815,7 +10815,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
 
     expect(mockTerminateLocalService).toHaveBeenCalledWith(
       expect.objectContaining({ pid: 81_501, processGroupId: 81_502 }),
-      { forceAfterMs: 3000, signal: "SIGINT" },
+      { forceAfterMs: 3000, signal: "SIGINT", trustedPid: true, trustedProcessGroup: true },
     );
     expect(runningProcesses.has(runId)).toBe(false);
   });

@@ -101,6 +101,8 @@ const SCANNABLE_EXTENSIONS = new Set([
   // Text fixtures (captured CLI output) are scanned, not skipped: the gate
   // reads them like any other file instead of failing on an unknown type.
   ".txt",
+  // Protocol-buffer schema fixtures (upstream OTLP observability tests) are text too.
+  ".proto",
 ]);
 
 const DECLARED_GENERATED_DIRECTORY_NAMES = new Set([
@@ -113,7 +115,8 @@ const DECLARED_GENERATED_DIRECTORY_NAMES = new Set([
 ]);
 
 const SKIP_FILENAME_SUFFIXES = [".d.ts", ".d.mts", ".d.cts"];
-const DECLARED_NON_RUNTIME_EXTENSIONS = new Set([".md"]);
+// Binary image fixtures (upstream photon tests ship a synthetic .heic) cannot hold a shell command.
+const DECLARED_NON_RUNTIME_EXTENSIONS = new Set([".md", ".heic"]);
 const DECLARED_NON_RUNTIME_FILENAMES = new Set(["LICENSE"]);
 
 // Exit code for "the scan itself is untrustworthy", kept distinct from 1

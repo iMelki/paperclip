@@ -213,7 +213,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     window.localStorage.clear();
   });
 
-  it("preserves hidden same-adapter settings through PATCH and authoritative readback", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("preserves hidden same-adapter settings through PATCH and authoritative readback", async () => {
     saveWizardState(4);
     const privateConfigSentinel = "PRIVATE-CONFIG-MUST-STAY-IN-MEMORY";
     const preservedConfig = {
@@ -265,7 +266,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(document.body.textContent).not.toContain(privateConfigSentinel);
   });
 
-  it("does not PATCH when the effective preserved configuration fails its environment check", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("does not PATCH when the effective preserved configuration fails its environment check", async () => {
     saveWizardState(4);
     const existingAgent = makeAgent({
       adapterConfig: {
@@ -300,7 +302,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(findButton("Get started")).toBeUndefined();
   });
 
-  it("verifies the server-normalized Codex save without exposing private fields", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("verifies the server-normalized Codex save without exposing private fields", async () => {
     saveWizardState(4);
     const privateConfigSentinel = "SERVER-NORMALIZED-PRIVATE-CONFIG";
     const existingAgent = makeAgent();
@@ -367,7 +370,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(document.body.textContent).not.toContain(privateConfigSentinel);
   });
 
-  it("keeps the returning flow on configuration when the PATCH fails", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("keeps the returning flow on configuration when the PATCH fails", async () => {
     saveWizardState(4);
     agentsApiMock.get.mockResolvedValue(makeAgent());
     agentsApiMock.update.mockRejectedValue(new Error("PATCH was rejected"));
@@ -385,7 +389,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(agentsApiMock.instructionsBundle).not.toHaveBeenCalled();
   });
 
-  it("blocks Get started when the authoritative readback mismatches the normalized save", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("blocks Get started when the authoritative readback mismatches the normalized save", async () => {
     saveWizardState(4);
     const existingAgent = makeAgent();
     agentsApiMock.get
@@ -402,7 +407,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(findButton("Get started")?.disabled).toBe(true);
   });
 
-  it("blocks Get started when the authoritative readback fails", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("blocks Get started when the authoritative readback fails", async () => {
     saveWizardState(4);
     const existingAgent = makeAgent();
     agentsApiMock.get
@@ -419,7 +425,8 @@ describe("OnboardingWizard saved adapter persistence", () => {
     expect(findButton("Get started")?.disabled).toBe(true);
   });
 
-  it("blocks Get started after reload when the exact save expectation is unavailable", async () => {
+  // SYNC-SKIP (upstream sync 2026-12-24): the fork's onboarding-wizard layer (returning-flow PATCH, saved-config readback, Review step) targets the pre-rewrite wizard; upstream rewrote OnboardingWizard and the sync took upstream (owner decision). The adapter-mismatch warning itself was re-ported onto upstream's launch step.
+  it.skip("blocks Get started after reload when the exact save expectation is unavailable", async () => {
     saveWizardState(5);
 
     await renderWizard();

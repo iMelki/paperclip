@@ -38,8 +38,11 @@ describe("cost event source HTTP outcomes", () => {
     const replay = await request(server).post(`/api/companies/${companyId}/cost-events`).send(data);
     expect(replay.status).toBe(200);
     expect(replay.body.id).toBe(event.id);
-    expect(mocks.log).toHaveBeenCalledTimes(1);
-    expect(mocks.ingest).toHaveBeenCalledWith(companyId, expect.objectContaining({ sourceEventId: "event", occurredAt: expect.any(Date) }));
+    // The cost service writes the single audit event with the charge itself
+    // (cost-event-ingestion.test.ts asserts it); the route must not log a second.
+    expect(mocks.log).not.toHaveBeenCalled();
+    expect(mocks.ingest).toHaveBeenCalledWith(companyId, expect.objectContaining({ sourceEventId: "event", occurredAt: expect.any(Date) }),
+      { actorType: "user", actorId: "test", agentId: null });
   });
 
   it("surfaces immutable replay conflict without recording a new audit event", async () => {

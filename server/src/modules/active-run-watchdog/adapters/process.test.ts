@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runningProcesses } from "../../../adapters/utils.js";
-import { isPidAlive, isProcessGroupAlive, terminateLocalService } from "../../../services/local-service-supervisor.js";
+import { isPidAlive, isProcessGroupAlive, terminateLocalService, type LocalServiceTerminationResult } from "../../../services/local-service-supervisor.js";
 import { createProcessAdapter } from "./process.js";
+const TERMINATED: LocalServiceTerminationResult = { pid: null, attempted: true, confirmedStopped: true, outcome: "terminated" };
 
 vi.mock("../../../services/local-service-supervisor.js", () => ({
   isPidAlive: vi.fn(),
@@ -74,7 +75,7 @@ describe("adapters", () => {
     it("reports terminated when the live process stops after termination", async () => {
       mockedIsPidAlive.mockReturnValueOnce(true).mockReturnValueOnce(false);
       mockedIsProcessGroupAlive.mockReturnValue(false);
-      mockedTerminateLocalService.mockResolvedValue(undefined);
+      mockedTerminateLocalService.mockResolvedValue(TERMINATED);
       const adapter = createProcessAdapter();
 
       const outcome = await adapter.cleanupRunProcess({
@@ -119,7 +120,7 @@ describe("adapters", () => {
 
     it("uses a valid process group when no pid is available", async () => {
       mockedIsProcessGroupAlive.mockReturnValueOnce(true).mockReturnValueOnce(false);
-      mockedTerminateLocalService.mockResolvedValue(undefined);
+      mockedTerminateLocalService.mockResolvedValue(TERMINATED);
       const adapter = createProcessAdapter();
 
       const outcome = await adapter.cleanupRunProcess({
@@ -154,7 +155,7 @@ describe("adapters", () => {
       async ({ fallbackPid, fallbackProcessGroupId }) => {
         mockedIsPidAlive.mockReturnValue(true);
         mockedIsProcessGroupAlive.mockReturnValue(false);
-        mockedTerminateLocalService.mockResolvedValue(undefined);
+        mockedTerminateLocalService.mockResolvedValue(TERMINATED);
         const adapter = createProcessAdapter();
 
         const outcome = await adapter.cleanupRunProcess({

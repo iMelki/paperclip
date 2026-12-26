@@ -3365,15 +3365,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
   }
 
-  async function resumeQueuedRuns() {
+  /**
+   * Fork (#246): `agentIds` resumes only those agents' queues, so a routine that discarded
+   * queued execution work can restart exactly the queues it touched after its delete commits.
+   */
+  async function resumeQueuedRuns(options: { agentIds?: string[] } = {}) {
     if (isRunAdmissionClosed()) return;
-    await resumeDeferredExecutionReceipts();
-    await resumeQueuedRunsAfterDrain();
+    const agentIds = options.agentIds ? [...new Set(options.agentIds)] : null;
+    if (agentIds?.length === 0) return;
+    if (!agentIds) await resumeDeferredExecutionReceipts();
+    await resumeQueuedRunsAfterDrain(undefined, agentIds);
   }
 
   // Release admission promptly without first scanning unrelated recovery work.
   // Every run still passes the ordinary per-agent claim and dispatch gates.
-  async function resumeQueuedRunsAfterDrain(scope?: { companyId: string }) {
+  async function resumeQueuedRunsAfterDrain(scope?: { companyId: string }, agentIds?: string[] | null) {
     const refreshing = refreshRunAdmission();
     if (refreshing) await refreshing;
     if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return;
@@ -3386,6 +3392,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         and(
           eq(heartbeatRuns.status, "queued"),
           scope ? eq(heartbeatRuns.companyId, scope.companyId) : undefined,
+          agentIds ? inArray(heartbeatRuns.agentId, agentIds) : undefined,
           eq(companies.status, "active"),
           cutoff ? gte(heartbeatRuns.createdAt, cutoff) : undefined,
         ),

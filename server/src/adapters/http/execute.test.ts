@@ -122,14 +122,12 @@ describe("http adapter execute", () => {
   it("aborts when timeoutSec is 0 by using the env default instead of waiting forever", async () => {
     const previous = process.env.PAPERCLIP_ADAPTER_TIMEOUT_SEC;
     process.env.PAPERCLIP_ADAPTER_TIMEOUT_SEC = "0.25";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => {
-          reject(new DOMException("Aborted", "AbortError"));
-        });
-      })),
-    );
+    // Upstream sync 2026-12-24: requests go through upstream's guarded fetch seam.
+    guardedFetchMock.mockImplementation((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    }));
 
     try {
       const result = await execute({
@@ -166,14 +164,12 @@ describe("http adapter execute", () => {
   });
 
   it("honors a positive timeoutSec override", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => {
-          reject(new DOMException("Aborted", "AbortError"));
-        });
-      })),
-    );
+    // Upstream sync 2026-12-24: requests go through upstream's guarded fetch seam.
+    guardedFetchMock.mockImplementation((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    }));
 
     const result = await execute({
       runId: "run-1",

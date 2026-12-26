@@ -109,3 +109,140 @@ export function parseProviderQuotaClockReset(error: string, now: Date) {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Fork: scoped reset-clock reading for recovery (kept across the 2026-12-24
+// upstream sync). Recovery only trusts a clock that comes from the run's own
+// error (or, on the ACP path, the error and stop reason) and, for `resets`,
+// sits right after the quota statement. Every candidate is validated before
+// one is chosen, and a clock-only reset is read relative to when the run
+// failed so an elapsed reset is due now rather than tomorrow.
+// ---------------------------------------------------------------------------
+
+/** A reset this long before the failure still counts as that failure's reset. */
+export const PROVIDER_QUOTA_RESET_ELAPSED_GRACE_MS = 30 * 60 * 1000;
+/** On the ACP path a reset clock only counts when it sits right next to the quota statement. */
+export const PROVIDER_QUOTA_RESET_WINDOW_CHARS = 120;
+/**
+ * `scope` is the span right after the quota statement. On the ACP path every clock must start
+ * inside it; elsewhere `try again at` is read anywhere and only `resets` is tied to the span.
+ */
+export type ProviderQuotaResetScope = { start: number; end: number; acp: boolean };
+
+/**
+ * A timezone written after the clock without parentheses ("resets 21:30 UTC"). The pattern is
+ * case-insensitive, so ordinary prose after a clock ("try again at 10:40pm or upgrade your plan")
+ * is captured too; only a token written entirely in capitals is a timezone candidate. Whether it
+ * is a real zone is decided later, and an unknown one makes the candidate unusable.
+ */
+function readBareZone(match: RegExpMatchArray): string | undefined {
+  const token = match[6];
+  return token !== undefined && /^[A-Z]{2,5}$/.test(token) ? token : undefined;
+}
+
+export function parseScopedProviderQuotaClockReset(
+  error: string,
+  now: Date,
+  scope?: ProviderQuotaResetScope,
+  failedAt?: Date | null,
+) {
+  const matches = error.matchAll(
+    /\b(?:try again at|resets(?: at)?)\s+(\d{1,2})(?::(\d{2}))?(?![\d:])(?:\s*([ap])\.?\s*m\.?)?(?=(:?\d)?)(?:\s*\(([^)]+)\)|\s+([A-Z]{2,5}))?/gi,
+  );
+  const inScope = (candidate: RegExpMatchArray) =>
+    scope !== undefined && candidate.index! >= scope.start && candidate.index! <= scope.end;
+  // A bare `resets N` is ordinary prose ("cache resets 7 days ago"); as a quota clock it needs
+  // minutes, a meridiem or a timezone.
+  const clockLike = (candidate: RegExpMatchArray) =>
+    candidate[2] !== undefined || candidate[3] !== undefined || candidate[5] !== undefined || readBareZone(candidate) !== undefined;
+  const accepts = (candidate: RegExpMatchArray) => {
+    if (scope?.acp) return inScope(candidate) && (/^try again at/i.test(candidate[0]) || clockLike(candidate));
+    if (/^try again at/i.test(candidate[0])) return true;
+    return inScope(candidate) && clockLike(candidate);
+  };
+  // Every accepted candidate is validated before one is chosen: an impossible clock ("resets 25:99")
+  // or an unknown timezone must not hide a later, valid reset in the same text.
+  for (const match of matches) {
+    if (!accepts(match)) continue;
+    const resolved = resolveProviderQuotaClock(match, now, failedAt);
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function resolveProviderQuotaClock(match: RegExpMatchArray, now: Date, failedAt?: Date | null): Date | null {
+  // The clock is read relative to when the run failed (never later than now), so a failure
+  // examined hours after its reset sees that reset as already due instead of tomorrow's.
+  // A clock within the grace window before that moment still counts as that moment's reset.
+  const anchorMs = failedAt && !Number.isNaN(failedAt.getTime()) ? Math.min(failedAt.getTime(), now.getTime()) : now.getTime();
+  const base = new Date(anchorMs - PROVIDER_QUOTA_RESET_ELAPSED_GRACE_MS);
+  const settle = (candidate: Date, next: () => Date) => {
+    const occurrence = candidate.getTime() >= base.getTime() ? candidate : next();
+    return occurrence.getTime() > now.getTime() ? occurrence : new Date(now);
+  };
+
+  // A digit or ":digit" right after the clock ("9:00pm:30") means the token is not a clock.
+  if (match[4] !== undefined) return null;
+  const hourValue = Number.parseInt(match[1] ?? "", 10);
+  const minute = Number.parseInt(match[2] ?? "0", 10);
+  const meridiem = (match[3] ?? "").toLowerCase();
+  if (!Number.isInteger(hourValue)) return null;
+  if (meridiem ? hourValue < 1 || hourValue > 12 : hourValue < 0 || hourValue > 23) return null;
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+
+  let hour = meridiem ? hourValue % 12 : hourValue;
+  if (meridiem === "p") hour += 12;
+  const timeZone = (match[5] ?? readBareZone(match))?.trim();
+  if (!timeZone) {
+    const retryAt = new Date(base);
+    retryAt.setUTCHours(hour, minute, 0, 0);
+    return settle(retryAt, () => {
+      retryAt.setUTCDate(retryAt.getUTCDate() + 1);
+      return retryAt;
+    });
+  }
+
+  try {
+    const wallClock = (date: Date) => Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).formatToParts(date).map((part) => [part.type, part.value]),
+    );
+    const nowParts = wallClock(base);
+    const buildRetryAt = (dayOffset: number) => {
+      const targetDay = new Date(Date.UTC(
+        Number(nowParts.year),
+        Number(nowParts.month) - 1,
+        Number(nowParts.day) + dayOffset,
+        hour,
+        minute,
+      ));
+      let candidate = targetDay;
+      const targetMs = targetDay.getTime();
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const actual = wallClock(candidate);
+        const actualMs = Date.UTC(
+          Number(actual.year),
+          Number(actual.month) - 1,
+          Number(actual.day),
+          Number(actual.hour),
+          Number(actual.minute),
+        );
+        const adjustment = targetMs - actualMs;
+        if (adjustment === 0) break;
+        candidate = new Date(candidate.getTime() + adjustment);
+      }
+      return candidate;
+    };
+    const sameDay = buildRetryAt(0);
+    return settle(sameDay, () => buildRetryAt(1));
+  } catch {
+    return null;
+  }
+}

@@ -99,7 +99,7 @@ import path from "node:path";
 import type { Db } from "@paperclipai/db";
 import type { ChatChannelService } from "../services/chat-channels.js";
 import { activityLog, agents as agentsTable, chatConversations, companies, heartbeatRuns, issues as issuesTable, projects as projectsTable } from "@paperclipai/db";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   findPoolSingleAgentStarterPluginKey,
   findSingleAgentStarterPluginKey,
@@ -3548,9 +3548,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
       res.json(requireServerAdapter(modelAdapterType).models ?? []);
       return;
     }
+    // Fork: model lists are company-aware (a company's own saved list).
     const models = refresh
-      ? await refreshAdapterModels(modelAdapterType)
-      : await listAdapterModels(modelAdapterType);
+      ? await refreshAdapterModels(modelAdapterType, { companyId })
+      : await listAdapterModels(modelAdapterType, { companyId });
     // The Legacy default marker is not an explicit native ACP model ID.
     res.json(type === "paperclip_runner" && modelAdapterType === "grok_local"
       ? models.filter(model => model.id !== "grok-build")
@@ -5143,6 +5144,15 @@ function inlineAgentFileMimeType(filename: string): string | null {
   const handleAgentHire = async (req: Request, res: Response) => {
     const companyId = req.params.companyId as string;
     await assertCanCreateAgentsForCompany(req, companyId, { hiring: true });
+    // Fork: a board paused setup is an inert proposal (no runtime, grants, or
+    // instructions) that a later configuration step completes.
+    const pausedSetup = req.body.pausedSetup === true;
+    if (pausedSetup) {
+      assertBoard(req);
+      const problem = pausedAgentSetupProblem(req.body);
+      if (problem) throw unprocessable(problem, { code: "paused_setup_conflict" });
+      req.body = { ...req.body, ...pausedAgentSetupFields(req.body.metadata) };
+    }
     const company = await db
       .select()
       .from(companies)
@@ -5300,7 +5310,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
       name: hireInput.name,
       adapterConfig: requestedAdapterConfig,
     }, undefined, hireInput.adapterType ?? "process");
-    const desiredSkillAssignment = await resolveDesiredSkillAssignment(
+    const desiredSkillAssignment = pausedSetup ? { adapterConfig: {}, desiredSkills: [] as string[] } : await resolveDesiredSkillAssignment(
       companyId,
       hireInput.adapterType,
       requestedAdapterConfig,
@@ -5347,7 +5357,11 @@ function inlineAgentFileMimeType(filename: string): string | null {
     // lock per company + run, so two overlapping retries cannot both miss.
     const requestFingerprint = hireFingerprint(req.body);
     const runId = req.actor.runId && isUuidLike(req.actor.runId) ? req.actor.runId : null;
-    const performHire = async (): Promise<{ status: 200 | 201; body: Record<string, unknown> }> => {
+    const performHire = async (source: Db = db): Promise<{ status: 200 | 201; body: Record<string, unknown> }> => {
+      const hireLifecycle = source === db ? svcLifecycle
+        : createAgentLifecycle(source, { cancelWorkForScope: scope => heartbeat.cancelBudgetScopeWork(scope) });
+      const hireApprovals = source === db ? approvalsSvc : approvalService(source);
+      const hireIssueApprovals = source === db ? issueApprovalsSvc : issueApprovalService(source);
       if (runId) {
         const priorHires = await db
           .select({ entityId: activityLog.entityId, details: activityLog.details })
@@ -5375,7 +5389,16 @@ function inlineAgentFileMimeType(filename: string): string | null {
       }
 
       const requiresApproval = company.requireBoardApprovalForNewAgents;
-      const status = requiresApproval ? "pending_approval" : "idle";
+      if (requiresApproval && sourceIssueIds.length > 0) {
+        // Fork: validate the approval's source issues before any side effect so a
+        // bad link cannot strand a created agent (and its idempotency claim).
+        const found = await source.select({ id: issuesTable.id }).from(issuesTable)
+          .where(and(eq(issuesTable.companyId, companyId), inArray(issuesTable.id, sourceIssueIds)));
+        if (new Set(found.map((row) => row.id)).size !== new Set(sourceIssueIds).size) {
+          throw notFound("One or more issues not found");
+        }
+      }
+      const status = requiresApproval ? "pending_approval" : pausedSetup ? "paused" : "idle";
       const managedHireBinding = normalizedHireInput.runtimeConfig?.aiConnection ? aiRuntimeConnectionBindingSchema.parse(normalizedHireInput.runtimeConfig.aiConnection) : undefined;
       if ((normalizedHireInput.runtimeConfig as Record<string, unknown> | undefined)?.cloudTrialInference === true) {
         await assertCloudTrialInferenceEligible(db, companyId);
@@ -5390,12 +5413,13 @@ function inlineAgentFileMimeType(filename: string): string | null {
             { agentId: hiredAgentId, newAgent: true },
           )
         : undefined;
-      const createdAgent = await svcLifecycle.requestHire(
+      const createdAgent = await hireLifecycle.requestHire(
         companyId,
         {
           id: hiredAgentId,
           ...normalizedHireInput,
           status,
+          ...(pausedSetup ? { pausedAt: new Date(), pauseReason: "manual" as const } : {}),
           spentMonthlyCents: 0,
           lastHeartbeatAt: null,
         },
@@ -5435,9 +5459,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
         agentName: createdAgent.name,
         organizationName: company.name ?? null,
       });
-      const agent = await materializeDefaultInstructionsBundleForNewAgent(
+      const agent = pausedSetup ? createdAgent : await materializeDefaultInstructionsBundleForNewAgent(
         createdAgent,
         onboardingFirstAgentBundle ?? instructionsBundle,
+        source,
       );
 
       let approval: Awaited<ReturnType<typeof approvalsSvc.getById>> | null = null;
@@ -5457,7 +5482,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
           redactEventPayload(
             ((normalizedHireInput.metadata ?? agent.metadata ?? {}) as Record<string, unknown>),
           ) ?? {};
-        approval = await approvalsSvc.create(companyId, {
+        approval = await hireApprovals.create(companyId, {
           type: "hire_agent",
           requestedByAgentId: actor.actorType === "agent" ? actor.actorId : null,
           requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
@@ -5479,6 +5504,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
                 : agent.budgetMonthlyCents,
             desiredSkills: desiredSkillAssignment.desiredSkills,
             metadata: requestedMetadata,
+            ...(pausedSetup ? {
+              permissions: normalizedHireInput.permissions,
+              defaultEnvironmentId: null,
+            } : {}),
             agentId: agent.id,
             requestedByAgentId: actor.actorType === "agent" ? actor.actorId : null,
             requestedConfigurationSnapshot: {
@@ -5495,14 +5524,14 @@ function inlineAgentFileMimeType(filename: string): string | null {
         });
 
         if (sourceIssueIds.length > 0) {
-          await issueApprovalsSvc.linkManyForApproval(approval.id, sourceIssueIds, {
+          await hireIssueApprovals.linkManyForApproval(approval.id, sourceIssueIds, {
             agentId: actor.actorType === "agent" ? actor.actorId : null,
             userId: actor.actorType === "user" ? actor.actorId : null,
           });
         }
       }
 
-      await logActivity(db, {
+      await logActivity(source, {
         companyId,
         actorType: actor.actorType,
         actorId: actor.actorId,
@@ -5539,14 +5568,15 @@ function inlineAgentFileMimeType(filename: string): string | null {
         );
       }
 
-      await applyDefaultAgentTaskAssignGrant(
+      if (!pausedSetup) await applyDefaultAgentTaskAssignGrant(
         companyId,
         agent.id,
         actor.actorType === "user" ? actor.actorId : null,
+        source,
       );
 
       if (approval) {
-        await logActivity(db, {
+        await logActivity(source, {
           companyId,
           actorType: actor.actorType,
           actorId: actor.actorId,
@@ -5560,13 +5590,43 @@ function inlineAgentFileMimeType(filename: string): string | null {
         });
       }
 
-      await importAgentEnvironmentSkillsBestEffort(db, agent, "agent hire");
+      if (!pausedSetup && source === db) await importAgentEnvironmentSkillsBestEffort(db, agent, "agent hire");
 
       return { status: 201, body: { agent: { ...agent, ...(configurationWarnings.length ? { configurationWarnings } : {}) }, approval } };
     };
 
+    if (idempotencyKey !== undefined) {
+      // Fork: an Idempotency-Key hire claims its key, creates the agent and
+      // approval, and records the result in one transaction (replays return 200).
+      let created: Record<string, unknown> | null = null;
+      const { result, replayed } = await executeAgentHireOnRootConnection(db, companyId, idempotencyKey, fingerprint,
+        async () => {
+          const outcome = await performHire();
+          created = outcome.body;
+          const body = outcome.body as { agent: NonNullable<Awaited<ReturnType<typeof svc.getById>>>;
+            approval: Awaited<ReturnType<typeof approvalsSvc.getById>> | null };
+          return { agent: body.agent, approval: body.approval ?? null };
+        });
+      if (!replayed) {
+        if (!pausedSetup) {
+          const createdAgent = await svc.getById(result.agent.id);
+          if (createdAgent) await importAgentEnvironmentSkillsBestEffort(db, createdAgent, "agent hire");
+        }
+        res.status(201).json(created ?? result);
+        return;
+      }
+      res.status(200).json({
+        ...result,
+        approval: result.approval ? { ...result.approval, payload: redactEventPayload(result.approval.payload) ?? {} } : null,
+        agent: await actorCanReadConfigurationsForCompany(req, companyId)
+          ? { ...result.agent, adapterConfig: redactEventPayload(result.agent.adapterConfig),
+            runtimeConfig: redactEventPayload(result.agent.runtimeConfig) }
+          : redactForRestrictedAgentView(result.agent),
+      });
+      return;
+    }
     const outcome = runId
-      ? await withHireRunLock(`${companyId}:${runId}`, performHire)
+      ? await withHireRunLock(`${companyId}:${runId}`, () => performHire())
       : await performHire();
     res.status(outcome.status).json(outcome.body);
   };
@@ -5580,6 +5640,12 @@ function inlineAgentFileMimeType(filename: string): string | null {
   router.post("/companies/:companyId/agents", validate(createAgentSchema), async (req, res) => {
     const companyId = req.params.companyId as string;
     await assertCanCreateAgentsForCompany(req, companyId, { hiring: true });
+    if (req.body.pausedSetup === true) {
+      assertBoard(req);
+      const problem = pausedAgentSetupProblem(req.body);
+      if (problem) throw unprocessable(problem, { code: "paused_setup_conflict" });
+      req.body = { ...req.body, ...pausedAgentSetupFields(req.body.metadata) };
+    }
     if (req.body.budgetMonthlyCents > 0) assertBoard(req, COMPANY_BUDGETS_PAGE);
 
     const company = await db
@@ -5672,7 +5738,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
       name: createInput.name,
       adapterConfig: requestedAdapterConfig,
     }, undefined, createInput.adapterType ?? "process");
-    const desiredSkillAssignment = await resolveDesiredSkillAssignment(
+    const desiredSkillAssignment = pausedSetup ? { adapterConfig: {}, desiredSkills: [] as string[] } : await resolveDesiredSkillAssignment(
       companyId,
       createInput.adapterType,
       requestedAdapterConfig,
@@ -5766,7 +5832,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
       agentName: createdAgent.name,
       organizationName: company.name ?? null,
     });
-    const agent = await materializeDefaultInstructionsBundleForNewAgent(
+    const agent = pausedSetup ? createdAgent : await materializeDefaultInstructionsBundleForNewAgent(
       createdAgent,
       onboardingFirstAgentBundle ?? instructionsBundle,
     );
@@ -5799,8 +5865,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
       agent.id,
       req.actor.type === "board" ? (req.actor.userId ?? null) : null,
     );
-    await builtInAgentService(db).ensureCompanyDefaultAgentGrants(companyId);
-    await importAgentEnvironmentSkillsBestEffort(db, agent, "agent creation");
+    if (!pausedSetup) {
+      await builtInAgentService(db).ensureCompanyDefaultAgentGrants(companyId);
+      await importAgentEnvironmentSkillsBestEffort(db, agent, "agent creation");
+    }
 
     res.status(201).json({ ...redactAgentRowForResponse(agent), ...(configurationWarnings.length ? { configurationWarnings } : {}) });
   });
@@ -6758,9 +6826,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
 
     // Re-check against the exact adapter type and config that svc.update will save,
     // so the early guard cannot drift from the merge/normalize path above.
+    // Upstream moved the requested status out of patchData (it becomes a lifecycle command).
     const resumesPausedSetup =
       existing.status === "paused" &&
-      patchData.status !== undefined && patchData.status !== "paused" && patchData.status !== "terminated";
+      requestedStatus !== undefined && requestedStatus !== "paused" && requestedStatus !== "terminated";
     if (
       resumesPausedSetup &&
       isPausedAgentSetupUnconfigured({
@@ -6893,6 +6962,14 @@ function inlineAgentFileMimeType(filename: string): string | null {
     if (existing.orgChainHealth?.status === "invalid_org_chain") {
       res.status(409).json({
         error: existing.orgChainHealth?.repairGuidance ?? "Repair this agent's reporting chain before resuming it",
+      });
+      return;
+    }
+    // Fork: a board paused setup cannot resume until a real runtime is configured.
+    if (isPausedAgentSetupUnconfigured(existing)) {
+      res.status(409).json({
+        error: "Finish setup before resuming: this agent was created paused without a configured runtime",
+        code: "agent_paused_setup_unconfigured",
       });
       return;
     }
@@ -8936,4 +9013,4 @@ function inlineAgentFileMimeType(filename: string): string | null {
 import { listRunIdentityContexts } from "../services/run-identity.js";
 
 import { createHash } from "node:crypto";
-import { fingerprintHireRequest, readHireIdempotencyKey } from "../services/agent-hire-idempotency.js";
+import { executeAgentHireOnRootConnection, fingerprintHireRequest, readHireIdempotencyKey } from "../services/agent-hire-idempotency.js";

@@ -10,8 +10,9 @@ import { HTTP_LOG_REDACT_PATHS } from "../middleware/http-log-redaction.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { testAdapterEnvironmentSchema } from "@paperclipai/shared";
 import { createHttpLogger } from "../middleware/logger.js";
-
+import { hardenHttpLoggerOptions } from "../middleware/http-logger.js";
 import { isSensitiveHttpHeaderName } from "../middleware/http-log-redaction.js";
+
 it("redacts a routine caller run token on ordinary HTTP routes", async () => {
   const chunks: string[] = [];
   const stream = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
@@ -570,7 +571,7 @@ describe("HTTP logger redaction", () => {
       },
     });
     const logger = pino({}, stream);
-    const httpLogger = createHttpLogger(logger);
+    const httpLogger = createHttpLogger(logger, hardenHttpLoggerOptions);
     const app = express();
     app.use(httpLogger);
     app.get("/success", (_req, res) => {
@@ -597,7 +598,7 @@ describe("HTTP logger redaction", () => {
         reject(new Error("Expected server to listen on an ephemeral TCP port"));
         return;
       }
-      const client = request(
+      const client = httpRequest(
         { hostname: "127.0.0.1", port: address.port, path },
         (res) => {
           res.resume();
@@ -658,7 +659,7 @@ describe("HTTP logger redaction", () => {
       },
     });
     const logger = pino({}, stream);
-    const httpLogger = createHttpLogger(logger);
+    const httpLogger = createHttpLogger(logger, hardenHttpLoggerOptions);
     const app = express();
     app.use(httpLogger);
     app.get("/error-context-check", (_req, res) => {
@@ -686,7 +687,7 @@ describe("HTTP logger redaction", () => {
       });
       const address = server.address() as any;
       await new Promise<void>((resolve, reject) => {
-        const client = request(
+        const client = httpRequest(
           { hostname: "127.0.0.1", port: address.port, path: "/error-context-check" },
           (res) => {
             res.resume();
@@ -743,7 +744,7 @@ describe("HTTP logger redaction", () => {
       },
     });
     const logger = pino({}, stream);
-    const httpLogger = createHttpLogger(logger);
+    const httpLogger = createHttpLogger(logger, hardenHttpLoggerOptions);
     const app = express();
     app.use(express.json());
     app.use(httpLogger);
@@ -780,7 +781,7 @@ describe("HTTP logger redaction", () => {
       }
 
       await new Promise<void>((resolve, reject) => {
-        const client = request(
+        const client = httpRequest(
           {
             hostname: "127.0.0.1",
             port: address.port,
@@ -840,7 +841,7 @@ describe("HTTP logger redaction", () => {
       },
     });
     const logger = pino({}, stream);
-    const httpLogger = createHttpLogger(logger);
+    const httpLogger = createHttpLogger(logger, hardenHttpLoggerOptions);
     const app = express();
     app.use(express.json());
     app.use(httpLogger);
@@ -858,7 +859,7 @@ describe("HTTP logger redaction", () => {
         reject(new Error("Expected server to listen on an ephemeral TCP port"));
         return;
       }
-      const client = request(
+      const client = httpRequest(
         {
           hostname: "127.0.0.1",
           port: address.port,
