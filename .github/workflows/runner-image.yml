@@ -72,9 +72,9 @@ env:
 jobs:
   identity:
     name: Resolve the Runner image identity
-    # A fork's own pushes do not run this workflow. Pull requests and manual
-    # runs are not affected.
-    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && ((github.event_name != 'push' && github.event_name != 'schedule') || (github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064'))"
+    # Upstream only. The fork publishes no Runner image and its build machine has
+    # no Docker. The other jobs need this one, so they stay off too.
+    if: "github.repository == 'paperclipai/paperclip' && ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && ((github.event_name != 'push' && github.event_name != 'schedule') || (github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064'))"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 15
     permissions:
