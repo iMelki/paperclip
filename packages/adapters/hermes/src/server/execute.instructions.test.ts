@@ -83,7 +83,9 @@ console.log("Fixture completed\\nsession_id: ${SESSION_ID}");
   }
 
   async function invocations(): Promise<Invocation[]> {
-    return (await fs.readFile(capturePath, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    // Fork: each run also exports the session's usage record; only the chat calls count here.
+    return (await fs.readFile(capturePath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as Invocation)
+      .filter((invocation) => invocation.args.includes("chat"));
   }
 
   function query(invocation: Invocation): string {
@@ -110,7 +112,9 @@ console.log("Fixture completed\\nsession_id: ${SESSION_ID}");
       expect(query(invocation)).toContain(invocation.runId);
       expect(query(invocation)).toContain("company-synthetic");
       expect(invocation.systemPrompt).toContain("$PAPERCLIP_API_KEY");
-      expect(invocation.systemPrompt).toContain('-H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID"');
+      // Fork: both headers go through a private file, so the run key never reaches a command line.
+      expect(invocation.systemPrompt).toContain('-H @"$hdr"');
+      expect(invocation.systemPrompt).not.toMatch(/-H[^\n]*\$PAPERCLIP_API_KEY/);
       expect(invocation.systemPrompt).toContain("body=$(cat <<'MD'");
       expect(invocation.systemPrompt).toContain("--data-binary @-");
       expect(invocation.systemPrompt).toContain('$api/issues/$PAPERCLIP_TASK_ID');

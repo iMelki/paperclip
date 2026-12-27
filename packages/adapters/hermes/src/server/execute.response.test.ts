@@ -54,6 +54,8 @@ describe("hermes_local execute — response cleaning", () => {
       },
       config: {
         command: "/usr/bin/hermes",
+        provider: "openrouter",
+        model: "fixture-model",
         timeoutSec: 60,
         graceSec: 5,
       },

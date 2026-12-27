@@ -21,7 +21,7 @@ vi.mock("@paperclipai/adapter-utils/server-utils", async (importOriginal) => {
   };
 });
 
-import { assertNoCompetingLaunchFlags, buildPrompt, execute, isAutoModel } from "./execute.js";
+import { HERMES_SYSTEM_PROMPT_TEMPLATE, assertNoCompetingLaunchFlags, buildPrompt, execute, isAutoModel } from "./execute.js";
 import { resolveConfiguredApiUrl } from "./api-url.js";
 import * as serverUtils from "@paperclipai/adapter-utils/server-utils";
 
@@ -207,6 +207,7 @@ describe.skipIf(!bashAvailable)("the documented API call keeps the run key out o
         PAPERCLIP_API_URL: apiUrl,
         PAPERCLIP_API_KEY: DUMMY_KEY,
         PAPERCLIP_RUN_ID: "run-binding-1",
+        PAPERCLIP_TASK_ID: "issue-1",
       },
     });
     return {
@@ -217,9 +218,7 @@ describe.skipIf(!bashAvailable)("the documented API call keeps the run key out o
   }
 
   it("the prompt's example: dummy key absent from argv, present in the header file, no doubled /api", async () => {
-    const { ctx } = makeCtx({});
-    const prompt = buildPrompt(ctx as never, { paperclipApiUrl: "http://127.0.0.1:5113/api" });
-    const snippet = prompt.match(/```bash\n([\s\S]*?)\n```/)?.[1];
+    const snippet = HERMES_SYSTEM_PROMPT_TEMPLATE.match(/```bash\n([\s\S]*?)\n```/)?.[1];
     expect(snippet).toBeTruthy();
     const { result, argv, headers } = await runSnippet(snippet!, "http://127.0.0.1:5113");
     expect(result.status, result.stderr).toBe(0);

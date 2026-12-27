@@ -44,7 +44,7 @@ test("execute renders prompt API base from adapter env PAPERCLIP_API_URL", async
       cliPath,
       [
         "#!/bin/sh",
-        `printf '%s\\n' "$@" > ${JSON.stringify(argvPath)}`,
+        `[ "$1" = chat ] && printf '%s\\n' "$@" > ${JSON.stringify(argvPath)}`,
         "printf 'done\\n\\nsession_id: test-session\\n'",
         "",
       ].join("\n"),
@@ -61,6 +61,8 @@ test("execute renders prompt API base from adapter env PAPERCLIP_API_URL", async
       },
       config: {
         hermesCommand: cliPath,
+        provider: "openrouter",
+        model: "fixture-model",
         env: {
           PAPERCLIP_API_URL: { type: "plain", value: "http://127.0.0.1:3101" },
         },

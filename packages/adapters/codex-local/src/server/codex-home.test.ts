@@ -1122,10 +1122,10 @@ describe("stageCodexHomeForSync", () => {
   }
 
   it.each([
-    { extraArgs: ["--profile", "selected"], args: ["--profile", "ignored"], expectedModel: "selected-model" },
-    { extraArgs: ["--full-auto"], args: ["--profile", "ignored"], expectedModel: undefined },
-    { extraArgs: [], args: ["--profile", "legacy"], expectedModel: "legacy-model" },
-  ])("uses effective CLI arguments when materializing an export profile: %j", async ({ extraArgs, args, expectedModel }) => {
+    { configProfile: "selected", extraArgs: ["--full-auto"], args: ["--profile", "ignored"], expectedModel: "selected-model" },
+    { configProfile: undefined, extraArgs: ["--full-auto"], args: ["--profile", "ignored"], expectedModel: undefined },
+    { configProfile: "legacy", extraArgs: [], args: ["--full-auto"], expectedModel: "legacy-model" },
+  ])("uses effective CLI arguments when materializing an export profile: %j", async ({ configProfile, extraArgs, args, expectedModel }) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-codex-profile-policy-"));
     const companyId = randomUUID();
     const home = path.join(root, "instances", "default", "companies", companyId, "codex-home");
@@ -1152,7 +1152,7 @@ process.stdin.on("end", () => {
 `, { mode: 0o700 });
       const result = await executeCodex({
         runId: randomUUID(), agent: { id: randomUUID(), companyId, adapterType: "codex_local", name: "Profile fixture", adapterConfig: {} },
-        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null }, context: {}, config: { engine: "cli", command, cwd: root, extraArgs, args,
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null }, context: {}, config: { engine: "cli", command, cwd: root, configProfile, extraArgs, args,
           env: { CODEX_HOME: home, OPENAI_API_KEY: "fake-provider-key" }, paperclipSkillSync: { desiredSkills: [] } },
         observability: buildProviderObservabilityLaunch({ kind: "codex", companyId, agentId: "fixture-agent", revision: "revision", compatibilityKey: "fixture",
           enabled: true, capture: { userPrompts: true, assistantResponses: true, toolDetails: true, toolContent: true },

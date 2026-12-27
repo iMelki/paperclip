@@ -6,7 +6,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, existsSync, promises as fs, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveCommandPath } from "./command-path.js";
 import { CONNECTION_INTENT_AGENT_GUIDANCE } from "@paperclipai/shared";
 import { sanitizeRemoteExecutionEnv } from "./remote-execution-env.js";
 import {
@@ -3808,6 +3807,45 @@ export function commandPathCandidates(
   return options.includeBareName ? [...withExts, bare] : withExts;
 }
 
+async function pathExists(candidate: string) {
+  try {
+    await fs.access(
+      candidate,
+      process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveCommandPath(
+  command: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  const hasPathSeparator = command.includes("/") || command.includes("\\");
+  if (hasPathSeparator) {
+    const absolute = path.isAbsolute(command)
+      ? command
+      : path.resolve(cwd, command);
+    return (await pathExists(absolute)) ? absolute : null;
+  }
+
+  const pathValue = env.PATH ?? env.Path ?? "";
+  const delimiter = process.platform === "win32" ? ";" : ":";
+  const dirs = pathValue.split(delimiter).filter(Boolean);
+
+  for (const dir of dirs) {
+    // Fork: Windows also finds an extensionless script, which resolveWindowsShebangTarget then runs.
+    for (const candidate of commandPathCandidates(dir, command, { env, includeBareName: true })) {
+      if (await pathExists(candidate)) return candidate;
+    }
+  }
+
+  return null;
+}
+
 function windowsPosixToolDirs(): string[] {
   if (process.platform !== "win32") return [];
   return [
@@ -3949,16 +3987,12 @@ async function resolveSpawnTarget(
   }
 
   const resolved = await resolveCommandPath(command, cwd, env);
-  if (!resolved) {
-    if (command.includes("/") || command.includes("\\")) {
-      const absolute = path.isAbsolute(command) ? command : path.resolve(cwd, command);
-      throw new Error(`Command is not executable: "${command}" (resolved: "${absolute}")`);
-    }
-    throw new Error(`Command not found in PATH: "${command}"`);
-  }
-  const executable = resolved;
+  const executable = resolved ?? command;
 
   if (options.localProcessSandbox) {
+    if (!resolved) {
+      throw new Error(`Command not found in PATH: "${command}"`);
+    }
     const requestedSandboxCommand = options.localProcessSandbox.command?.trim() || "bwrap";
     const sandboxCommand = await resolveCommandPath(requestedSandboxCommand, cwd, env);
     if (!sandboxCommand) {

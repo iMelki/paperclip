@@ -1,21 +1,21 @@
 {
   "permissions": {
     "allow": [
-      "Bash(/home/user/paperclip-sync/packages/adapter-utils/scripts/paperclip-issue-update.sh:*)",
-      "Bash(/home/user/paperclip-sync/packages/adapter-utils/scripts/paperclip:*)",
+      "Bash(/home/claude/pr339/packages/adapter-utils/scripts/paperclip-issue-update.sh:*)",
+      "Bash(/home/claude/pr339/packages/adapter-utils/scripts/paperclip:*)",
       "Bash(curl:*)",
       "Bash(env)",
       "Bash(env:*)"
     ],
     "additionalDirectories": [
-      "/root/.paperclip/instances/default/companies/company-1",
-      "/root/.paperclip/instances/default/companies/company-1/acp-engine/agents/agent-1",
-      "/tmp/paperclip-acpx-skills-9uxShb/state",
-      "/tmp/paperclip-acpx-skills-CIpSXs/state",
-      "/tmp/paperclip-acpx-skills-SNQbra/state",
-      "/tmp/paperclip-acpx-skills-anBQdz/state",
-      "/tmp/paperclip-acpx-skills-uzKaSr/state",
-      "/tmp/paperclip-acpx-skills-zL4ayT/state"
+      "/home/claude/.paperclip/instances/default/companies/company-1",
+      "/home/claude/.paperclip/instances/default/companies/company-1/acp-engine/agents/agent-1",
+      "/tmp/claude-tmp/paperclip-acpx-skills-DH3Wvi/state",
+      "/tmp/claude-tmp/paperclip-acpx-skills-NAaagu/state",
+      "/tmp/claude-tmp/paperclip-acpx-skills-P825BQ/state",
+      "/tmp/claude-tmp/paperclip-acpx-skills-bAABha/state",
+      "/tmp/claude-tmp/paperclip-acpx-skills-l8G6D5/state",
+      "/tmp/claude-tmp/paperclip-acpx-skills-rco9ZJ/state"
     ],
     "defaultMode": "default"
   }

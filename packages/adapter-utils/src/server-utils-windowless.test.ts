@@ -9,23 +9,25 @@ const fixture = vi.hoisted(() => ({
   spawnError: false,
 }));
 
-vi.mock("./command-path.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./command-path.js")>()),
-  resolveCommandPath: vi.fn(async (command: string) => command),
-}));
-
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   spawn: (command: string, args: string[], options: Record<string, unknown>) => {
     fixture.calls.push({ command, args, options });
     const child = new EventEmitter() as EventEmitter & {
       pid: number;
+      exitCode: number | null;
+      signalCode: NodeJS.Signals | null;
+      killed: boolean;
       stdin: PassThrough;
       stdout: PassThrough;
       stderr: PassThrough;
       kill: ReturnType<typeof vi.fn>;
     };
     child.pid = 770001;
+    // A live Node child reports null here, and stdin is written only to a live child.
+    child.exitCode = null;
+    child.signalCode = null;
+    child.killed = false;
     child.stdin = new PassThrough();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();

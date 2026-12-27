@@ -39,6 +39,8 @@ function makeCtx(config: Record<string, unknown>, onLog: (stream: string, chunk:
     },
     config: {
       command: "/usr/bin/hermes",
+      provider: "openrouter",
+      model: "fixture-model",
       timeoutSec: 60,
       graceSec: 5,
       ...config,

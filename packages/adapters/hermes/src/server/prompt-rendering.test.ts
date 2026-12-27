@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { buildPrompt } from "./execute.js";
+import { HERMES_SYSTEM_PROMPT_TEMPLATE, buildPrompt } from "./execute.js";
 
 function baseContext(overrides: Record<string, unknown> = {}) {
   return {
@@ -239,18 +239,23 @@ test("keeps current runtime identity in the user turn without repeating static A
     paperclipApiUrl: "http://127.0.0.1:3101/api",
   });
 
-  expect(prompt).toContain("Use `$PAPERCLIP_API_URL`, `$PAPERCLIP_API_KEY`, and `$PAPERCLIP_RUN_ID`");
+  expect(prompt).toContain("http://127.0.0.1:3101/api");
+  expect(prompt).not.toContain("Safe multiline update pattern:");
+});
+
+test("documents Paperclip API calls that keep the run key off the command line", () => {
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain("Use `$PAPERCLIP_API_URL`, `$PAPERCLIP_API_KEY`, and `$PAPERCLIP_RUN_ID`");
   // The run key must never be expanded onto a command line (the arguments are visible to other
   // processes); the documented call reads both headers from a private file written with printf.
-  expect(prompt).not.toContain('-H "Authorization: Bearer $PAPERCLIP_API_KEY"');
-  expect(prompt).not.toMatch(/curl[^\n]*\$PAPERCLIP_API_KEY/);
-  expect(prompt).toContain("printf 'Authorization: Bearer %s\\nX-Paperclip-Run-Id: %s\\n' \"$PAPERCLIP_API_KEY\" \"$PAPERCLIP_RUN_ID\" > \"$hdr\"");
-  expect(prompt).toContain('-H @"$hdr"');
-  expect(prompt).toContain('rm -f "$hdr"');
-  expect(prompt).toContain("body=$(cat <<'MD'");
-  expect(prompt).toContain("jq -n --arg status done --arg comment \"$body\"");
-  expect(prompt).toContain("--data-binary @-");
-  expect(prompt).not.toContain("Authorization: Bearer <");
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).not.toContain('-H "Authorization: Bearer $PAPERCLIP_API_KEY"');
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).not.toMatch(/curl[^\n]*\$PAPERCLIP_API_KEY/);
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain("printf 'Authorization: Bearer %s\\nX-Paperclip-Run-Id: %s\\n' \"$PAPERCLIP_API_KEY\" \"$PAPERCLIP_RUN_ID\" > \"$hdr\"");
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain('-H @"$hdr"');
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain('rm -f "$hdr"');
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain("body=$(cat <<'MD'");
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain("jq -n --arg status done --arg comment \"$body\"");
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).toContain("--data-binary @-");
+  expect(HERMES_SYSTEM_PROMPT_TEMPLATE).not.toContain("Authorization: Bearer <");
 });
 
 test("preserves custom prompt templates while exposing runtime and wake variables", () => {

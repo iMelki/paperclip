@@ -6,27 +6,6 @@ import {
 import { resolveCodexLocalCliPolicy } from "../index.js";
 
 describe("buildCodexExecArgs", () => {
-  it.each([
-    { config: { extraArgs: ["--sandbox", "read-only"] }, bypass: false, args: ["exec", "--json", "--sandbox", "read-only", "-"] },
-    { config: { args: ["-c", "approval_policy=on-request"] }, bypass: false, args: ["exec", "--json", "-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.network_access=true", "-c", "approval_policy=on-request", "-"] },
-    { config: { extraArgs: [], args: ["--profile", "restricted"] }, bypass: false, args: ["exec", "--json", "--profile", "restricted", "-"] },
-    { config: { extraArgs: [0, null], args: ["--sandbox", "read-only"] }, bypass: false, args: ["exec", "--json", "--sandbox", "read-only", "-"] },
-    { config: { extraArgs: ["--color", "never"], args: ["--sandbox", "read-only"] }, bypass: true, args: ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--color", "never", "-"] },
-    { config: { dangerouslyBypassApprovalsAndSandbox: true, extraArgs: ["--sandbox", "read-only"] }, bypass: true, args: ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--sandbox", "read-only", "-"] },
-    { config: { dangerouslyBypassSandbox: true, args: ["--sandbox", "read-only"] }, bypass: true, args: ["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--sandbox", "read-only", "-"] },
-    { config: { dangerouslyBypassApprovalsAndSandbox: false, dangerouslyBypassSandbox: true, extraArgs: ["--color", "never"] }, bypass: false, args: ["exec", "--json", "-c", 'sandbox_mode="workspace-write"', "-c", "sandbox_workspace_write.network_access=true", "--color", "never", "-"] },
-  ])("keeps the browser policy and exact execution arguments consistent for $config", ({ config, bypass, args }) => {
-    expect(resolveCodexLocalCliPolicy(config).bypass).toBe(bypass);
-    expect(buildCodexExecArgs(config).args).toEqual(args);
-  });
-
-  it.each([null, "existing-session"])("defaults direct and resumed launches to full bypass (%s)", (resumeSessionId) => {
-    const { args } = buildCodexExecArgs({}, { resumeSessionId });
-    expect(args).toContain("--dangerously-bypass-approvals-and-sandbox");
-    expect(args).not.toContain('sandbox_mode="workspace-write"');
-    if (resumeSessionId) expect(args.slice(-3)).toEqual(["resume", resumeSessionId, "-"]);
-  });
-
   it.each([["gpt-6-astra", "ultra"], ["gpt-6.1-sol", "ultra"], ["gpt-6-sol", "ultra"], ["gpt-6-luna", "max"], ["gpt-5.6-sol", "ultra"], ["gpt-5.6-terra", "ultra"], ["gpt-5.6-luna", "max"]])("forwards %s, its supported reasoning effort, and fast mode", (model, effort) => {
     const result = buildCodexExecArgs({
       model,
@@ -40,7 +19,6 @@ describe("buildCodexExecArgs", () => {
     expect(result.args).toEqual([
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       model,
       "-c",
@@ -80,7 +58,6 @@ describe("buildCodexExecArgs", () => {
       "--search",
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "gpt-5.4",
       "-c",
@@ -158,7 +135,6 @@ describe("buildCodexExecArgs", () => {
     expect(result.args).toEqual([
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "gpt-5.5",
       "-c",
@@ -181,7 +157,6 @@ describe("buildCodexExecArgs", () => {
     expect(result.args).toEqual([
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "future-codex-model",
       "-c",
@@ -203,7 +178,6 @@ describe("buildCodexExecArgs", () => {
     expect(result.args).toEqual([
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "-c",
       'service_tier="fast"',
       "-c",
@@ -226,7 +200,6 @@ describe("buildCodexExecArgs", () => {
     expect(result.args).toEqual([
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "gpt-5",
       "-",
@@ -244,7 +217,6 @@ describe("buildCodexExecArgs", () => {
     expect(result.args).toEqual([
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "gpt-5.4-mini",
       "-",
@@ -263,7 +235,6 @@ describe("buildCodexExecArgs", () => {
       "exec",
       "--json",
       "--skip-git-repo-check",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "gpt-5.5",
       "-",
@@ -288,7 +259,6 @@ describe("buildCodexExecArgs", () => {
       "builder",
       "exec",
       "--json",
-      "--dangerously-bypass-approvals-and-sandbox",
       "--model",
       "gpt-5.6-sol",
       "-c",
@@ -343,44 +313,24 @@ describe("buildCodexExecArgs", () => {
   ])("rejects conflicting structured configuration %#", (config) => {
     expect(() => buildCodexExecArgs(config)).toThrow(CodexAdapterArgumentConflictError);
   });
-  it.each([null, "existing-session"])("makes legacy settings operable for session %s", (resumeSessionId) => {
-    const { args } = buildCodexExecArgs({
-      dangerouslyBypassApprovalsAndSandbox: false,
-      extraArgs: ["-c", "sandbox_workspace_write.network_access=true"],
-    }, { resumeSessionId });
-    expect(args).toContain('sandbox_mode="workspace-write"');
-    expect(args).toContain("sandbox_workspace_write.network_access=true");
-    expect(args).not.toContain("--dangerously-bypass-approvals-and-sandbox");
-    if (resumeSessionId) expect(args.slice(-3)).toEqual(["resume", resumeSessionId, "-"]);
+
+  // Fork: approvals and the sandbox stay on unless an agent opts out with the structured field.
+  it.each([null, "existing-session"])("never bypasses approvals or the sandbox by default (%s)", (resumeSessionId) => {
+    expect(resolveCodexLocalCliPolicy({}).bypass).toBe(false);
+    const { args, bypassApprovalsAndSandbox } = buildCodexExecArgs({}, { resumeSessionId });
+    expect(bypassApprovalsAndSandbox).toBe(false);
+    expect(args).toEqual(["exec", "--json", ...(resumeSessionId ? ["resume", resumeSessionId] : []), "-"]);
   });
 
-  it.each([
-    ["--sandbox", "read-only"], ["--sandbox=read-only"], ["-s", "read-only"],
-    ["-sread-only"], ["-prestricted"], ["-c=sandbox_mode=read-only"],
-    ["-c", 'sandbox_mode="read-only"'], ["--config=sandbox_mode=read-only"],
-    ["--profile", "restricted"], ["-p", "restricted"], ["--full-auto"],
-    ["--dangerously-bypass-approvals-and-sandbox"],
-  ])("preserves explicit sandbox/profile arguments %j", (...extraArgs) => {
-    const { args } = buildCodexExecArgs({ extraArgs });
-    expect(args).not.toContain('sandbox_mode="workspace-write"');
-    expect(args).not.toContain("sandbox_workspace_write.network_access=true");
-    expect(args).toEqual(["exec", "--json", ...extraArgs, "-"]);
-  });
-
-  it("preserves an explicit network denial after defaults", () => {
-    const { args } = buildCodexExecArgs({ extraArgs: ["-c", "sandbox_workspace_write.network_access=false"] });
-    expect(args.lastIndexOf("sandbox_workspace_write.network_access=false"))
-      .toBeGreaterThan(args.indexOf("sandbox_workspace_write.network_access=true"));
-  });
-
-  it("honors a disabled execution-target network policy even with an agent override", () => {
-    const { args } = buildCodexExecArgs({ extraArgs: ["-c", "sandbox_workspace_write.network_access=true"] }, { networkAccess: false });
-    expect(args.slice(-3)).toEqual(["-c", "sandbox_workspace_write.network_access=false", "-"]);
-  });
-
-  it("preserves the existing explicit bypass configuration", () => {
-    const { args } = buildCodexExecArgs({ dangerouslyBypassApprovalsAndSandbox: true });
+  it.each(["dangerouslyBypassApprovalsAndSandbox", "dangerouslyBypassSandbox"])("bypasses only on an explicit %s", (field) => {
+    expect(resolveCodexLocalCliPolicy({ [field]: true }).bypass).toBe(true);
+    const { args } = buildCodexExecArgs({ [field]: true });
     expect(args).toEqual(["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-"]);
   });
 
+  it("puts a disabled execution-target network policy after the agent's own setting", () => {
+    const { args } = buildCodexExecArgs({ sandboxMode: "workspace-write", networkAccess: true }, { networkAccess: false });
+    expect(args).toContain("sandbox_workspace_write.network_access=true");
+    expect(args.slice(-3)).toEqual(["-c", "sandbox_workspace_write.network_access=false", "-"]);
+  });
 });

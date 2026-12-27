@@ -109,7 +109,7 @@ const HERMES_RUNTIME_IDENTITY_TEMPLATE = [
 
 // Hermes applies this overlay at each API call, including after compaction,
 // without storing it in conversation history. Keep run/task deltas in -q.
-const HERMES_SYSTEM_PROMPT_TEMPLATE = [
+export const HERMES_SYSTEM_PROMPT_TEMPLATE = [
   "Paperclip API guidance:",
   "- Use `curl` from the terminal for Paperclip API calls; browser/web extraction tools may not reach localhost.",
   "- Use `$PAPERCLIP_API_URL`, `$PAPERCLIP_API_KEY`, and `$PAPERCLIP_RUN_ID`; do not hard-code local ports or copy secrets into comments.",
@@ -533,14 +533,13 @@ export async function execute(
   }
 
   // ── Build prompt ───────────────────────────────────────────────────────
-  let prompt = buildPrompt(ctx, config, {
+  const envApiUrl = strictIsolation || validatedApiUrl ? undefined
+    : cfgEnvString((config.env as Record<string, unknown> | undefined)?.PAPERCLIP_API_URL);
+  const promptApiUrl = validatedApiUrl ? apiBaseOf(validatedApiUrl) : envApiUrl;
+  const prompt = buildPrompt(ctx, config, {
     resumedSession: canResumeSession,
-    ...(validatedApiUrl ? { paperclipApiUrl: apiBaseOf(validatedApiUrl) } : {}),
+    ...(promptApiUrl ? { paperclipApiUrl: promptApiUrl } : {}),
   });
-  if (agentInstructions) {
-    prompt = agentInstructions + "\n\n---\n\n" + prompt;
-  }
-
 
   // ── Build command args ─────────────────────────────────────────────────
   // Use -Q (quiet) to get clean output: just response + session_id line

@@ -107,7 +107,7 @@ describe("hermes_local preloads the operational Paperclip skill", () => {
     const [skill] = await runtimeSkill();
     const paperclipRuntimeSkills = [{ ...skill, sourceStatus: "missing", missingDetail: "snapshot deleted" }];
     const ctx = makeCtx({ model: MODEL, env: { HOME: home, HERMES_HOME: path.join(home, "hermes-home") }, paperclipRuntimeSkills });
-    await expect(execute(ctx as never)).rejects.toThrow(/operational Paperclip skill.*unavailable/);
+    expect(await execute(ctx as never)).toMatchObject({ exitCode: 1, errorMessage: expect.stringMatching(/operational Paperclip skill.*unavailable/) });
     expect(vi.mocked(serverUtils.runChildProcess)).not.toHaveBeenCalled();
     expect(ctx.onSpawn).not.toHaveBeenCalled();
   });
@@ -119,14 +119,14 @@ describe("hermes_local preloads the operational Paperclip skill", () => {
     await fs.mkdir(other.source, { recursive: true });
     await fs.writeFile(path.join(other.source, "SKILL.md"), "# Other\n", "utf8");
     const ctx = makeCtx({ model: MODEL, env: hermesEnv(), paperclipRuntimeSkills: [other] });
-    await expect(execute(ctx as never)).rejects.toThrow(/operational Paperclip skill.*absent/);
+    expect(await execute(ctx as never)).toMatchObject({ exitCode: 1, errorMessage: expect.stringMatching(/operational Paperclip skill.*absent/) });
     expect(vi.mocked(serverUtils.runChildProcess)).not.toHaveBeenCalled();
     expect(ctx.onSpawn).not.toHaveBeenCalled();
   });
 
   it("negative: an empty inventory fails before spawn by default", async () => {
     const ctx = makeCtx({ model: MODEL, env: hermesEnv(), paperclipRuntimeSkills: [] });
-    await expect(execute(ctx as never)).rejects.toThrow(/operational Paperclip skill.*absent/);
+    expect(await execute(ctx as never)).toMatchObject({ exitCode: 1, errorMessage: expect.stringMatching(/operational Paperclip skill.*absent/) });
     expect(vi.mocked(serverUtils.runChildProcess)).not.toHaveBeenCalled();
     expect(ctx.onSpawn).not.toHaveBeenCalled();
   });

@@ -175,9 +175,9 @@ describe("codex local adapter metadata", () => {
   it("documents the GPT-6 ids in the fast-mode and reasoning-effort text", () => {
     expect(agentConfigurationDoc).toContain("GPT-6 (astra/sol/luna), GPT-6.1 Sol");
     expect(agentConfigurationDoc).toContain(
-      "GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, and GPT-5.6 Sol/Terra also accept max|ultra",
+      "GPT-6 Astra, GPT-6.1 Sol, GPT-6 Sol, and GPT-5.6 Sol/Terra support low|medium|high|xhigh|max|ultra",
     );
-    expect(agentConfigurationDoc).toContain("GPT-6 Luna and GPT-5.6 Luna also accept max");
+    expect(agentConfigurationDoc).toContain("GPT-6 Luna and GPT-5.6 Luna support low|medium|high|xhigh|max");
   });
 
   it("still passes an unknown manual model id through", () => {

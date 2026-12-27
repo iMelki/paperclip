@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { pipeline, Transform } from "node:stream";
 import { createGzip } from "node:zlib";
-import { resolveCommandPath } from "./command-path.js";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import { MAX_SANDBOX_SYNC_TIMEOUT_MS, type SandboxSyncOperation, type SandboxSyncResult } from "./sandbox-managed-runtime.js";
 import {
@@ -421,7 +420,20 @@ async function runLocalGit(
 }
 
 async function commandExists(command: string): Promise<boolean> {
-  return (await resolveCommandPath(command, process.cwd(), process.env)) !== null;
+  return (await resolveCommandPath(command)) !== null;
+}
+
+async function resolveCommandPath(command: string): Promise<string | null> {
+  try {
+    const result = await execFileText("sh", ["-c", `command -v ${shellQuote(command)}`], {
+      timeout: 5_000,
+      maxBuffer: 8 * 1024,
+    });
+    const resolved = result.stdout.trim().split("\n")[0]?.trim() ?? "";
+    return resolved.length > 0 ? resolved : null;
+  } catch {
+    return null;
+  }
 }
 
 async function withTempFile(
@@ -2534,7 +2546,7 @@ export async function startSshEnvLabFixture(input: {
   if (!support.supported) {
     throw new Error(`SSH env-lab fixture is unavailable: ${support.reason}`);
   }
-  const sshdPath = await resolveCommandPath("sshd", process.cwd(), process.env);
+  const sshdPath = await resolveCommandPath("sshd");
   if (!sshdPath) {
     throw new Error("SSH env-lab fixture is unavailable: missing required command: sshd");
   }

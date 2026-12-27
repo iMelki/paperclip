@@ -51,10 +51,11 @@ console.log("Fixture completed\\nsession_id: ${SESSION_ID}");
     };
   }
 
-  it("reports the cost when the output carries one", async () => {
+  // Fork: cost comes only from Hermes' own session record, never from numbers in the chat text.
+  it("does not take a cost from the chat output, and says the usage is unknown", async () => {
     const result = await execute(context("cost: $0.0123"));
-    expect(result.costUsd).toBeCloseTo(0.0123, 6);
-    expect(result.resultJson?.cost_usd).toBeCloseTo(0.0123, 6);
+    expect(result.costUsd).toBeUndefined();
+    expect(result.resultJson).toMatchObject({ cost_usd: null, usage_status: "unknown" });
   });
 
   it("leaves the cost out when the output does not carry a number", async () => {

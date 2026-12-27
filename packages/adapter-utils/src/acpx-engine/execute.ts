@@ -89,15 +89,12 @@ import {
   isPaperclipRuntimeEnvKey,
   joinPromptSections,
   materializePaperclipSkillCopy,
-  quoteForCmd,
   parseObject,
   isPaperclipSkillSourceMissing,
   readPaperclipRuntimeSkillEntries,
   readPaperclipIssueWorkModeFromContext,
   renderTemplate,
   resolvePaperclipInstanceRootForAdapter,
-  resolveWindowsCmdShell,
-  selectPaperclipTaskMarkdown,
   hydrateFreshSessionHandoff,
   selectInitialCommunicationGuidance,
   selectPaperclipPromptSections,
@@ -108,8 +105,6 @@ import {
   type PaperclipSkillEntry,
 } from "@paperclipai/adapter-utils/server-utils";
 import { shellQuote } from "@paperclipai/adapter-utils/ssh";
-import { redactCommandText } from "../command-redaction.js";
-import { redactHomePathUserSegments } from "../log-redaction.js";
 import { createEphemeralSessionEnvironmentStore } from "./ephemeral-session-environment.js";
 import {
   createAcpRuntime,
@@ -144,12 +139,6 @@ import {
   DEFAULT_ACP_ENGINE_PERMISSION_MODE,
   DEFAULT_ACP_ENGINE_WARM_HANDLE_IDLE_MS,
 } from "./constants.js";
-import {
-  ACPX_PROVIDER_QUOTA_ERROR_CODE,
-  classifyAcpxProviderQuotaTurn,
-  classifyAcpxProviderQuotaTurnFromTexts,
-  type AcpxProviderQuotaTurnClassification,
-} from "./provider-quota.js";
 import type {
   AcpRunContext,
   AcquiredRunResources,
@@ -3458,9 +3447,7 @@ async function emitRuntimeEvent(
   if (event.type === "status") {
     await emitAcpxLog(ctx, {
       type: "acpx.status",
-      // session_info_update carries provider-authored text (typed failure titles, summaries),
-      // which reaches the persisted run log, so it gets the same redaction and bound.
-      text: event.tag === "session_info_update" ? redactDiagnosticText(event.text) : event.text,
+      text: event.text,
       tag: event.tag,
       used: event.used,
       size: event.size,
@@ -3485,26 +3472,6 @@ async function emitRuntimeEvent(
       retryable: event.retryable,
     });
   }
-}
-
-const TYPED_FAILURE_MESSAGE_MAX_CHARS = 500;
-
-/**
- * The user-facing text of a typed terminal session failure (login instructions, quota reset
- * time), redacted for secrets and home paths and bounded. The runtime hands over the complete
- * provider text, so redaction runs before truncation to keep a cut from splitting a credential.
- */
-function redactDiagnosticText(value: string | undefined): string {
-  const text = (value ?? "").trim().replace(/\s+/g, " ");
-  const safe = redactHomePathUserSegments(redactCommandText(text));
-  return safe.length > TYPED_FAILURE_MESSAGE_MAX_CHARS
-    ? `${safe.slice(0, TYPED_FAILURE_MESSAGE_MAX_CHARS - 1)}…`
-    : safe;
-}
-
-function typedSessionFailureMessage(failure: { title?: string; details?: string }): string | null {
-  const text = failure.title?.trim() || failure.details?.trim() || "";
-  return text ? redactDiagnosticText(text) : null;
 }
 
 function isPendingAcpTool(tool: { status?: string }): boolean {
@@ -3815,19 +3782,6 @@ function describeErrorDiagnostics(err: unknown): {
   return { errorName, acpCode, causeMessage, retryable, stackPreview };
 }
 
-function acpxQuotaResultFields(quota: AcpxProviderQuotaTurnClassification | null) {
-  if (!quota) return {};
-  return {
-    quotaResetAt: quota.quotaResetAt,
-    retryNotBefore: quota.quotaResetAt,
-  };
-}
-
-function acpxQuotaResultJsonFields(quota: AcpxProviderQuotaTurnClassification | null) {
-  if (!quota) return {};
-  return { quotaResetAt: quota.quotaResetAt };
-}
-
 function classifyError(
   err: unknown,
   phase?: AcpxExecutionPhase,
@@ -3879,21 +3833,6 @@ function classifyError(
     return null;
   })();
   if (phaseCode) {
-    // ACP_TURN_FAILED and a turn-phase failure are generic unless the provider
-    // stated a session limit or usage limit. That case gets its own quota code.
-    if (phaseCode === "acpx_turn_failed") {
-      const quota = classifyAcpxProviderQuotaTurn(message);
-      if (quota) {
-        return {
-          errorCode: quota.errorCode,
-          errorMeta: {
-            category: "quota",
-            quotaResetAt: quota.quotaResetAt,
-            ...baseMeta,
-          },
-        };
-      }
-    }
     return {
       errorCode: phaseCode,
       errorMeta: { category: acpCode ? "protocol" : "runtime", ...baseMeta },
@@ -5351,8 +5290,6 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
       // phase covers the started turn and the event relay.
       let preparePhaseStart = now();
       let turnPhaseStart = now();
-      let terminalSessionFailureCategory: string | null = null;
-      let terminalSessionFailureMessage: string | null = null;
       // Open the agent turn span as a child of the run root span. It wraps the
       // whole turn: the executor holds `turnSpan.parentContext` for later exec
       // parenting, and the `finally` below ends the span once on every path. The
@@ -5438,9 +5375,6 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
         // Diagnostics are retained even when an adapter has no recovery
         // classifier. Redact before bounding so partial secrets cannot leak.
         activeTurnFailureHandler = (failure: AcpxTerminalSessionFailure) => {
-          // Fork: keep the category and redacted title for the run result.
-          terminalSessionFailureCategory = failure.category;
-          terminalSessionFailureMessage = typedSessionFailureMessage(failure);
           terminalFailureClassification = classifyToolDefinitionFailure(failure)
             ?? deps.classifyTerminalSessionFailure?.(failure, new Date(now())) ?? null;
           terminalSessionFailure = sanitizeTerminalSessionFailure(
@@ -5830,12 +5764,6 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
           !timedOut && !channelLost && !toolStalled && !contextWindowExhausted && terminal.status === "failed"
             ? terminalFailureClassification ?? classifyTransportStallFallback(terminal.error, failureDiagnostic)
             : null;
-        // Fork: provider-quota classification (#250) only labels a failure
-        // that nothing more specific claimed.
-        const quotaFailure = terminal.status === "failed" && !timedOut && !channelLost && !toolStalled
-          && !contextWindowExhausted && !classifiedFailure
-          ? classifyAcpxProviderQuotaTurnFromTexts([errorMessage, terminalStopReason])
-          : null;
         await emitAcpxLog(ctx, {
           type: turnSucceeded ? "acpx.result" : "acpx.error",
           summary: channelLost
@@ -5866,11 +5794,10 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
                 : contextWindowExhausted
                   ? contextWindowExhaustedCode
                   : terminal.status === "failed"
-                    ? classifiedFailure?.errorCode ?? quotaFailure?.errorCode ?? "acpx_turn_failed"
+                    ? classifiedFailure?.errorCode ?? "acpx_turn_failed"
                     : null,
           ...(classifiedFailure?.errorFamily ? { errorFamily: classifiedFailure.errorFamily } : {}),
           ...(classifiedFailure?.retryNotBefore ? { retryNotBefore: classifiedFailure.retryNotBefore } : {}),
-          ...acpxQuotaResultFields(quotaFailure),
           sessionId: sessionHandle.backendSessionId ?? sessionHandle.runtimeSessionName,
           sessionParams: buildSessionParams({ prepared, handle: sessionHandle }),
           sessionDisplayId: sessionHandle.agentSessionId ?? sessionHandle.backendSessionId ?? sessionHandle.runtimeSessionName,
@@ -5909,14 +5836,12 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
             requestedModel: prepared.requestedModel || null,
             requestedThinkingEffort: prepared.requestedThinkingEffort || null,
             fastMode: prepared.fastMode,
-            ...(terminalSessionFailureCategory ? { sessionFailureCategory: terminalSessionFailureCategory } : {}),
             ...(turnUsage.usageDetail ? { usage: turnUsage.usageDetail } : {}),
             ...(turnUsage.cumulativeCostUsd != null
               ? { cumulativeCostUsd: turnUsage.cumulativeCostUsd }
               : {}),
-            ...acpxQuotaResultJsonFields(quotaFailure),
           },
-          summary: terminalSessionFailureMessage || buildAcpxRunSummary({
+          summary: buildAcpxRunSummary({
             outputSegments,
             fallback: terminalStopReason || terminal.status,
           }),
@@ -6027,26 +5952,12 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
           emitted = null;
         }
         const message = emitted?.message ?? preEmitMessage;
-        // classifyError already applied the phase and auth-first rules: it yields
-        // the quota code only for a turn-phase failure, so reuse its verdict.
-        const quotaFailure: AcpxProviderQuotaTurnClassification | null =
-          !timedOut && emitted?.classified.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE
-            ? {
-              errorCode: ACPX_PROVIDER_QUOTA_ERROR_CODE,
-              quotaResetAt: typeof emitted.classified.errorMeta?.quotaResetAt === "string"
-                ? emitted.classified.errorMeta.quotaResetAt
-                : null,
-            }
-            : null;
         capturedResult = {
           exitCode: 1,
           signal: timedOut ? "SIGTERM" : null,
           timedOut,
           errorMessage: message,
-          errorCode: timedOut
-            ? "acpx_timeout"
-            : (quotaFailure?.errorCode ?? emitted?.classified.errorCode ?? null),
-          ...acpxQuotaResultFields(quotaFailure),
+          errorCode: timedOut ? "acpx_timeout" : (emitted?.classified.errorCode ?? null),
           errorMeta: emitted?.classified.errorMeta,
           ...observedUsage,
           ...(!turnDispatchAttempted ? { executionRecovery: { kind: "bootstrap" as const, providerWorkStarted: false as const } } : {}),
@@ -6054,11 +5965,7 @@ export function createAcpxEngineExecutor(deps: AcpxEngineExecutorOptions = {}) {
           ...referencedProjectStagingFailuresField,
           model: accountingModel,
           clearSession: clearSession || timedOut,
-          resultJson: {
-            phase,
-            ...activityDiagnostics,
-            ...acpxQuotaResultJsonFields(quotaFailure),
-          },
+          resultJson: { phase, ...activityDiagnostics },
           summary: message,
         };
         // Return a typed failed completion so the coordinator settles for a cause
