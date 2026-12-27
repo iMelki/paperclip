@@ -134,7 +134,8 @@ describe("redactSensitive", () => {
     // The `error` code is Paperclip's one allowlisted label, so it stays legible
     // in logs; the provider's prose does not.
     expect(out.error).toBe("access_denied");
-    expect(out.state).toBe("paperclip-state");
+    // Fork: the callback state is a one-time value, so the key matcher hides it too.
+    expect(out.state).toBe("[REDACTED]");
     expect(out.error_description).toBe("[REDACTED]");
     expect(out.error_uri).toBe("[REDACTED]");
     expect(JSON.stringify(out)).not.toContain("sk-live-canary");
@@ -179,7 +180,8 @@ describe("redactSensitive", () => {
     expect(out).toEqual({
       apiBaseUrl: "https://example.test/run",
       redirectUri: "https://example.test/callback",
-      webhookUrl: "https://example.test/hook",
+      // Fork: a webhook address can itself be the credential, so the key matcher hides it whole.
+      webhookUrl: "[REDACTED]",
       duration: "10m",
     });
   });

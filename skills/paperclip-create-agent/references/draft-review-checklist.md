@@ -27,6 +27,3 @@ server default is sufficient; a full operating manual is not required.
   workflow is available. Do not use normal issue threads for private details.
 - Include source issue linkage when the hire comes from an issue. Follow the
   company's hiring permission and approval requirements.
-- Plan-based hires use a stable `Idempotency-Key` in the form
-  `hire:<plan-issue-id>:<plan-revision-id>:<slot-number>`; retries reuse the same
-  key and payload, and distinct slots have distinct keys.

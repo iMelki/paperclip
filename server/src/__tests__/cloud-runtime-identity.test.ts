@@ -25,6 +25,7 @@ import { idleAdmissionMiddleware, trackIdleRequestHandlers } from "../middleware
 import { idleWorkSnapshot } from "../services/task-admission.js";
 import { healthRoutes } from "../routes/health.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -96,7 +97,7 @@ describeEmbeddedPostgres("Cloud runtime identity", () => {
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-cloud-runtime-identity-");
     db = createDb(tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   beforeEach(async () => {
     await db.delete(instanceSettings);

@@ -35,9 +35,8 @@ import {
 } from "../services/heartbeat/agent-prewarm.js";
 import { defaultPrewarmStandbyLeaseRegistry } from "../services/native-runtime/prewarm-standby-lease-registry.js";
 import { qualifyAgentRunner } from "../services/agent-runner-qualification.js";
-import { createAgentLifecycle, createAgentLifecycleEffects } from "../services/agent-lifecycle.js";
-import { agentRecords } from "../modules/agent-lifecycle/adapters/records.js";
-import { isAgentSetupDraft, scheduleAgentLifecycle } from "../modules/agent-lifecycle/index.js";
+import { createAgentLifecycle } from "../services/agent-lifecycle.js";
+import { isAgentSetupDraft } from "../modules/agent-lifecycle/index.js";
 
 import { agentIdentityService } from "../services/agent-identity.js";
 import { aiConnectionRouterService, poolMemberRuntimeConfig } from "../services/ai-connection-router.js";
@@ -1559,11 +1558,9 @@ function inlineAgentFileMimeType(filename: string): string | null {
     companyId: string,
     agentId: string,
     grantedByUserId: string | null,
-    source: Db = db,
   ) {
-    const grants = source === db ? access : accessService(source);
-    await grants.ensureMembership(companyId, "agent", agentId, "member", "active");
-    await grants.setPrincipalPermission(
+    await access.ensureMembership(companyId, "agent", agentId, "member", "active");
+    await access.setPrincipalPermission(
       companyId,
       "agent",
       agentId,
@@ -2787,9 +2784,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
   }>(
     agent: T,
     input?: { files: Record<string, string>; entryFile?: string },
-    source: Db = db,
   ): Promise<T> {
-    const agentSvc = source === db ? svc : agentService(source);
     if (!adapterSupportsInstructionsBundle(agent.adapterType)) {
       return agent;
     }
@@ -2810,7 +2805,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
       delete nextAdapterConfig.bootstrapPromptTemplate;
       if (!hadLegacyPrompt) return agent;
 
-      const updated = await agentSvc.update(agent.id, { adapterConfig: nextAdapterConfig }, {
+      const updated = await svc.update(agent.id, { adapterConfig: nextAdapterConfig }, {
         allowPendingApprovalConfigUpdate: true,
       });
       return (updated as T | null) ?? { ...agent, adapterConfig: nextAdapterConfig };
@@ -2827,7 +2822,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
     delete nextAdapterConfig.promptTemplate;
     delete nextAdapterConfig.bootstrapPromptTemplate;
 
-    const updated = await agentSvc.update(agent.id, { adapterConfig: nextAdapterConfig }, {
+    const updated = await svc.update(agent.id, { adapterConfig: nextAdapterConfig }, {
       allowPendingApprovalConfigUpdate: true,
     });
     return (updated as T | null) ?? { ...agent, adapterConfig: nextAdapterConfig };
@@ -3549,9 +3544,10 @@ function inlineAgentFileMimeType(filename: string): string | null {
       res.json(requireServerAdapter(modelAdapterType).models ?? []);
       return;
     }
+    // Fork: model lists are company-aware (a company's own saved list).
     const models = refresh
-      ? await refreshAdapterModels(modelAdapterType)
-      : await listAdapterModels(modelAdapterType);
+      ? await refreshAdapterModels(modelAdapterType, { companyId })
+      : await listAdapterModels(modelAdapterType, { companyId });
     // The Legacy default marker is not an explicit native ACP model ID.
     res.json(type === "paperclip_runner" && modelAdapterType === "grok_local"
       ? models.filter(model => model.id !== "grok-build")
@@ -5165,10 +5161,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
     // board approval; the approving operator then activates it.
     if (!company.requireBoardApprovalForNewAgents && req.body.budgetMonthlyCents > 0) assertBoard(req, COMPANY_BUDGETS_PAGE);
     const sourceIssueIds = parseSourceIssueIds(req.body);
-    const idempotencyKey = readHireIdempotencyKey(req.get("Idempotency-Key"), req.body.idempotencyKey);
-    const fingerprint = idempotencyKey ? fingerprintHireRequest(req.body, sourceIssueIds) : "";
     const {
-      idempotencyKey: _idempotencyKey,
       pausedSetup: _pausedSetup,
       desiredSkills: requestedDesiredSkills,
       instructionsBundle,
@@ -5382,13 +5375,6 @@ function inlineAgentFileMimeType(filename: string): string | null {
         }
       }
 
-      const { result: hireResult, replayed } = await executeAgentHire(
-        db,
-        companyId,
-        idempotencyKey,
-        fingerprint,
-        async () => ({}),
-        async (source) => {
       const requiresApproval = company.requireBoardApprovalForNewAgents;
       const status = requiresApproval ? "pending_approval" : pausedSetup ? "paused" : "idle";
       const managedHireBinding = normalizedHireInput.runtimeConfig?.aiConnection ? aiRuntimeConnectionBindingSchema.parse(normalizedHireInput.runtimeConfig.aiConnection) : undefined;
@@ -5405,7 +5391,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
             { agentId: hiredAgentId, newAgent: true },
           )
         : undefined;
-      const createdAgent = await (source === db ? svcLifecycle.requestHire : agentRecords(source, createAgentLifecycleEffects()).create)(
+      const createdAgent = await svcLifecycle.requestHire(
         companyId,
         {
           id: hiredAgentId,
@@ -5473,7 +5459,7 @@ function inlineAgentFileMimeType(filename: string): string | null {
           redactEventPayload(
             ((normalizedHireInput.metadata ?? agent.metadata ?? {}) as Record<string, unknown>),
           ) ?? {};
-        approval = await (source === db ? approvalsSvc : approvalService(source)).create(companyId, {
+        approval = await approvalsSvc.create(companyId, {
           type: "hire_agent",
           requestedByAgentId: actor.actorType === "agent" ? actor.actorId : null,
           requestedByUserId: actor.actorType === "user" ? actor.actorId : null,
@@ -5512,14 +5498,14 @@ function inlineAgentFileMimeType(filename: string): string | null {
         });
 
         if (sourceIssueIds.length > 0) {
-          await (source === db ? issueApprovalsSvc : issueApprovalService(source)).linkManyForApproval(approval.id, sourceIssueIds, {
+          await issueApprovalsSvc.linkManyForApproval(approval.id, sourceIssueIds, {
             agentId: actor.actorType === "agent" ? actor.actorId : null,
             userId: actor.actorType === "user" ? actor.actorId : null,
           });
         }
       }
 
-      await logActivity(source, {
+      await logActivity(db, {
         companyId,
         actorType: actor.actorType,
         actorId: actor.actorId,
@@ -5540,15 +5526,30 @@ function inlineAgentFileMimeType(filename: string): string | null {
           ...(managedHireConnection?.memberConnectionIds ? { aiConnectionPoolId: managedHireConnection.connectionId, aiConnectionMemberInstallIds: managedHireConnection.memberConnectionIds } : {}),
         },
       });
-      
-      if (!pausedSetup && source === db) await applyDefaultAgentTaskAssignGrant(
+      const telemetryClient = getTelemetryClient();
+      if (telemetryClient) {
+        trackAgentCreated(telemetryClient, { agentRole: agent.role, agentId: agent.id });
+      }
+      if ((agent.runtimeConfig as Record<string, unknown> | null)?.cloudTrialInference === true) {
+        const rawModel = (agent.adapterConfig as Record<string, unknown> | null)?.model;
+        trackCloudPostHogEvent(
+          "cloud_trial.started",
+          {
+            source: "onboarding_wizard",
+            ...(typeof rawModel === "string" && rawModel.trim() ? { model: rawModel.trim() } : {}),
+          },
+          { userId: actor.actorType === "user" ? actor.actorId : null, companyId },
+        );
+      }
+
+      if (!pausedSetup) await applyDefaultAgentTaskAssignGrant(
         companyId,
         agent.id,
         actor.actorType === "user" ? actor.actorId : null,
       );
 
       if (approval) {
-        await logActivity(source, {
+        await logActivity(db, {
           companyId,
           actorType: actor.actorType,
           actorId: actor.actorId,
@@ -5562,46 +5563,8 @@ function inlineAgentFileMimeType(filename: string): string | null {
         });
       }
 
-      
-
-
-          return { agent, approval };
-        },
-      );
-      if (replayed) {
-        const canReadConfig = await actorCanReadConfigurationsForCompany(req, companyId);
-        return {
-          status: 200,
-          body: {
-            agent: canReadConfig
-              ? {
-                  ...hireResult.agent,
-                  adapterConfig: redactEventPayload(hireResult.agent.adapterConfig),
-                  runtimeConfig: redactEventPayload(hireResult.agent.runtimeConfig),
-                }
-              : redactForRestrictedAgentView(hireResult.agent),
-            approval: hireResult.approval
-              ? {
-                  ...hireResult.approval,
-                  payload: redactEventPayload(hireResult.approval.payload) ?? {},
-                }
-              : null,
-          },
-        };
-      }
-      const { agent, approval } = hireResult;
-      if (idempotencyKey !== undefined) {
-        scheduleAgentLifecycle(db, agent.id);
-        if (!pausedSetup) {
-          const actor = getActorInfo(req);
-          await applyDefaultAgentTaskAssignGrant(companyId, agent.id, actor.actorType === "user" ? actor.actorId : null);
-        }
-      }
-      const telemetryClient = getTelemetryClient();
-      if (telemetryClient) {
-        trackAgentCreated(telemetryClient, { agentRole: agent.role, agentId: agent.id });
-      }
       if (!pausedSetup) await importAgentEnvironmentSkillsBestEffort(db, agent, "agent hire");
+
       return { status: 201, body: { agent: { ...agent, ...(configurationWarnings.length ? { configurationWarnings } : {}) }, approval } };
     };
 
@@ -8982,4 +8945,3 @@ function inlineAgentFileMimeType(filename: string): string | null {
 import { listRunIdentityContexts } from "../services/run-identity.js";
 
 import { createHash } from "node:crypto";
-import { executeAgentHire, fingerprintHireRequest, readHireIdempotencyKey } from "../services/agent-hire-idempotency.js";

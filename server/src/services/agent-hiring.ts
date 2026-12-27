@@ -5,8 +5,8 @@ import { initializeDurableAgentFiles } from "./agent-file-durability.js";
 import { notifyAttentionRetentionWork } from "./retention-work-notifications.js";
 import { agentAppearanceSchema, isPausedAgentSetup, pausedAgentSetupFields, randomAgentAppearance } from "@paperclipai/shared";
 import { normalizePaperclipRunnerAdapterConfig } from "@paperclipai/adapter-utils/server-utils";
-import { agents, toolConnectionInstalls, principalPermissionGrants, type Db } from "@paperclipai/db";
-import { eq } from "drizzle-orm";
+import { agents, companyOnboardingSeeds, issues, toolConnectionInstalls, principalPermissionGrants, type Db } from "@paperclipai/db";
+import { and, eq, isNull } from "drizzle-orm";
 import { unprocessable } from "../errors.js";
 import { agentRecordQueries, isPlainRecord, configPatchFromApprovalPayload, normalizeRuntimeConfigForNewAgent,
   deduplicateAgentName, type CreateAgentData, type CreateAgentOptions, type AgentConfigurationPatch, type AgentHireRecord } from "../lib/agent-records.js";
@@ -187,4 +187,23 @@ export async function completeAgentHireApproval(txDb: Db, updated: AgentHireReco
       })),
     ).onConflictDoNothing();
   }
+  await assignSeededOnboardingTask(tx, updated.companyId, updated.id);
+}
+
+/**
+ * Fork: an onboarding seed applied while the lead's hire was pending left its
+ * first task unassigned, because a pending hire cannot be an assignee. Approval
+ * is the moment that lead can take it. The seed row is the durable pointer;
+ * only that issue is touched, and only while it has no assignee.
+ */
+async function assignSeededOnboardingTask(tx: Db, companyId: string, agentId: string) {
+  const [seed] = await tx
+    .select({ agentId: companyOnboardingSeeds.agentId, issueId: companyOnboardingSeeds.issueId })
+    .from(companyOnboardingSeeds)
+    .where(eq(companyOnboardingSeeds.companyId, companyId));
+  if (!seed?.issueId || seed.agentId !== agentId) return;
+  await tx
+    .update(issues)
+    .set({ assigneeAgentId: agentId, updatedAt: new Date() })
+    .where(and(eq(issues.id, seed.issueId), eq(issues.companyId, companyId), isNull(issues.assigneeAgentId)));
 }

@@ -10,6 +10,7 @@ import {
   createDb,
 } from "@paperclipai/db";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -54,7 +55,7 @@ describeEmbeddedPostgres("companyService single-query UTC-month spend hydration"
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-companies-spend-single-query-");
     db = createDb(tempDb.connectionString);
     meter = meterDatabaseStatements(db, tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });

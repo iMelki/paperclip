@@ -184,7 +184,6 @@ export type AuthorizationDecision = {
     | "allow_consented_change"
     | "allow_legacy_agent_creator"
     | "allow_issue_mention_grant"
-    | "allow_direct_parent_read"
     | "allow_direct_parent_report"
     | "allow_visible_issue_write"
     | "allow_self"
@@ -379,7 +378,6 @@ type AgentAuthorizationRow = {
   role: string;
   status: string;
   reportsTo: string | null;
-  adapterType?: string;
   permissions: Record<string, unknown> | null | undefined;
 };
 type ProjectAuthorizationRow = {
@@ -1064,7 +1062,6 @@ const authorizationLoadAgentStatement = preparedStatement((db: AuthorizationDb) 
       role: agents.role,
       status: agents.status,
       reportsTo: agents.reportsTo,
-      adapterType: agents.adapterType,
       permissions: agents.permissions,
     })
     .from(agents)
@@ -2164,7 +2161,6 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
               role: agents.role,
               status: agents.status,
               reportsTo: agents.reportsTo,
-              adapterType: agents.adapterType,
               permissions: agents.permissions,
             })
             .from(agents)
@@ -2277,74 +2273,21 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
       }));
   }
 
-  /** Fork: the run's issue together with the run status (direct-parent read rule). */
-  async function loadRunIssueContext(
-    runId: string | null | undefined,
-    companyId: string,
-    agentId: string,
-  ): Promise<{ issueId: string; status: string } | null> {
-    if (!runId) return null;
-    const issueId = await loadRunIssueId(runId, companyId, agentId);
-    if (!issueId) return null;
-    const row = await db
-      .select({ status: heartbeatRuns.status })
-      .from(heartbeatRuns)
-      .where(eq(heartbeatRuns.id, runId))
-      .then((rows) => rows[0] ?? null);
-    return row ? { issueId, status: row.status } : null;
-  }
-
   async function isDirectParentReportTarget(input: {
     actor: AuthorizationActor;
     actorAgentId: string;
     companyId: string;
     resource: AuthorizationResource;
-    requireCheckoutRun?: boolean;
   }) {
     if (input.resource.type !== "issue" || !input.resource.issueId) return false;
-    const runContext = await loadRunIssueContext(input.actor.runId, input.companyId, input.actorAgentId);
-    if (!runContext || runContext.issueId === input.resource.issueId) return false;
-    const runIssue = await loadIssue(runContext.issueId);
+    const runIssueId = await loadRunIssueId(input.actor.runId, input.companyId, input.actorAgentId);
+    if (!runIssueId || runIssueId === input.resource.issueId) return false;
+    const runIssue = await loadIssue(runIssueId);
     return Boolean(
       runIssue &&
       runIssue.companyId === input.companyId &&
       runIssue.assigneeAgentId === input.actorAgentId &&
-      (input.requireCheckoutRun === false || runIssue.checkoutRunId === input.actor.runId) &&
-      runIssue.parentId === input.resource.issueId,
-    );
-  }
-
-  async function isDirectParentReadTarget(input: {
-    actor: AuthorizationActor;
-    actorAgent: AgentAuthorizationRow;
-    companyId: string;
-    resource: AuthorizationResource;
-  }) {
-    if (
-      input.actorAgent.adapterType !== "process" ||
-      input.resource.type !== "issue" ||
-      !input.resource.issueId
-    ) {
-      return false;
-    }
-    const runContext = await loadRunIssueContext(
-      input.actor.runId,
-      input.companyId,
-      input.actorAgent.id,
-    );
-    if (
-      !runContext ||
-      runContext.status !== "running" ||
-      runContext.issueId === input.resource.issueId
-    ) {
-      return false;
-    }
-    const runIssue = await loadIssue(runContext.issueId);
-    return Boolean(
-      runIssue &&
-      runIssue.companyId === input.companyId &&
-      runIssue.assigneeAgentId === input.actorAgent.id &&
-      (runIssue.checkoutRunId === null || runIssue.checkoutRunId === input.actor.runId) &&
+      runIssue.checkoutRunId === input.actor.runId &&
       runIssue.parentId === input.resource.issueId,
     );
   }
@@ -3569,29 +3512,6 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         companyId,
         resource: input.resource,
       });
-    const directParentCommentRelationship =
-      input.action === "issue:comment" &&
-      actorAgent.adapterType === "process" &&
-      await isDirectParentReportTarget({
-        actor: input.actor,
-        actorAgentId,
-        companyId,
-        resource: input.resource,
-        requireCheckoutRun: false,
-      });
-    // Process adapters must be able to read the canonical task document on
-    // their direct parent issue while resolving the run envelope. Keep this
-    // exception narrow: it applies only to issue reads, only to the current
-    // run's direct parent, and only under the standard trust preset. Low-trust
-    // runs retain their explicit root boundary and sandbox requirements.
-    const directParentReadTarget =
-      input.action === "issue:read" &&
-      await isDirectParentReadTarget({
-        actor: input.actor,
-        actorAgent,
-        companyId,
-        resource: input.resource,
-      });
     const lowTrustDecision = await decideLowTrustAccess({
       actorAgentId,
       actor: input.actor,
@@ -3618,23 +3538,6 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
       }
     }
 
-    // The checkout-free direct-parent exception is read-only. A Process run
-    // may inspect its parent task to resolve context, but it may not comment
-    // there unless the run also carries the explicit checkout-backed report
-    // identity checked by isDirectParentReportTarget below.
-    if (
-      trustResolution.kind === "standard" &&
-      input.action === "issue:comment" &&
-      directParentCommentRelationship &&
-      !directParentReportTarget
-    ) {
-      return deny({
-        action: input.action,
-        reason: "deny_missing_grant",
-        explanation: "Checkout-free direct-parent access grants reads only; a checkout-backed report run is required to comment.",
-      });
-    }
-
     const visibleIssueWriteDecision =
       trustResolution.kind === "standard" &&
       (input.action === "issue:comment" || input.action === "issue:mutate")
@@ -3652,17 +3555,6 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
       return allow({
         action: input.action,
         reason: "allow_direct_parent_report",
-        explanation: "Allowed because the target is the current run issue's direct parent under the standard trust preset.",
-      });
-    }
-
-    if (
-      trustResolution.kind === "standard" &&
-      directParentReadTarget
-    ) {
-      return allow({
-        action: input.action,
-        reason: "allow_direct_parent_read",
         explanation: "Allowed because the target is the current run issue's direct parent under the standard trust preset.",
       });
     }

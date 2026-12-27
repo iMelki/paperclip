@@ -877,7 +877,7 @@ describeEmbeddedPostgres(
         "paperclip-low-trust-red-team-routes-",
       );
       db = createDb(externalTestDatabaseUrl ?? tempDb!.connectionString);
-    }, 20_000);
+    }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
     afterEach(async () => {
       // Await every in-flight background heartbeat run to quiescence before the

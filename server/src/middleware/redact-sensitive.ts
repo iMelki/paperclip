@@ -300,12 +300,16 @@ function isSensitiveHeaderRecord(record: Record<string, unknown>): boolean {
   return typeof name === "string" && isSensitiveHeaderName(name);
 }
 
-export function redactSensitive(value: unknown, depth = 0): unknown {
+// Inside a known header list the record's name decides, so an ordinary header
+// (Accept) stays legible. Everywhere else a bare `value` is redacted by key.
+const HEADER_RECORD_LIST_KEYS = new Set<string>(["static_headers"]);
+
+export function redactSensitive(value: unknown, depth = 0, inHeaderList = false): unknown {
   if (depth > MAX_DEPTH) return undefined;
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
     if (depth + 1 > MAX_DEPTH) return undefined;
-    return value.map((entry) => redactSensitive(entry, depth + 1));
+    return value.map((entry) => redactSensitive(entry, depth + 1, inHeaderList));
   }
   const entries = Object.entries(value as Record<string, unknown>);
   let allocateRedactedKey: (() => string) | null = null;
@@ -315,9 +319,16 @@ export function redactSensitive(value: unknown, depth = 0): unknown {
     && Object.prototype.hasOwnProperty.call(record, "value")
     && record.value !== "";
   const sensitiveHeaderRecord = isSensitiveHeaderRecord(record);
+  const plainHeaderRecord = inHeaderList
+    && !sensitiveHeaderRecord
+    && typeof (record.name ?? record.header) === "string";
   for (const [key, entry] of entries) {
     if ((nonEmptyPlainBinding || sensitiveHeaderRecord) && key === "value") {
       out[key] = REDACTED;
+      continue;
+    }
+    if (plainHeaderRecord && key === "value" && typeof entry === "string") {
+      out[key] = entry;
       continue;
     }
     if (isCredentialShapedKey(key)) {
@@ -335,7 +346,11 @@ export function redactSensitive(value: unknown, depth = 0): unknown {
       out[key] = stripSecretBearingUrlParts(entry);
       continue;
     }
-    out[key] = redactSensitive(entry, depth + 1);
+    out[key] = redactSensitive(
+      entry,
+      depth + 1,
+      Array.isArray(entry) && HEADER_RECORD_LIST_KEYS.has(normalizePayloadKey(key)),
+    );
   }
   return out;
 }

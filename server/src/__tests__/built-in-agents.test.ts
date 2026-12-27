@@ -19,6 +19,7 @@ import {
   budgetPolicies,
   builtInManagedResources,
   companies,
+  authUsers,
   companyMemberships,
   companySkillVersions,
   companySkills,
@@ -162,7 +163,7 @@ describeEmbeddedPostgres("built-in agents", () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-built-in-agents-");
     db = createDb(tempDb.connectionString);
     lifecycleWorker = configureAgentLifecycle(db, { requiredPluginIds: async () => [], runPlugin: async () => "complete", runHost: async () => "complete" });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   beforeEach(async () => {
     runnerTarget.platform = "linux";
@@ -535,6 +536,20 @@ describeEmbeddedPostgres("built-in agents", () => {
   it("saves a typed model name that is not in the adapter model list", async () => {
     const companyId = await seedCompany();
 
+    await builtInAgentService(db).ensure(companyId, "reflection-coach", {
+      adapterType: "claude_local",
+      adapterConfig: { model: "claude-model-typed-by-hand" },
+    });
+
+    const rows = await db.select().from(agents).where(eq(agents.companyId, companyId));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.adapterConfig).toMatchObject({ model: "claude-model-typed-by-hand" });
+  });
+
+  // SYNC-SKIP (upstream sync 2026-12-24): fork decision #338 saves a typed built-in model name as typed; upstream rejects models missing from the adapter list (built_in_agent_model_unknown).
+  it.skip("rejects unknown built-in adapter models before saving setup", async () => {
+    const companyId = await seedCompany();
+
     await expect(builtInAgentService(db).ensure(companyId, "reflection-coach", {
       adapterType: "claude_local",
       adapterConfig: { model: "claude-haiku-4-6" },
@@ -549,8 +564,7 @@ describeEmbeddedPostgres("built-in agents", () => {
     });
 
     const rows = await db.select().from(agents).where(eq(agents.companyId, companyId));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.adapterConfig).toMatchObject({ model: "claude-model-typed-by-hand" });
+    expect(rows).toHaveLength(0);
   });
 
   it("recovers an orphaned marked row instead of creating a duplicate", async () => {
@@ -1392,6 +1406,10 @@ describeEmbeddedPostgres("built-in agents", () => {
 
   it("keeps a built-in routine task while the agent prepares", async () => {
     const companyId = await seedCompany({ requireApproval: false });
+    // Fork #244: built-in routines run as an eligible real company user
+    // (an active owner with a user row), never the synthetic bundle actor.
+    await db.insert(authUsers).values({ id: "responsible-user", name: "Responsible User", email: `responsible-${companyId}@example.test`, createdAt: new Date(), updatedAt: new Date() }).onConflictDoNothing();
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user", status: "active", membershipRole: "owner" });
     const builtIns = createBuiltInAgentService(db);
     const created = await builtIns.ensure(companyId, "reflection-coach");
     await lifecycleWorker.stop();

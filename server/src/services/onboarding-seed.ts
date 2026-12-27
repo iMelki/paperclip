@@ -1,6 +1,7 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { afterTransactionCommit, agents, companyOnboardingSeeds, goals, toolConnections } from "@paperclipai/db";
+import { afterTransactionCommit, agents, approvals, companies, companyOnboardingSeeds, goals, toolConnections } from "@paperclipai/db";
+import { approvalService } from "./approvals.js";
 import { resolveCloudTrialModel, type ApplyOnboardingSeed } from "@paperclipai/shared";
 import { getDefaultCloudTrialInferenceController } from "./cloud-trial-inference.js";
 import { trackAgentCreated, trackGoalCreated } from "@paperclipai/shared/telemetry";
@@ -143,17 +144,80 @@ export function onboardingSeedService(db: Db) {
     return candidates.find((row) => !readBuiltInAgentMarker(row.metadata))?.id ?? null;
   }
 
+  async function requestSeededHireApproval(
+    dbx: Db,
+    companyId: string,
+    agent: Pick<typeof agents.$inferSelect, "id" | "name" | "role" | "title" | "adapterType" | "adapterConfig" | "runtimeConfig" | "budgetMonthlyCents" | "metadata">,
+    requestedByUserId: string | null,
+  ) {
+    await approvalService(dbx).create(companyId, {
+      type: "hire_agent",
+      requestedByAgentId: null,
+      requestedByUserId,
+      status: "pending",
+      payload: {
+        name: agent.name,
+        role: agent.role,
+        title: agent.title,
+        adapterType: agent.adapterType,
+        adapterConfig: agent.adapterConfig,
+        runtimeConfig: agent.runtimeConfig,
+        budgetMonthlyCents: agent.budgetMonthlyCents,
+        metadata: agent.metadata,
+        agentId: agent.id,
+      },
+      decisionNote: null,
+      decidedByUserId: null,
+      decidedAt: null,
+      updatedAt: new Date(),
+    });
+  }
+
   async function prepareAgent(dbx: Db, companyId: string, seed: ApplyOnboardingSeed, audit?: OnboardingSeedAuditActor) {
     const existing = await readRecord(dbx, companyId);
     if (existing?.revision === seed.revision) return existing.agentId;
     const agentSvc = agentService(dbx);
     const agentName = seed.agent?.name.trim() || null;
     const agentRole = seed.agent?.role?.trim() || null;
-    // Agent → the customer's first hire and initial chat partner.
+    // Agent → the customer's first hire and initial chat partner. Fork: when the company
+    // requires board approval for new agents, this is a pending hire with a hire_agent
+    // approval, not an idle CEO.
+    const company = await dbx
+      .select({ requireBoardApprovalForNewAgents: companies.requireBoardApprovalForNewAgents })
+      .from(companies)
+      .where(eq(companies.id, companyId))
+      .then((rows) => rows[0] ?? null);
+    const requiresApproval = company?.requireBoardApprovalForNewAgents === true;
     let agentId = await resolveTargetAgentId(dbx, companyId, existing?.agentId ?? null);
     if (agentName) {
       if (agentId) {
-        await agentSvc.update(agentId, { name: agentName, title: agentRole });
+        const existingAgent = await dbx
+          .select({ status: agents.status })
+          .from(agents)
+          .where(and(eq(agents.id, agentId), eq(agents.companyId, companyId)))
+          .then((rows) => rows[0] ?? null);
+        const pendingHire = existingAgent?.status === "pending_approval";
+        const updated = await agentSvc.update(
+          agentId,
+          { name: agentName, title: agentRole },
+          pendingHire ? { allowPendingApprovalConfigUpdate: true } : undefined,
+        );
+        if (pendingHire) {
+          const openHire = await approvalService(dbx).findOpenHireApprovalForAgent(companyId, agentId);
+          if (openHire) {
+            await dbx
+              .update(approvals)
+              .set({
+                payload: { ...openHire.payload, name: agentName, title: agentRole },
+                updatedAt: new Date(),
+              })
+              .where(and(eq(approvals.id, openHire.id), eq(approvals.companyId, companyId)));
+          } else if (updated) {
+            // The hire commits before its approval. A retry after that gap must
+            // not leave a pending lead that nobody can approve.
+            await requestSeededHireApproval(dbx, companyId, updated, audit?.actorType === "user" ? audit.actorId : null);
+          }
+        }
       } else {
         const effectiveOnboarding = await getDefaultCloudTrialInferenceController().resolveOnboardingConfig(
           dbx,
@@ -195,11 +259,14 @@ export function onboardingSeedService(db: Db) {
           adapterConfig,
           runtimeConfig: useCloudTrial ? { cloudTrialInference: true } : {},
           permissions: {},
-          status: "idle",
+          status: requiresApproval ? "pending_approval" : "idle",
           spentMonthlyCents: 0,
           lastHeartbeatAt: null,
         }, { createdByUserId: actorUserId });
         agentId = created.id;
+        if (requiresApproval) {
+          await requestSeededHireApproval(dbx, companyId, created, actorUserId);
+        }
         try {
           const telemetryClient = getTelemetryClient();
           if (telemetryClient) {

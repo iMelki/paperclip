@@ -53,7 +53,6 @@ import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notificatio
 import { listPendingBudgetCancellationScopes } from "./heartbeat/budget-cancellation.js";
 import { withBudgetSpan } from "./budget-tracing.js";
 import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
-import { type AnyColumn } from "drizzle-orm";
 export { computeObservedSpend, computeObservedSpends } from "./budget-exposure.js";
 export type { BudgetExposure } from "./budget-exposure.js";
 
@@ -224,85 +223,6 @@ export type RunAttemptRecordInput = {
   outcome?: BudgetRunAttemptOutcome;
   attemptedAt?: Date;
 };
-
-/**
- * SQL form of the project a run's cost events are charged to. MUST stay equal to
- * `resolveLedgerScopeForRun` in heartbeat.ts (the context issue's project_id in the same
- * company, else the context's projectId); a parity test pins the two together.
- */
-export function ledgerProjectIdOfRunSql(run: {
-  contextSnapshot: AnyColumn;
-  companyId: AnyColumn;
-}) {
-  return sql`coalesce(
-    (select i.project_id::text from issues i
-      where i.id::text = nullif(${run.contextSnapshot}->>'issueId', '')
-        and i.company_id = ${run.companyId}),
-    nullif(${run.contextSnapshot}->>'projectId', '')
-  )`;
-}
-
-/**
- * Newest run of this agent whose usage could not be measured (adapter set
- * `resultJson.usage_status = "unknown"`) and that no later measured run
- * (`usage_status = "reported"`) of the same session has recovered. Such a run
- * may have spent tokens that were never recorded, so a budget must not count
- * it as free. Recovery needs a later reported run whose final session
- * (session_id_after) equals the unknown run's session AND whose cost event is
- * already recorded (the report is persisted before its cost event, so a bare
- * report is not proof the budget includes the usage). A run with no recorded
- * session has nothing to match, so it stays blocking until reconciled.
- *
- * With `projectId` (project-scope hard stop) recovery also needs the cost event
- * to be attributed to that project, because a project budget sums only events
- * attributed to it. Without `projectId` (agent and company scope) the recovery
- * rule is unchanged. In that scope the unknown run itself must also be charged
- * to that project (same attribution as the ledger), so a run in another project
- * or in no project, whose spend this budget can never include, never blocks it.
- */
-async function findUnrecoveredUnmeasuredRun(
-  db: Db,
-  companyId: string,
-  agentId: string,
-  projectId?: string,
-) {
-  const projectMatch = projectId ? sql`and ce.project_id = ${projectId}` : sql``;
-  const unknownRunInProject = projectId ? sql`${ledgerProjectIdOfRunSql(heartbeatRuns)} = ${projectId}` : sql`true`;
-  const runTime = sql`coalesce(${heartbeatRuns.finishedAt}, ${heartbeatRuns.createdAt})`;
-  const unknownSession = sql`coalesce(${heartbeatRuns.sessionIdAfter}, ${heartbeatRuns.sessionIdBefore})`;
-  return db
-    .select({
-      id: heartbeatRuns.id,
-      reason: sql<string | null>`${heartbeatRuns.resultJson}->>'usage_unavailable_reason'`,
-    })
-    .from(heartbeatRuns)
-    .where(
-      and(
-        eq(heartbeatRuns.companyId, companyId),
-        eq(heartbeatRuns.agentId, agentId),
-        sql`${heartbeatRuns.resultJson}->>'usage_status' = 'unknown'`,
-        unknownRunInProject,
-        sql`not exists (
-          select 1 from heartbeat_runs r
-          where r.agent_id = ${heartbeatRuns.agentId}
-            and r.company_id = ${heartbeatRuns.companyId}
-            and r.result_json->>'usage_status' = 'reported'
-            and coalesce(r.finished_at, r.created_at) > ${runTime}
-            and ${unknownSession} = r.session_id_after
-            and exists (
-              select 1 from cost_events ce
-              where ce.heartbeat_run_id = r.id
-                and ce.company_id = r.company_id
-                and ce.agent_id = r.agent_id
-                ${projectMatch}
-            )
-        )`,
-      ),
-    )
-    .orderBy(desc(runTime))
-    .limit(1)
-    .then((rows) => rows[0] ?? null);
-}
 
 function currentUtcMonthWindow(now = new Date()) {
   const year = now.getUTCFullYear();

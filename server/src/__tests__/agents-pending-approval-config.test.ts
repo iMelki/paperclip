@@ -678,14 +678,13 @@ describeEmbeddedPostgres("pending approval agent config integrity", () => {
     const [created] = await db.select().from(agents).where(eq(agents.companyId, companyId));
 
     expect(result.applied).toBe(true);
-    const expectedPermissions = { ...permissions, canCreateAgents: true };
     expect(created).toMatchObject({
       icon: "code",
       runtimeConfig,
       defaultEnvironmentId: environmentId,
-      permissions: expectedPermissions,
+      permissions,
     });
-    expect(created.permissions).toEqual(expectedPermissions);
+    expect(created.permissions).toEqual(permissions);
   });
 
   it("lets an approved decision win over a stale resubmit at the database compare-and-set", async () => {

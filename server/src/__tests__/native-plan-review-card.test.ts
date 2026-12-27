@@ -21,6 +21,7 @@ import { synchronizeCompletedProviderPlan } from "../services/native-runtime/nat
 import { documentService } from "../services/documents.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -66,7 +67,7 @@ describeEmbeddedPostgres("Plan-mode review card on settle", () => {
   beforeAll(async () => {
     if (!external) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-plan-review-card-");
     db = createDb(external ?? tempDb!.connectionString, { maxConnections: 6 });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     await db.delete(activityLog);

@@ -18,6 +18,7 @@ import {
   routines,
 } from "@paperclipai/db";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -39,7 +40,7 @@ describeDatabase("goals and teams-catalog authorization", () => {
   beforeAll(async () => {
     database = await startEmbeddedPostgresTestDatabase("paperclip-goals-teams-authz-");
     db = createDb(database.connectionString, { maxConnections: 6 });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     await db.delete(activityLog);

@@ -79,7 +79,7 @@ describeEmbeddedPostgres("question response delivery", () => {
       tempDb = await startEmbeddedPostgresTestDatabase("paperclip-question-delivery-");
     }
     db = createDb(externalDatabaseUrl ?? tempDb!.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     telemetryMocks.track.mockClear();

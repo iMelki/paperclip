@@ -33,7 +33,6 @@ import { attentionHandledDetails, attentionHandledFor } from "../services/attent
 import { badRequest, forbidden } from "../errors.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
-import { logActivity } from "../services/index.js";
 const reportDateSchema = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
 
 export function parseCostDateRange(query: Record<string, unknown>) {

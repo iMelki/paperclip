@@ -14,7 +14,7 @@ import {
   buildEffectiveRunSessionConfigMetadata,
   resolveTaskSessionConfigFreshness,
 } from "../services/heartbeat/workspaces.js";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 const describeDatabase = support.supported ? describe : describe.skip;
@@ -27,7 +27,7 @@ describeDatabase("Slack authorization revision", () => {
   beforeAll(async () => {
     database = await startEmbeddedPostgresTestDatabase("paperclip-slack-revision-");
     db = createDb(database.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     for (const companyId of companyIds.splice(0)) {

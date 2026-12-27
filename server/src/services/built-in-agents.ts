@@ -1390,7 +1390,7 @@ export function builtInAgentService(db: Db) {
       && await userHasActiveCompanyAccess(db, agent.companyId, storedUserId),
     );
     const actorUserId = storedCanStay ? storedUserId : eligibleUserId;
-    const actor = { agentId: null, userId: actorUserId, requester: null };
+    const actor = { agentId: null, userId: actorUserId, requester: null, allowUnresolvedResponsibleUser: true };
     const nextRoutine = existing
       ? await routineSvc.update(existing.id, {
         title: routine.title,
@@ -1718,7 +1718,11 @@ export function builtInAgentService(db: Db) {
     );
     const resolvedInput = existingPendingApproval || preserveExistingAdapter
       ? input
-      : await defaultProvisionInput(companyId, definition, input);
+      : existing && input.runner !== undefined && input.adapterType === undefined && input.adapterConfig === undefined
+        ? { ...input, adapterType: existing.adapterType, adapterConfig: existing.adapterConfig }
+        : await defaultProvisionInput(companyId, definition, input);
+    // Fork (#338): a typed model name that the adapter's list does not name is
+    // saved as typed; upstream's assertKnownBuiltInAgentModel is not applied.
     if (existing) {
       const patch: Partial<typeof agents.$inferInsert> = {
         metadata: builtInMetadata(definition, existing.metadata),
@@ -1728,29 +1732,50 @@ export function builtInAgentService(db: Db) {
         && (resolvedInput.adapterType !== undefined || resolvedInput.adapterConfig !== undefined || resolvedInput.runner !== undefined)
       ) {
         const adapterType = resolvedInput.adapterType ?? existing.adapterType;
-        assertAdapterAllowed(definition, adapterType);
         const existingConfig = asAdapterConfig(existing.adapterConfig);
         const incomingConfig = resolvedInput.adapterConfig === undefined
           ? existingConfig
           : asAdapterConfig(resolvedInput.adapterConfig);
-        // Explicit setup replaces adapter settings, including omitted credentials
-        // and commands. Only the adapter-independent skill selection carries
-        // over. Implicit reconciliation can retain the current config.
+        // Fork: explicit setup replaces adapter settings, including omitted
+        // credentials and commands. Only the adapter-independent skill selection
+        // carries over. Implicit reconciliation can retain the current config.
+        // When `incomingConfig.env` is set, that assignment replaces the whole
+        // env map (same full-replacement behavior as PATCH adapterConfig.env).
         const mergeBase = input.adapterConfig !== undefined
           || (adapterType !== existing.adapterType && resolvedInput.adapterConfig !== undefined)
           ? Object.prototype.hasOwnProperty.call(existingConfig, "paperclipSkillSync")
             ? { paperclipSkillSync: existingConfig.paperclipSkillSync }
             : {}
           : existingConfig;
-        // Apply the incoming settings onto the selected base while preserving
-        // the skill selection that bundled skill-sync manages.
-        // When `incomingConfig.env` is set, that assignment replaces the whole
-        // env map. Do not deep-merge env keys. PATCH `adapterConfig.env` has
-        // the same full-replacement behavior; leave that route alone.
-        const nextConfig = withCanonicalSkillSync(carryForwardSkillPins(existingConfig, { ...mergeBase, ...incomingConfig }));
-        if (adapterType !== existing.adapterType) patch.adapterType = adapterType;
-        if (!adapterConfigsEffectivelyEqual(existingConfig, nextConfig)) {
-          patch.adapterConfig = nextConfig;
+        const adapterConfig = withCanonicalSkillSync(carryForwardSkillPins(existingConfig, { ...mergeBase, ...incomingConfig }));
+        assertAdapterAllowed(definition, adapterType, adapterConfig);
+        const selectedHarness = agentHarnessType(adapterType, adapterConfig);
+        const sameQualifiedHarness = Boolean(paperclipRunnerProfileForHarness(selectedHarness))
+          && agentHarnessType(existing.adapterType, existing.adapterConfig) === selectedHarness;
+        const runner = resolvedInput.runner ?? (sameQualifiedHarness && existing.metadata?.paperclipBuiltInSetupRequired !== true
+          ? agentRunner(existing.adapterType) : undefined);
+        const retainedNative = sameQualifiedHarness && runner === "paperclip" && existing.adapterType === "paperclip_runner";
+        const resolvedAdapterConfig = { ...adapterConfig };
+        if (retainedNative) {
+          for (const field of ["provider", "acpxAgent", "acpxMode"]) {
+            if (existing.adapterConfig[field] !== undefined) resolvedAdapterConfig[field] = existing.adapterConfig[field];
+          }
+        }
+        Object.assign(patch, runner !== undefined || existing.metadata?.paperclipBuiltInSetupRequired === true
+          ? await resolveNewAgentRunnerForCompany(db, companyId, {
+            adapterType: retainedNative ? existing.adapterType : adapterType,
+            adapterConfig: resolvedAdapterConfig, runner,
+            defaultEnvironmentId: existing.defaultEnvironmentId,
+          })
+          : { adapterType, adapterConfig });
+        // Fork: the same effective config (skill-sync key order / string vs
+        // `{ key, versionId: null }`) must not write a row or a config revision.
+        if (patch.adapterType === existing.adapterType) delete patch.adapterType;
+        if (patch.adapterConfig !== undefined && adapterConfigsEffectivelyEqual(existingConfig, patch.adapterConfig)) {
+          delete patch.adapterConfig;
+        }
+        if (hasCompleteAdapterConfig(patch.adapterType ?? existing.adapterType, patch.adapterConfig ?? existing.adapterConfig)) {
+          patch.metadata = { ...patch.metadata, paperclipBuiltInSetupRequired: false };
         }
       }
       if (!existingPendingApproval && resolvedInput.budgetMonthlyCents !== undefined) {
