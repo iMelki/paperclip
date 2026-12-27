@@ -3,7 +3,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { activityLog, connectionGrants, createDb, toolConnections, toolInvocations } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { SUPPORT_SESSION_GOOGLE_DATA_CODE, withoutGoogleActivityDetailsForSupportSession } from "../services/cloud-support-session.js";
 import { connectManagedGmail, deleteManagedGoogleTestRows } from "./helpers/managed-google-connection.js";
@@ -23,7 +23,7 @@ describeEmbeddedPostgres("a Paperclip support session and the owner's Google Wor
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-support-session-google-");
     db = createDb(tempDb.connectionString, { maxConnections: 4 });
     await instanceSettingsService(db).updateExperimental({ enableGoogleWorkspaceConnector: true });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     vi.restoreAllMocks();

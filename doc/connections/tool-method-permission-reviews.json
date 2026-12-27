@@ -2502,6 +2502,24 @@
     },
     {
       "app": "github",
+      "method": "rest-oauth",
+      "auth": "oauth",
+      "policy": "explicit",
+      "requestedScopes": [
+        "read:project",
+        "public_repo"
+      ],
+      "capability": "read",
+      "supportedActions": "Fork native GitHub OAuth App: read personal and organization Projects (v2) and public repositories for the Projects board import; private repositories only after an explicit opt-in that requests repo and project. Agent writes stay behind per-operation approval.",
+      "evidence": [
+        "https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps"
+      ],
+      "reviewedAt": "2026-12-24",
+      "liveProof": "not-run",
+      "evidenceLimit": "Added during the 2026-12-24 upstream sync for the fork's kept rest-oauth method; scopes match app-definitions/github.json. Account-bound proof remains outstanding."
+    },
+    {
+      "app": "github",
       "method": "github-app",
       "auth": "api_key",
       "policy": "provider-key",

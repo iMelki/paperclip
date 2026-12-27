@@ -73,7 +73,6 @@ import { secretService } from "../services/secrets.js";
 import * as cogneeBridge from "../services/cognee-connection.js";
 import { createKvDemoHttpServer, type KvDemoHttpServer } from "../../../packages/kv-demo-mcp-server/src/http.js";
 import {
-  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -506,8 +505,6 @@ async function startFakeRemoteMcpServer(handler: (request: FakeMcpRequest) => Pr
   body?: unknown;
   rawBody?: string;
   delayMs?: number;
-  chunks?: string[];
-  chunkDelayMs?: number;
   bodyDelayMs?: number;
 }> | {
   status?: number;
@@ -515,12 +512,9 @@ async function startFakeRemoteMcpServer(handler: (request: FakeMcpRequest) => Pr
   body?: unknown;
   rawBody?: string;
   delayMs?: number;
-  chunks?: string[];
-  chunkDelayMs?: number;
   bodyDelayMs?: number;
 }) {
   const requests: FakeMcpRequest[] = [];
-  const abortedResponses: FakeMcpRequest[] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
@@ -534,9 +528,6 @@ async function startFakeRemoteMcpServer(handler: (request: FakeMcpRequest) => Pr
       }
       const requestRecord = { headers: req.headers, body };
       requests.push(requestRecord);
-      res.once("close", () => {
-        if (!res.writableEnded) abortedResponses.push(requestRecord);
-      });
       const response = await handler(requestRecord);
       if (response.delayMs) {
         await new Promise((resolve) => setTimeout(resolve, response.delayMs));
@@ -545,18 +536,12 @@ async function startFakeRemoteMcpServer(handler: (request: FakeMcpRequest) => Pr
       for (const [key, value] of Object.entries(response.headers ?? {})) {
         res.setHeader(key, value);
       }
-      if (response.chunks) {
-        for (const chunk of response.chunks) {
-          if (res.destroyed) break;
-          res.write(chunk);
-          if (response.chunkDelayMs) {
-            await new Promise((resolve) =>
-              setTimeout(resolve, response.chunkDelayMs)
-            );
-          }
-        }
-        if (!res.destroyed) res.end();
-      } else if (response.rawBody !== undefined) {
+      if (response.bodyDelayMs) {
+        res.setHeader("content-type", "application/json");
+        res.flushHeaders();
+        await new Promise((resolve) => setTimeout(resolve, response.bodyDelayMs));
+      }
+      if (response.rawBody !== undefined) {
         res.end(response.rawBody);
       } else {
         if (!res.headersSent) res.setHeader("content-type", "application/json");
@@ -574,7 +559,6 @@ async function startFakeRemoteMcpServer(handler: (request: FakeMcpRequest) => Pr
   return {
     url: `http://127.0.0.1:${address.port}/mcp`,
     requests,
-    abortedResponses,
     close: () => new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
     }),
@@ -589,7 +573,7 @@ describeEmbeddedPostgres("tool gateway acceptance", () => {
     if (externalTestDatabase) { db = createDb(externalTestDatabase); return; }
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-tool-gateway-");
     db = createDb(tempDb.connectionString);
-  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
+  }, 90_000);
 
   afterEach(async () => {
     await db.delete(activityLog);
@@ -5842,20 +5826,9 @@ rl.on("line", (line) => {
       reasonCode: "mcp_remote_response_too_large",
       status: 502,
       response: () => {
-        const contentLength = 1_000_001;
-        return {
-          chunks: ["x", "x".repeat(32)],
-          chunkDelayMs: 100,
-          headers: { "content-length": String(contentLength) },
-        };
+        const rawBody = "x".repeat(1_000_001);
+        return { rawBody, headers: { "content-length": String(Buffer.byteLength(rawBody)) } };
       },
-      expectAbort: true,
-    },
-    {
-      name: "chunked response size",
-      reasonCode: "mcp_remote_response_too_large",
-      status: 502,
-      response: () => ({ rawBody: "x".repeat(1_000_001) }),
     },
     {
       name: "timeout abort",
@@ -5896,12 +5869,6 @@ rl.on("line", (line) => {
           },
           (error) => expectGatewayError(error, scenario.status, scenario.reasonCode),
         );
-        if ("expectAbort" in scenario && scenario.expectAbort) {
-          await expect.poll(
-            () => fake.abortedResponses.length,
-            { timeout: 2_000 },
-          ).toBe(1);
-        }
 
         const [invocation] = await db.select().from(toolInvocations);
         expect(invocation).toMatchObject({

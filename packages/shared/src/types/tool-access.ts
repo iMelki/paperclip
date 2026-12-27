@@ -79,7 +79,6 @@ export type ToolConnectionCredentialSource =
 export type ToolConnectionStatus = "draft" | "active" | "disabled" | "archived";
 export const TOOL_CONNECTION_INSTALL_TARGET_TYPES = ["company", "agent", "team"] as const;
 export type ToolConnectionInstallTargetType = (typeof TOOL_CONNECTION_INSTALL_TARGET_TYPES)[number];
-export type ToolConnectionInstallAccessMode = "reachability_only" | "extend_connection_access";
 export const CONNECTION_GRANT_KINDS = ["organization", "user", "agent", "team"] as const;
 export type ConnectionGrantKind = (typeof CONNECTION_GRANT_KINDS)[number];
 export type ConnectionGrantStatus =
@@ -433,20 +432,6 @@ export interface ToolConnectionInstall {
 export interface ToolConnectionInstallSnapshot {
   connectionId: string;
   installs: ToolConnectionInstall[];
-  // Fork access-mode summary; upstream's install service does not compute it yet.
-  accessMode?: ToolConnectionInstallAccessMode;
-  reachabilityOnly?: boolean;
-  installOwnedAccessBindingCount?: number;
-  nonInstallOwnedAppBindingCount?: number;
-  removedLegacyAccessBindingCount?: number;
-}
-
-export interface ToolCatalogReviewResult {
-  connectionId: string;
-  activatedCount: number;
-  keptQuarantinedCount: number;
-  unchangedCount: number;
-  catalog: ToolCatalogEntry[];
 }
 
 /**

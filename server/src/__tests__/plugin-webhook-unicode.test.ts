@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { createDb, pluginWebhookDeliveries, plugins } from "@paperclipai/db";
+import { companies, createDb, pluginConfig, pluginWebhookDeliveries, plugins } from "@paperclipai/db";
 import { pluginRoutes, pluginWebhookJsonbValue } from "../routes/plugins.js";
 import { createPluginWebhookRateLimiter } from "../routes/plugin-webhook-rate-limit.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -56,13 +57,15 @@ describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route: Postg
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-plugin-webhook-unicode-");
     db = createDb(tempDb.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     workerCall.mockReset();
     workerCall.mockImplementation(async () => undefined);
     await db.delete(pluginWebhookDeliveries);
+    await db.delete(pluginConfig);
     await db.delete(plugins);
+    await db.delete(companies);
   });
 
   afterAll(async () => {
@@ -88,6 +91,10 @@ describe.skipIf(!embeddedPostgresSupport.supported)("plugin webhook route: Postg
       status: "ready",
       installOrder: 1,
     } as never);
+    // Fork: the public route accepts a delivery only when exactly one company configured the plugin.
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Webhook company", issuePrefix: `W${companyId.slice(0, 6).toUpperCase()}` });
+    await db.insert(pluginConfig).values({ pluginId: id, companyId, configJson: {} });
     return { id, key };
   }
 

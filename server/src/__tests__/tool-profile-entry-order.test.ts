@@ -11,6 +11,7 @@ import {
   toolProfiles,
 } from "@paperclipai/db";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -26,7 +27,7 @@ describeDatabase("tool profile entry order", () => {
   beforeAll(async () => {
     database = await startEmbeddedPostgresTestDatabase("paperclip-profile-entry-order-");
     db = createDb(database.connectionString, { maxConnections: 1 });
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await db?.$client.end({ timeout: 1 });

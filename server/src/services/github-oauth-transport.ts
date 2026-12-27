@@ -71,7 +71,7 @@ function validConfig(config: unknown): boolean {
 }
 
 export function isNativeGitHubOAuthConnection(connection: {
-  transport: string; authKind?: string | null; config: unknown; transportConfig?: unknown;
+  transport: string; authKind?: string | null; config?: unknown; transportConfig?: unknown;
 }): boolean {
   return connection.transport === "rest_api"
     && (connection.authKind === undefined || connection.authKind === "oauth")

@@ -441,6 +441,7 @@ export function createConnectionCredentialAccess(db: Db, { secrets, audit, verce
     }
     return parseRemoteHttpEndpoint(value, (message, code) =>
       badRequest(message, { code }),
+      { allowEmbeddedCredentials: true },
     ).toString();
   }
   return { vaultGrantForConnection, resolveCredentialHeaders, resolvedRemoteEndpoint };

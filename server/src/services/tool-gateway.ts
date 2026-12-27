@@ -286,10 +286,10 @@ import {
   type McpFormElicitation,
 } from "./mcp-elicitation.js";
 import {
-  projectedConnectionHeaders,
   projectedConnectionToolArguments,
   projectedConnectionToolInputSchema,
 } from "./tool-access.js";
+import { gatewayProjectedConnectionHeaders } from "./tool-access/connection-methods.js";
 import { agentLowTrustPermissionsSql } from "./tool-access/connection-access-boundary.js";
 import { assertGoogleChatToolArgumentsSupported, googleChatToolDescription } from "./google-chat-tool-policy.js";
 import { assertGmailArchiveToolArgumentsSupported, gmailArchiveToolDescription } from "./gmail-archive-tool-policy.js";
@@ -357,6 +357,7 @@ import { agentGrantPreference, agentGrantScope } from "./tool-access/connections
 import { buildHumanizedActionPreview } from "./tool-action-preview.js";
 
 import { getGitHubOAuthToolDescriptor, isNativeGitHubOAuthConnection } from "./github-oauth-transport.js";
+import { toolAccessService } from "./tool-access.js";
 export { buildHumanizedActionPreview };
 
 const DEFAULT_SESSION_TTL_MS = 15 * 60 * 1000;
@@ -1323,8 +1324,9 @@ function toolRequiresFormalApproval(tool: ToolGatewayDescriptor): boolean {
   return tool.risk === "destructive" || (tool.providerType === "github_rest" && tool.risk !== "read");
 }
 
-function requireGitHubWriteApproval(tool: ToolGatewayDescriptor, decision: ToolAccessDecision): ToolAccessDecision {
-  if (tool.providerType !== "github_rest" || tool.risk === "read" || !decision.allowed) return decision;
+// Fork: no profile or policy can let a native GitHub write run without a formal approval.
+function requireGitHubWriteApproval(input: ToolAccessDecisionInput, decision: ToolAccessDecision): ToolAccessDecision {
+  if (input.request.providerType !== "github_rest" || input.request.riskLevel === "read" || !decision.allowed) return decision;
   return { ...decision, decision: "require_approval", allowed: false, reasonCode: "requires_approval_policy",
     explanation: "GitHub writes require formal approval of the exact reviewed target and arguments." };
 }
@@ -1981,7 +1983,7 @@ export function createToolGatewayService(
     input: ToolAccessDecisionInput,
     decisionOptions: Parameters<typeof decideGatewayPolicy>[1] = {},
   ): Promise<ToolAccessDecision> {
-    const decision = await decideGatewayPolicy(input, decisionOptions);
+    const decision = requireGitHubWriteApproval(input, await decideGatewayPolicy(input, decisionOptions));
     const agentId = input.actor.agentId;
     if (decision.decision !== "allow" || input.request.providerType !== "paperclip_plugin" || !agentId) return decision;
     const binding = await legacyPluginToolBinding(input.companyId, agentId, input.request.toolName);
@@ -2544,6 +2546,10 @@ export function createToolGatewayService(
               application.type === "mcp_http") ||
             (connection.transport === "local_stdio" &&
               application.type === "mcp_stdio") ||
+            // Fork: the native GitHub OAuth connection exposes only its fixed, reviewed catalog.
+            (application.type === "rest_api" && catalogEntry.applicationId === application.id
+              && ["ok", "healthy"].includes(connection.healthStatus)
+              && nativeGitHubCatalogMatches(catalogEntry, connection)) ||
             // Legacy top-level plugin tools keep their original names and are
             // listed by the plugin tool path, gated by this connection's installs.
             (connection.transport === "plugin" &&
@@ -2618,7 +2624,8 @@ export function createToolGatewayService(
             || connection.transport === "plugin"
             || isBrowserUseConnection(connection)
             || Boolean(nativeProviderCatalogFor(connection))
-            || Boolean(restConnectorFor(connection)),
+            || Boolean(restConnectorFor(connection))
+            || isNativeGitHubOAuthConnection(connection),
           onDemandTools: readOnDemandToolsEnabled(connection),
           resolveDefinition: createConnectionToolDefinitionResolver(connection),
         };
@@ -2702,7 +2709,7 @@ export function createToolGatewayService(
           parametersSchema: inputSchema,
           pluginId: `mcp:${applicationKey ?? application.id}`,
           providerType:
-            connection.transport === "plugin" ? "paperclip_plugin_connection" : connection.transport === "rest_api" ? "provider_rest" : connection.transport === "local_stdio"
+            connection.transport === "plugin" ? "paperclip_plugin_connection" : isNativeGitHubOAuthConnection(connection) ? "github_rest" : connection.transport === "rest_api" ? "provider_rest" : connection.transport === "local_stdio"
               ? "mcp_local_stdio"
               : "mcp_remote_http",
           risk,
@@ -3777,14 +3784,14 @@ export function createToolGatewayService(
     );
   }
 
+  /** Fork: a native GitHub write from the Test tab also needs a formal board approval. */
   async function createFormalToolApproval(input: {
     session: ToolGatewaySession; tool: ToolGatewayDescriptor;
     invocationId: string; actionRequestId: string; argumentsHash: string;
-  }): Promise<string | null> {
-    if (!toolRequiresFormalApproval(input.tool)) return null;
-    const [approval] = await db.insert(approvals).values({
+  }): Promise<string> {
+    const [approval] = await writeApprovalChange(db, input.session.companyId, tx => tx.insert(approvals).values({
       companyId: input.session.companyId, type: "request_board_approval",
-      requestedByAgentId: input.session.agentId,
+      requestedByAgentId: input.session.originatingAgentId ?? input.session.agentId,
       payload: {
         title: `Approve high-risk tool action: ${input.tool.name}`,
         summary: `${input.tool.name} is classified as ${input.tool.risk} and requires formal board approval before execution.`,
@@ -3794,11 +3801,11 @@ export function createToolGatewayService(
         source: "tool_gateway", invocationId: input.invocationId, actionRequestId: input.actionRequestId,
         tool: input.tool.name, risk: input.tool.risk, argumentsHash: input.argumentsHash,
       },
-    }).returning();
-    if (input.session.issueId) await db.insert(issueApprovals).values({
-      companyId: input.session.companyId, issueId: input.session.issueId,
-      approvalId: approval.id, linkedByAgentId: input.session.agentId,
-    }).onConflictDoNothing();
+    }).returning());
+    const issueId = input.session.issueId;
+    if (issueId) await writeApprovalChange(db, input.session.companyId, tx => tx.insert(issueApprovals).values({
+      companyId: input.session.companyId, issueId, approvalId: approval.id, linkedByAgentId: input.session.agentId,
+    }).onConflictDoNothing(), { issueIds: [issueId] });
     return approval.id;
   }
 
@@ -5659,6 +5666,7 @@ export function createToolGatewayService(
     return parseRemoteHttpEndpoint(
       value,
       (message, code) => new ToolGatewayHttpError(422, message, code),
+      { allowEmbeddedCredentials: true },
     ).toString();
   }
 
@@ -6013,7 +6021,7 @@ export function createToolGatewayService(
   }
 
   function grantRefForCredential(
-    grant: typeof connectionGrants.$inferSelect,
+    grant: Pick<typeof connectionGrants.$inferSelect, "credentialSecretRefs">,
     ref: McpConnectionCredentialRef,
   ): ToolCredentialSecretRef | undefined {
     return connectionGrantCredentialRef(grant, ref);
@@ -6833,7 +6841,7 @@ export function createToolGatewayService(
 
   async function connectedCredentialVersionSnapshots(
     connection: typeof toolConnections.$inferSelect,
-    grant: typeof connectionGrants.$inferSelect,
+    grant: Pick<typeof connectionGrants.$inferSelect, "credentialSecretRefs">,
     options: { requireResolved: boolean },
   ): Promise<{
     headerCredentialVersions: ConnectedCredentialVersionSnapshot[];
@@ -8306,7 +8314,7 @@ export function createToolGatewayService(
     );
     const resolvedCredentials = await resolveCredentialHeaders(input.session, input.connection, grant);
     const credentialHeaders = {
-      ...projectedConnectionHeaders(input.connection), ...resolvedCredentials,
+      ...gatewayProjectedConnectionHeaders(input.connection), ...resolvedCredentials,
     };
     const { headers } = buildRemoteHeaders({
       session: input.session,
@@ -8835,6 +8843,129 @@ export function createToolGatewayService(
     return result ?? {};
   }
 
+  /**
+   * Fork: the reviewed target of a native GitHub action. The connection holds its own
+   * credential references (it has no shared grant), so any change to them, to the account
+   * configuration or to the fixed catalog entry needs a new review.
+   */
+  async function nativeGitHubApprovalSnapshot(
+    session: ToolGatewaySession, tool: ToolGatewayDescriptor, options: { requireResolvedCredentials?: boolean },
+  ): Promise<Record<string, unknown>> {
+    const [row] = tool.connectionId && tool.catalogEntryId ? await db
+      .select({ entry: toolCatalogEntries, connection: toolConnections, application: toolApplications })
+      .from(toolCatalogEntries)
+      .innerJoin(toolConnections, eq(toolCatalogEntries.connectionId, toolConnections.id))
+      .innerJoin(toolApplications, eq(toolConnections.applicationId, toolApplications.id))
+      .where(and(
+        eq(toolCatalogEntries.id, tool.catalogEntryId), eq(toolCatalogEntries.companyId, session.companyId),
+        eq(toolConnections.id, tool.connectionId), eq(toolConnections.companyId, session.companyId),
+        eq(toolApplications.companyId, session.companyId),
+      )).limit(1) : [];
+    if (!row) throw new ToolGatewayHttpError(404, "GitHub tool is no longer connected", "tool_not_found");
+    if (!nativeGitHubCatalogMatches(row.entry, row.connection)
+      || row.entry.status !== "active" || row.entry.quarantinedAt !== null || row.entry.entryKind !== "tool"
+      || row.entry.applicationId !== row.application.id || row.application.type !== "rest_api"
+      || row.application.status !== "active" || row.connection.status !== "active" || !row.connection.enabled
+      || !["ok", "healthy"].includes(row.connection.healthStatus)) {
+      throw new ToolGatewayHttpError(409, "Native GitHub tool target is not active and reviewed", "approved_tool_target_changed");
+    }
+    const credentialVersions = await connectedCredentialVersionSnapshots(row.connection, row.connection,
+      { requireResolved: options.requireResolvedCredentials === true });
+    return {
+      applicationId: row.application.id,
+      applicationKey: row.application.applicationKey ?? null,
+      applicationStatus: row.application.status,
+      applicationType: row.application.type,
+      connectionId: row.connection.id,
+      connectionStatus: row.connection.status,
+      connectionEnabled: row.connection.enabled,
+      connectionTransport: row.connection.transport,
+      connectionConfigHash: stableHash(row.connection.config ?? {}),
+      connectionTransportConfigHash: stableHash(row.connection.transportConfig ?? {}),
+      credentialRefsHash: stableHash(row.connection.credentialRefs ?? []),
+      credentialSecretRefsHash: stableHash(row.connection.credentialSecretRefs ?? []),
+      headerCredentialVersions: credentialVersions.headerCredentialVersions,
+      credentialSecretVersions: credentialVersions.credentialSecretVersions,
+      catalogEntryId: row.entry.id,
+      catalogStatus: row.entry.status,
+      catalogEntryKind: row.entry.entryKind,
+      catalogVersionHash: row.entry.versionHash,
+      catalogSchemaHash: row.entry.schemaHash ?? null,
+      projectedSchemaHash: hashToolValue(tool.parametersSchema),
+      upstreamToolName: row.entry.toolName,
+      providerType: tool.providerType,
+      gatewayToolName: tool.name,
+      riskLevel: tool.risk,
+    };
+  }
+
+  async function assertNativeGitHubDispatchApproved(
+    session: ToolGatewaySession, tool: ToolGatewayDescriptor, parameters: unknown, invocationId: string,
+  ): Promise<void> {
+    if (tool.risk === "read") return;
+    const [row] = await db.select({ request: toolActionRequests, invocation: toolInvocations })
+      .from(toolActionRequests).innerJoin(toolInvocations, eq(toolActionRequests.invocationId, toolInvocations.id))
+      .where(and(eq(toolActionRequests.invocationId, invocationId), eq(toolActionRequests.companyId, session.companyId),
+        eq(toolInvocations.companyId, session.companyId))).limit(1);
+    if (!row || !["approved", "executing", "executed"].includes(row.request.status) || !row.request.approvalId
+      || (row.request.expiresAt !== null && row.request.expiresAt.getTime() <= Date.now())
+      || row.invocation.status !== "executing" || row.invocation.approvalState !== "approved"
+      || row.invocation.agentId !== session.agentId || row.invocation.runId !== session.runId
+      || row.invocation.catalogEntryId !== tool.catalogEntryId || row.invocation.connectionId !== tool.connectionId
+      || row.invocation.toolName !== tool.name) {
+      throw new ToolGatewayHttpError(409, "GitHub write has no approved exact-target action", "formal_approval_required");
+    }
+    const [approval] = await db.select({ status: approvals.status, decidedByUserId: approvals.decidedByUserId }).from(approvals)
+      .where(and(eq(approvals.id, row.request.approvalId), eq(approvals.companyId, session.companyId))).limit(1);
+    if (approval?.status !== "approved" || !approval.decidedByUserId?.trim()) {
+      throw new ToolGatewayHttpError(409, "GitHub write requires formal board approval", "formal_approval_required");
+    }
+    const signed = readSignedToolArgumentsPayload({ signedArguments: row.request.signedArguments,
+      invocationId, toolName: tool.name, signingSecret: options.toolActionSigningSecret });
+    if (!signed || signed.executionOnApprove !== true
+      || row.request.canonicalArgumentsHash !== toolRequestIdentityHash(parameters, options.toolActionSigningSecret)
+      || canonicalToolArguments(signed.arguments) !== canonicalToolArguments(parameters)) {
+      throw new ToolGatewayHttpError(409, "GitHub write arguments differ from the reviewed action", "signed_arguments_mismatch");
+    }
+    const snapshot = await connectedRemoteApprovalSnapshot(session, tool);
+    if (!approvalSnapshotsMatch(signed.approvalSnapshot, snapshot)) {
+      throw new ToolGatewayHttpError(409, "GitHub write target changed after review", "approved_tool_target_changed");
+    }
+  }
+
+  async function executeNativeGitHubTool(
+    session: ToolGatewaySession, tool: ToolGatewayDescriptor, parameters: unknown, timeout: number, invocationId: string,
+  ): Promise<RemoteHttpExecutionResult> {
+    const live = (await connectedMcpToolsForConnection(session.companyId, tool.connectionId ?? ""))
+      .find(candidate => candidate.providerType === "github_rest" && candidate.catalogEntryId === tool.catalogEntryId
+        && candidate.name === tool.name && candidate.upstreamToolName === tool.upstreamToolName);
+    if (!live?.connectionId || !live.catalogEntryId || !live.upstreamToolName) {
+      throw new ToolGatewayHttpError(404, "Native GitHub tool is no longer active and reviewed", "tool_not_found");
+    }
+    await assertNativeGitHubDispatchApproved(session, live, parameters, invocationId);
+    const initialSnapshot = await connectedRemoteApprovalSnapshot(session, live);
+    try {
+      const result = await toolAccessService(db, {
+        deploymentMode: options.deploymentMode, deploymentExposure: options.deploymentExposure,
+        trustedLocalStdioRuntimeHost: options.trustedLocalStdioRuntimeHost,
+      }).executeGitHubOAuthTool({
+        companyId: session.companyId, connectionId: live.connectionId, catalogEntryId: live.catalogEntryId,
+        toolName: live.upstreamToolName, parameters, timeoutMs: Math.min(timeout, 30_000),
+        actor: { actorType: session.actorType ?? (session.agentId ? "agent" : "system"),
+          actorId: session.actorId ?? session.agentId ?? session.gatewayTokenId ?? null },
+        runContext: { runId: session.runId, issueId: session.issueId },
+        beforeDispatch: async () => {
+          const latestSnapshot = await connectedRemoteApprovalSnapshot(session, live);
+          if (!approvalSnapshotsMatch(initialSnapshot, latestSnapshot)) {
+            throw new ToolGatewayHttpError(409, "GitHub target changed during authorization", "approved_tool_target_changed");
+          }
+          await assertNativeGitHubDispatchApproved(session, live, parameters, invocationId);
+        },
+      });
+      return { result };
+    } catch (error) { throw nativeGitHubGatewayError(error); }
+  }
+
   async function connectedRemoteApprovalSnapshot(
     session: ToolGatewaySession,
     tool: ToolGatewayDescriptor,
@@ -8850,6 +8981,7 @@ export function createToolGatewayService(
       const authority = await resolveMicrosoftTeamsTaskAuthority(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId, approvedInvocationId: session.approvedSlackInvocationId });
       return { endpointId: authority.endpoint.id, userId: authority.userId, revision: authority.revision, identityContextId: authority.identityContextId };
     }
+    if (tool.providerType === "github_rest") return nativeGitHubApprovalSnapshot(session, tool, options);
     if (
       (tool.providerType !== "mcp_remote_http" && tool.providerType !== "provider_rest"
         // A plugin connector's settings and credential are part of what was
@@ -10122,7 +10254,7 @@ export function createToolGatewayService(
       refreshable: connection.authKind === "oauth",
       headers: async (forceRefresh) => buildRemoteHeaders({
         session, connection, callerHeaders,
-        credentialHeaders: { ...projectedConnectionHeaders(connection), ...(await resolveCredentialHeaders(session, connection, grant, { forceRefresh })) },
+        credentialHeaders: { ...gatewayProjectedConnectionHeaders(connection), ...(await resolveCredentialHeaders(session, connection, grant, { forceRefresh })) },
       }).headers,
       send: (init) => options.remoteHttpRequest
         ? options.remoteHttpRequest(String(endpoint), init)
@@ -10354,7 +10486,7 @@ export function createToolGatewayService(
     // during tools/list. Credentials remain authoritative on collisions.
     let resolvedCredentials = await resolveCredentialHeaders(session, connection, grant);
     let credentialHeaders = {
-      ...projectedConnectionHeaders(connection), ...resolvedCredentials,
+      ...gatewayProjectedConnectionHeaders(connection), ...resolvedCredentials,
     };
     let builtHeaders = buildRemoteHeaders({
       session,
@@ -10419,7 +10551,7 @@ export function createToolGatewayService(
       const remintAwsCredentials = async () => {
         awsMcpMinter.evict(connection.companyId, connection.id);
         resolvedCredentials = await resolveCredentialHeaders(session, connection, grant, { forceRefresh: true });
-        credentialHeaders = { ...projectedConnectionHeaders(connection), ...resolvedCredentials };
+        credentialHeaders = { ...gatewayProjectedConnectionHeaders(connection), ...resolvedCredentials };
         builtHeaders = buildRemoteHeaders({ session, connection, credentialHeaders, callerHeaders });
         headers = builtHeaders.headers;
         headerSummary = builtHeaders.summary;
@@ -10713,7 +10845,7 @@ export function createToolGatewayService(
         refreshable: connection.authKind === "oauth",
         headers: async (forceRefresh) => forceRefresh ? buildRemoteHeaders({
           session, connection, callerHeaders,
-          credentialHeaders: { ...projectedConnectionHeaders(connection), ...(await resolveCredentialHeaders(session, connection, grant, { forceRefresh: true })) },
+          credentialHeaders: { ...gatewayProjectedConnectionHeaders(connection), ...(await resolveCredentialHeaders(session, connection, grant, { forceRefresh: true })) },
         }).headers : headers,
         send: (init) => dispatchRemote(endpoint, { ...init, signal: init.signal ?? controller.signal }),
       });
@@ -10810,7 +10942,7 @@ export function createToolGatewayService(
       ) {
         resolvedCredentials = await resolveCredentialHeaders(session, connection, grant, { forceRefresh: true });
         credentialHeaders = {
-          ...projectedConnectionHeaders(connection), ...resolvedCredentials,
+          ...gatewayProjectedConnectionHeaders(connection), ...resolvedCredentials,
         };
         builtHeaders = buildRemoteHeaders({
           session,
@@ -10831,7 +10963,7 @@ export function createToolGatewayService(
       ) {
         resolvedCredentials = await resolveCredentialHeaders(session, connection, grant, { forceRefresh: true });
         credentialHeaders = {
-          ...projectedConnectionHeaders(connection), ...resolvedCredentials,
+          ...gatewayProjectedConnectionHeaders(connection), ...resolvedCredentials,
         };
         builtHeaders = buildRemoteHeaders({
           session,
@@ -10871,7 +11003,7 @@ export function createToolGatewayService(
         vercelConnect.evict(tokenRequest);
         resolvedCredentials = await resolveCredentialHeaders(session, connection, grant, { forceRefresh: true });
         credentialHeaders = {
-          ...projectedConnectionHeaders(connection), ...resolvedCredentials,
+          ...gatewayProjectedConnectionHeaders(connection), ...resolvedCredentials,
         };
         builtHeaders = buildRemoteHeaders({
           session,
@@ -12381,7 +12513,9 @@ export function createToolGatewayService(
             : args.tool.providerType === "paperclip_plugin_connection"
               // Test calls run plugin connector tools through the same worker path.
               ? { result: await executePluginConnectionTool(args.session, args.tool, args.parameters, args.timeoutMs) } as unknown as Awaited<ReturnType<typeof executeLocalStdioTool>>
-              : null;
+              : args.tool.providerType === "github_rest"
+                ? await executeNativeGitHubTool(args.session, args.tool, args.parameters, executionTimeoutMs, args.invocationId)
+                : null;
       if (!connectedMcpExecution) {
         throw new ToolGatewayHttpError(
           404,
@@ -12440,6 +12574,7 @@ export function createToolGatewayService(
           ...(executionAuditFromError(err)
             ? { execution: executionAuditFromError(err) }
             : {}),
+          ...nativeGitHubErrorAudit(args.tool, err),
         },
         tool: args.tool,
       });
@@ -12469,6 +12604,7 @@ export function createToolGatewayService(
           ...(executionAuditFromError(err)
             ? { execution: executionAuditFromError(err) }
             : {}),
+          ...nativeGitHubErrorAudit(args.tool, err),
         },
       });
       return {
@@ -13284,7 +13420,9 @@ export function createToolGatewayService(
                 false,
                 invocation.id,
               )
-            : null;
+            : tool.providerType === "github_rest"
+              ? await executeNativeGitHubTool(session, tool, parameters, executionTimeoutMs, invocation.id)
+              : null;
       const result = connectedMcpExecution
         ? connectedMcpExecution.result
         : tool.providerType === "paperclip_plugin_connection"
@@ -13392,7 +13530,7 @@ export function createToolGatewayService(
         reasonCode,
         ...failedCallEventError(error, reasonCode),
         argumentsSummary,
-        metadata: { durationMs: Date.now() - startedAt, ...(error instanceof ToolContentValidationError ? { promptInjection: error.detectorMetadata, findings: error.findings } : {}) },
+        metadata: { durationMs: Date.now() - startedAt, ...(error instanceof ToolContentValidationError ? { promptInjection: error.detectorMetadata, findings: error.findings } : {}), ...nativeGitHubErrorAudit(tool, error) },
         tool,
       });
       if (tool.providerType === "github_rest") await writeAudit({
@@ -15194,6 +15332,9 @@ export function createToolGatewayService(
           parameters: requestedParameters,
           argumentsSummary: argumentValidation.summary,
         });
+        const formalApprovalId = tool.providerType === "github_rest"
+          ? await createFormalToolApproval({ session, tool, invocationId,
+            actionRequestId: pendingActionRequest.id, argumentsHash: canonicalArgumentsHash }) : null;
         await writeToolReviewChange(db, pendingActionRequest.companyId, tx => tx
           .update(toolActionRequests)
           .set({
@@ -15201,6 +15342,7 @@ export function createToolGatewayService(
             canonicalArgumentsSummary: argumentValidation.summary,
             signedArguments,
             previewMarkdown,
+            ...(formalApprovalId ? { approvalId: formalApprovalId } : {}),
             expiresAt: pendingActionRequest.expiresAt,
             updatedAt: new Date(),
           })
@@ -16914,6 +17056,17 @@ export function createToolGatewayService(
           if (teamsPendingUploadReplay && !teamsPendingUploadPolicyAllowed)
             throw new ToolGatewayHttpError(policyErrorStatus(accessDecision), accessDecision.explanation, accessDecision.reasonCode);
           if (recorded.invocation.status !== "succeeded") {
+            if (tool.providerType === "github_rest" && recorded.invocation.errorCode === "github_write_outcome_unknown") {
+              // Fork: GitHub may have applied this write. Say so again instead of a generic failure.
+              const error = nativeGitHubGatewayError(new HttpError(502, "unknown", {
+                code: "github_write_outcome_unknown", dispatched: true, outcomeUnknown: true, replayed: true,
+              }));
+              await writeAudit({ session, companyId: session.companyId, agentId: session.agentId,
+                runId: session.runId, issueId: session.issueId, action: "tool_gateway.call_denied",
+                details: { invocationId, reasonCode: error.reasonCode, replayed: true,
+                  ...toolAuditMetadata(tool), ...nativeGitHubErrorAudit(tool, error) } });
+              throw error;
+            }
             const priorCode = recorded.invocation.errorCode ?? "idempotent_replay_not_completed";
             const priorMessage = recorded.invocation.errorMessage
               ?? "A previous invocation with this idempotency key did not complete.";
@@ -17099,7 +17252,9 @@ export function createToolGatewayService(
                   input.timeoutMs === undefined,
                   invocationId,
                 )
-              : null;
+              : tool.providerType === "github_rest"
+                ? await executeNativeGitHubTool(session, tool, effectiveParameters, executionTimeoutMs, invocationId)
+                : null;
         const result = recoveredGitHubPublication ?? (connectedMcpExecution
           ? connectedMcpExecution.result
           : tool.providerType === "paperclip_plugin_connection"
@@ -17346,6 +17501,7 @@ export function createToolGatewayService(
             ...(executionAuditFromError(normalizedError)
               ? { execution: executionAuditFromError(normalizedError) }
               : {}),
+            ...nativeGitHubErrorAudit(tool, normalizedError),
           },
           tool,
         });
@@ -17373,6 +17529,7 @@ export function createToolGatewayService(
             ...(executionAuditFromError(normalizedError)
               ? { execution: executionAuditFromError(normalizedError) }
               : {}),
+            ...nativeGitHubErrorAudit(tool, normalizedError),
           },
         });
         if (normalizedError instanceof ToolContentValidationError) {

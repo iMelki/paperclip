@@ -197,7 +197,7 @@ describeEmbeddedPostgres("plugin host trusted loopback HTTP", () => {
       url: `${origin}${pathname}`,
       init: { method },
       companyId,
-    })).rejects.toThrow(/private\/reserved ranges/);
+    })).rejects.toThrow(/private(\/| or )reserved/); // upstream guard wording: "private or reserved network addresses"
   });
 
   it("rejects query-bearing loopback URLs even when the path otherwise matches", async () => {

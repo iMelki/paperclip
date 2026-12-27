@@ -15,6 +15,7 @@ import { errorHandler } from "../middleware/index.js";
 import { pluginRoutes } from "../routes/plugins.js";
 import { pluginJobStore } from "../services/plugin-job-store.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -164,7 +165,7 @@ describeEmbeddedPostgres("plugin operational reads are company-scoped", () => {
       { id: deliveryB, pluginId, companyId: companyB, webhookKey: "hook", status: "failed", error: "company B delivery error", payload: { who: "B" }, createdAt: new Date(base + 1_000) },
       { id: deliveryInstance, pluginId, companyId: null, webhookKey: "hook", status: "success", payload: { who: "instance" }, createdAt: new Date(base + 2_000) },
     ]);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     // Fixtures are seeded once for the suite; nothing mutates them.
@@ -185,7 +186,7 @@ describeEmbeddedPostgres("plugin operational reads are company-scoped", () => {
   it("returns only the caller's company logs to a single-company board member", async () => {
     const app = buildApp(boardA, db);
 
-    const res = await request(app).get(`/api/plugins/${pluginId}/logs`);
+    const res = await request(app).get(`/api/plugins/${pluginId}/logs?companyId=${companyA}`);
 
     expect(res.status).toBe(200);
     expect(res.body.map((row: { id: string }) => row.id)).toEqual([logA]);
@@ -196,7 +197,7 @@ describeEmbeddedPostgres("plugin operational reads are company-scoped", () => {
   it("returns only the caller's company job runs to a single-company board member", async () => {
     const app = buildApp(boardA, db);
 
-    const res = await request(app).get(`/api/plugins/${pluginId}/jobs/${jobId}/runs`);
+    const res = await request(app).get(`/api/plugins/${pluginId}/jobs/${jobId}/runs?companyId=${companyA}`);
 
     expect(res.status).toBe(200);
     expect(res.body.map((row: { id: string }) => row.id)).toEqual([runA]);
@@ -206,7 +207,7 @@ describeEmbeddedPostgres("plugin operational reads are company-scoped", () => {
   it("scopes dashboard job runs and webhook deliveries to the caller's company", async () => {
     const app = buildApp(boardA, db);
 
-    const res = await request(app).get(`/api/plugins/${pluginId}/dashboard`);
+    const res = await request(app).get(`/api/plugins/${pluginId}/dashboard?companyId=${companyA}`);
 
     expect(res.status).toBe(200);
     expect(res.body.recentJobRuns.map((row: { id: string }) => row.id)).toEqual([runA]);
@@ -216,29 +217,27 @@ describeEmbeddedPostgres("plugin operational reads are company-scoped", () => {
     expect(JSON.stringify(res.body)).not.toContain("company B");
   });
 
-  it("keeps the instance-wide view for instance administrators", async () => {
-    const app = buildApp(instanceAdmin, db);
+  // Fork: every operational read names one company. Upstream lists all companies for an instance admin.
+  it("requires a company and refuses one the caller cannot access", async () => {
+    for (const path of ["logs", `jobs/${jobId}/runs`, "dashboard"]) {
+      const missing = await request(buildApp(instanceAdmin, db)).get(`/api/plugins/${pluginId}/${path}`);
+      expect(missing.status).toBe(400);
+      const foreign = await request(buildApp(boardA, db)).get(`/api/plugins/${pluginId}/${path}?companyId=${companyB}`);
+      expect(foreign.status).toBe(403);
+      expect(JSON.stringify(foreign.body)).not.toContain("company B");
+    }
+  });
 
-    const logs = await request(app).get(`/api/plugins/${pluginId}/logs`);
-    const runs = await request(app).get(`/api/plugins/${pluginId}/jobs/${jobId}/runs`);
-    const dashboard = await request(app).get(`/api/plugins/${pluginId}/dashboard`);
+  it("shows an instance administrator only the company they name", async () => {
+    const app = buildApp({ ...instanceAdmin, companyIds: [companyA, companyB] }, db);
 
-    expect(logs.status).toBe(200);
-    expect(logs.body.map((row: { id: string }) => row.id)).toEqual([logInstance, logB, logA]);
+    const logs = await request(app).get(`/api/plugins/${pluginId}/logs?companyId=${companyB}`);
+    const runs = await request(app).get(`/api/plugins/${pluginId}/jobs/${jobId}/runs?companyId=${companyB}`);
+    const dashboard = await request(app).get(`/api/plugins/${pluginId}/dashboard?companyId=${companyB}`);
 
-    expect(runs.status).toBe(200);
-    expect(runs.body.map((row: { id: string }) => row.id)).toEqual([runInstance, runB, runA]);
-
-    expect(dashboard.status).toBe(200);
-    expect(dashboard.body.recentJobRuns.map((row: { id: string }) => row.id)).toEqual([
-      runInstance,
-      runB,
-      runA,
-    ]);
-    expect(dashboard.body.recentWebhookDeliveries.map((row: { id: string }) => row.id)).toEqual([
-      deliveryInstance,
-      deliveryB,
-      deliveryA,
-    ]);
+    expect(logs.body.map((row: { id: string }) => row.id)).toEqual([logB]);
+    expect(runs.body.map((row: { id: string }) => row.id)).toEqual([runB]);
+    expect(dashboard.body.recentJobRuns.map((row: { id: string }) => row.id)).toEqual([runB]);
+    expect(dashboard.body.recentWebhookDeliveries.map((row: { id: string }) => row.id)).toEqual([deliveryB]);
   });
 });

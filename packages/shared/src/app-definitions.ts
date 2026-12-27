@@ -2,6 +2,7 @@ import { APP_DEFINITIONS } from "./app-definitions.generated.js";
 import { SELF_SERVE_MCP_CANDIDATES } from "./self-serve-mcp-research.js";
 import type { AppDefinition, ConnectionMethodDef, FieldDef } from "./types/app-definition.js";
 import type { ToolConnectionOwnership } from "./types/tool-access.js";
+import { GITHUB_OAUTH_METHOD_KEY } from "./github-oauth.js";
 
 export const CONNECTABLE_APP_SLUGS = new Set([
   "anthropic", "openai", "openrouter", "boundless", "youcom-inference", "microsoft-foundry", "xai", "antigravity", "bedrock",
@@ -407,7 +408,10 @@ export function getManagedConnectorFallbackMethod(
   const availableMethods = getAvailableConnectionMethods(app);
   const customOAuthMethod = availableMethods.find((candidate) =>
     connectionMethodAcceptsCustomerOAuthClient(candidate)
-    && !connectionMethodSupportsAutomaticOAuth(candidate),
+    && !connectionMethodSupportsAutomaticOAuth(candidate)
+    // Fork: the native GitHub OAuth App (Projects import) is not a general replacement for
+    // the managed GitHub connector; the fallback stays upstream's key-based MCP method.
+    && !(app.slug === "github" && candidate.key === GITHUB_OAUTH_METHOD_KEY),
   );
   if (customOAuthMethod) return customOAuthMethod;
   return availableMethods.find((candidate) =>

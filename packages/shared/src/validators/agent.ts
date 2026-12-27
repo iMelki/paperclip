@@ -149,9 +149,8 @@ export type BuiltInAgentReset = z.infer<typeof builtInAgentResetSchema>;
 
 export const createAgentHireSchema = createAgentSchema.omit({ setupId: true }).extend({
   setupAgentId: z.string().guid().optional(),
-  idempotencyKey: z.string().trim().min(1).max(255).regex(/^[\x21-\x7e]+$/).optional(),
-  sourceIssueId: z.string().uuid().optional().nullable(),
-  sourceIssueIds: z.array(z.string().uuid()).optional(),
+  sourceIssueId: z.string().guid().optional().nullable(),
+  sourceIssueIds: z.array(z.string().guid()).optional(),
   // Agent-authored hires may explicitly request the caller's native runner
   // settings. The server consumes this intent; it is never an agent column.
   inheritRuntimeFrom: z.literal("caller").optional(),

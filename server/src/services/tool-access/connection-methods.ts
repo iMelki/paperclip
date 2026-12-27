@@ -289,8 +289,18 @@ export function normalizeConnectionMethodConfig(
   };
 }
 
+/**
+ * The gateway applies the connection's header policy itself and reports those
+ * names as static, so it needs the method's own headers without them. The
+ * policy is still validated, and an unsafe one is still refused.
+ */
+export function gatewayProjectedConnectionHeaders(connection: ConnectionSettings): Record<string, string> {
+  return projectedConnectionHeaders(connection, { applyHeaderPolicy: false });
+}
+
 export function projectedConnectionHeaders(
   connection: ConnectionSettings,
+  options: { applyHeaderPolicy?: boolean } = {},
 ): Record<string, string> {
   const sourceTemplateKey =
     typeof connection.config.sourceTemplateKey === "string"
@@ -321,7 +331,7 @@ export function projectedConnectionHeaders(
         credentialHeaders: {},
         preserveCredentialHeaderCase: true,
       });
-      for (const [name, value] of Object.entries(built.headers)) {
+      for (const [name, value] of options.applyHeaderPolicy === false ? [] : Object.entries(built.headers)) {
         const lower = name.toLowerCase();
         if (lower === "accept" || lower === "content-type") continue;
         headers[name] = value;

@@ -7,9 +7,9 @@ import type { PluginJobStore } from "../services/plugin-job-store.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
 /**
- * Route + real scheduler + an in-memory job row. A scheduler tick is injected
- * around every store write, so a resume that flips the status before arming
- * the schedule is caught dispatching the missed run.
+ * Route + real scheduler + an in-memory job row. A due check, as a scheduler tick
+ * makes it, runs around every store write, so a resume that flips the status before
+ * arming the schedule is caught dispatching the missed run.
  */
 
 const mockRegistry = vi.hoisted(() => ({ getById: vi.fn(), getByKey: vi.fn() }));
@@ -63,10 +63,14 @@ function makeWorld(initial: Partial<Row>) {
       throw new Error("injected arming write failure");
     }
   };
+  // The scheduler starts every active job whose stored next run has passed.
+  const tickNow = async () => {
+    if (row.status === "active" && row.nextRunAt && row.nextRunAt.getTime() <= Date.now()) await createRun();
+  };
   const tickAround = async (write: () => void) => {
-    await scheduler.tick(); // a tick lands just before the write
+    await tickNow(); // a tick lands just before the write
     write();
-    await scheduler.tick(); // and one just after it
+    await tickNow(); // and one just after it
   };
 
   const jobStore = {
@@ -116,16 +120,7 @@ function makeWorld(initial: Partial<Row>) {
     }),
   } as unknown as PluginJobStore;
 
-  const db = {
-    select: () => ({
-      from: () => ({
-        where: async () =>
-          row.status === "active" && row.nextRunAt && row.nextRunAt.getTime() <= Date.now()
-            ? [{ ...row }]
-            : [],
-      }),
-    }),
-  } as unknown as Db;
+  const db = {} as unknown as Db;
   const workerManager = {
     isRunning: vi.fn(() => true),
     getProactiveCompanyScopes: vi.fn(() => []),

@@ -82,12 +82,12 @@ describe("plugin job coordinator lifecycle contract", () => {
     expect(f.jobStore.syncJobDeclarations.mock.invocationCallOrder[0]).toBeLessThan(f.scheduler.registerPlugin.mock.invocationCallOrder[0]);
   });
 
-  it("registers an empty manifest without creating declarations", async () => {
+  it("syncs an empty manifest so declarations it dropped are retired", async () => {
     const f = fixture();
     mocks.getById.mockResolvedValue({ manifestJson: {} });
     f.emit("plugin.loaded");
     await eventually(() => expect(f.scheduler.registerPlugin).toHaveBeenCalledWith(payload.pluginId));
-    expect(f.jobStore.syncJobDeclarations).not.toHaveBeenCalled();
+    expect(f.jobStore.syncJobDeclarations).toHaveBeenCalledExactlyOnceWith(payload.pluginId, []);
   });
 
   it("leaves missing manifests unscheduled", async () => {

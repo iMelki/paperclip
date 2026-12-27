@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertPublicRemoteHttpEndpoint } from "../services/remote-http-endpoint-guard.js";
+import { assertPublicRemoteHttpEndpoint, parseRemoteHttpEndpoint } from "../services/remote-http-endpoint-guard.js";
 import { readRemoteConnectionFailure } from "../services/remote-connection-failure.js";
 
 function guardError(message: string, code: string) {
@@ -7,6 +7,26 @@ function guardError(message: string, code: string) {
 }
 
 describe("remote HTTP endpoint guard", () => {
+  it.each([
+    "https://user:password@public.example/mcp",
+    "https://public.example/mcp?api_key=secret",
+    "https://public.example/mcp?access_token=secret",
+    "https://public.example/mcp?X-Amz-Signature=secret",
+  ])("rejects credential authority embedded in endpoint URL %s", (url) => {
+    expect(() => parseRemoteHttpEndpoint(url, guardError)).toThrowError(
+      expect.objectContaining({ code: "mcp_remote_url_sensitive_authority" }),
+    );
+    // The same address read back from the vault, or set on an HTTP adapter, is usable.
+    expect(parseRemoteHttpEndpoint(url, guardError, { allowEmbeddedCredentials: true }).toString()).toBe(url);
+  });
+
+  it("allows non-sensitive endpoint query configuration", () => {
+    expect(parseRemoteHttpEndpoint(
+      "https://public.example/mcp?region=eu&version=2",
+      guardError,
+    ).toString()).toBe("https://public.example/mcp?region=eu&version=2");
+  });
+
   it.each(["ENOTFOUND", "ENODATA", "EAI_AGAIN"])("retains proven DNS failure %s across the public wrapper", async (code) => {
     const failure = await assertPublicRemoteHttpEndpoint(new URL("https://missing.example.test/mcp"), {
       lookup: async () => { throw Object.assign(new Error("lookup failed"), { code }); },

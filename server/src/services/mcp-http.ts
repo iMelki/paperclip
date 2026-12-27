@@ -106,12 +106,12 @@ export class McpHttpResponseError extends Error {
 /**
  * Default headers for an MCP Streamable HTTP JSON-RPC POST. Caller-supplied
  * headers (e.g. resolved credentials) are preserved, while the required
- * JSON content type and Streamable HTTP Accept value stay authoritative.
+ * Streamable HTTP Accept value is kept authoritative.
  */
 export function mcpHttpRequestHeaders(extra?: Record<string, string>): Record<string, string> {
   return {
-    ...extra,
     "content-type": "application/json",
+    ...extra,
     accept: MCP_HTTP_ACCEPT,
   };
 }

@@ -355,15 +355,7 @@ export const createToolConnectionSchema = z.object({
 
 export type CreateToolConnection = z.infer<typeof createToolConnectionSchema>;
 
-// Zod 4 applies defaults inside optional fields. A PATCH must preserve omitted
-// transport and credential fields instead of injecting creation defaults.
-export const updateToolConnectionSchema = createToolConnectionSchema.omit({ applicationId: true }).partial().extend({
-  authKind: toolConnectionAuthKindSchema.optional(),
-  ownership: toolConnectionOwnershipSchema.optional(),
-  connectionKind: toolConnectionKindSchema.optional(),
-  transportConfig: toolTransportConfigSchema.optional(),
-  credentialSecretRefs: z.array(toolCredentialSecretRefSchema).optional(),
-}).refine(
+export const updateToolConnectionSchema = objectWithoutDefaults(createToolConnectionSchema.omit({ applicationId: true })).partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "At least one tool connection field is required" },
 );
@@ -438,7 +430,6 @@ export const connectionGrantSchema = z.object({
 });
 
 export const putToolConnectionInstallsSchema = z.object({
-  accessMode: z.enum(["reachability_only", "extend_connection_access"]).optional(),
   installs: z.array(z.object({
     targetType: toolConnectionInstallTargetTypeSchema,
     targetId: z.string().trim().min(1).max(200),
@@ -447,33 +438,6 @@ export const putToolConnectionInstallsSchema = z.object({
 
 export type PutToolConnectionInstalls = z.infer<typeof putToolConnectionInstallsSchema>;
 
-const toolCatalogDigestSchema = z.string().regex(
-  /^[a-f0-9]{64}$/,
-  "Expected a lowercase bare SHA-256 digest",
-);
-
-export const reviewToolConnectionCatalogSchema = z.object({
-  decisions: z.array(z.object({
-    catalogEntryId: z.string().guid(),
-    decision: z.enum(["activate", "keep_quarantined"]),
-    expectedVersionHash: toolCatalogDigestSchema,
-    expectedSchemaHash: toolCatalogDigestSchema,
-  }).strict()).min(1).max(500),
-}).strict().superRefine((value, ctx) => {
-  const seen = new Set<string>();
-  value.decisions.forEach((decision, index) => {
-    if (seen.has(decision.catalogEntryId)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["decisions", index, "catalogEntryId"],
-        message: "Catalog review decisions must not contain duplicate catalogEntryId values",
-      });
-    }
-    seen.add(decision.catalogEntryId);
-  });
-});
-
-export type ReviewToolConnectionCatalog = z.infer<typeof reviewToolConnectionCatalogSchema>;
 /**
  * Audience replacement for an organization grant (PAP-17835). An empty array is
  * the canonical encoding of "all organization members" — the UI never exposes
@@ -839,10 +803,7 @@ export const createToolProfileSchema = z.object({
 
 export type CreateToolProfile = z.infer<typeof createToolProfileSchema>;
 
-export const updateToolProfileSchema = createToolProfileSchema.partial().extend({
-  status: toolProfileStatusSchema.optional(),
-  defaultAction: toolProfileDefaultActionSchema.optional(),
-}).refine(
+export const updateToolProfileSchema = objectWithoutDefaults(createToolProfileSchema).partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "At least one tool profile field is required" },
 );
@@ -867,9 +828,7 @@ export const createToolProfileEntryForProfileSchema = createToolProfileEntrySche
 
 export type CreateToolProfileEntryForProfile = z.infer<typeof createToolProfileEntryForProfileSchema>;
 
-export const updateToolProfileEntrySchema = createToolProfileEntryForProfileSchema.partial().extend({
-  effect: toolProfileEntryEffectSchema.optional(),
-}).refine(
+export const updateToolProfileEntrySchema = objectWithoutDefaults(createToolProfileEntryForProfileSchema).partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "At least one tool profile entry field is required" },
 );
@@ -889,9 +848,7 @@ export const duplicateToolProfileSchema = z.object({
 
 export type DuplicateToolProfile = z.infer<typeof duplicateToolProfileSchema>;
 
-export const updateToolProfileWithEntriesSchema = createToolProfileSchema.partial().extend({
-  status: toolProfileStatusSchema.optional(),
-  defaultAction: toolProfileDefaultActionSchema.optional(),
+export const updateToolProfileWithEntriesSchema = objectWithoutDefaults(createToolProfileSchema).partial().extend({
   entries: z.array(createToolProfileEntryForProfileSchema).max(250).optional(),
 }).refine(
   (value) => Object.keys(value).length > 0,
@@ -912,7 +869,7 @@ export type ReviewToolProfileNewTools = z.infer<typeof reviewToolProfileNewTools
 export const deleteToolProfileSchema = z.object({
   force: z.boolean().default(false),
   reassignToProfileId: z.string().guid().optional(),
-}).default({ force: false });
+}).prefault({});
 
 export type DeleteToolProfile = z.infer<typeof deleteToolProfileSchema>;
 
@@ -947,20 +904,14 @@ export const toolMcpGatewayAuthConfigSchema = z.object({
     defaultTtlSeconds: z.number().int().positive().max(31_536_000).nullable().default(7_776_000),
     requireFiniteExpiry: z.boolean().default(true),
     longLivedTokenRequiresOverride: z.boolean().default(true),
-  }).default({
-    enabled: true,
-    tokenPrefix: "pcgw",
-    defaultTtlSeconds: 7_776_000,
-    requireFiniteExpiry: true,
-    longLivedTokenRequiresOverride: true,
-  }),
+  }).prefault({}),
   oauth: z.object({
     enabled: z.literal(false).default(false),
     reservedFor: z.literal("v1_5").default("v1_5"),
     protectedResourceMetadataPath: z.string().trim().max(240).optional().nullable(),
     dynamicClientRegistration: z.literal(false).optional(),
     authorizationCodePkce: z.literal(false).optional(),
-  }).default({ enabled: false, reservedFor: "v1_5" }),
+  }).prefault({}),
 });
 
 export const toolMcpGatewayHeaderPolicySchema = z.object({
@@ -968,7 +919,7 @@ export const toolMcpGatewayHeaderPolicySchema = z.object({
   callerPassthrough: z.object({
     enabled: z.boolean().default(false),
     allowedHeaders: z.array(headerNameSchema).max(50).default([]),
-  }).default({ enabled: false, allowedHeaders: [] }),
+  }).prefault({}),
   staticHeaders: z.array(z.object({
     name: headerNameSchema,
     valueRef: z.string().trim().max(240).optional().nullable(),
@@ -977,11 +928,11 @@ export const toolMcpGatewayHeaderPolicySchema = z.object({
   generatedMetadata: z.object({
     enabled: z.boolean().default(false),
     allowedHeaders: z.array(headerNameSchema).max(20).default([]),
-  }).default({ enabled: false, allowedHeaders: [] }),
+  }).prefault({}),
   responseHeaders: z.object({
     forwardMcpRequiredHeaders: z.boolean().default(true),
     forwardSafeCacheHeaders: z.boolean().default(true),
-  }).default({ forwardMcpRequiredHeaders: true, forwardSafeCacheHeaders: true }),
+  }).prefault({}),
 });
 
 export const toolMcpGatewayMetadataPolicySchema = z.object({
@@ -1023,13 +974,9 @@ export const createToolMcpGatewaySchema = z.object({
 
 export type CreateToolMcpGateway = z.infer<typeof createToolMcpGatewaySchema>;
 
-export const updateToolMcpGatewaySchema = createToolMcpGatewaySchema
+export const updateToolMcpGatewaySchema = objectWithoutDefaults(createToolMcpGatewaySchema)
   .partial()
-  .extend({
-    status: toolMcpGatewayStatusSchema.optional(),
-    defaultProfileMode: toolMcpGatewayDefaultProfileModeSchema.optional(),
-    contextScopeType: toolMcpGatewayContextScopeTypeSchema.optional(),
-  })
+  .extend({ status: toolMcpGatewayStatusSchema.optional() })
   .refine((value) => Object.keys(value).length > 0, { message: "At least one gateway field is required" });
 
 export type UpdateToolMcpGateway = z.infer<typeof updateToolMcpGatewaySchema>;
@@ -1156,11 +1103,7 @@ export const createToolPolicySchema = z.object({
 
 export type CreateToolPolicy = z.infer<typeof createToolPolicySchema>;
 
-export const updateToolPolicySchema = createToolPolicySchema.partial().extend({
-  priority: z.number().int().min(0).max(10000).optional(),
-  enabled: z.boolean().optional(),
-  selectors: z.record(z.string(), z.unknown()).optional(),
-}).refine(
+export const updateToolPolicySchema = objectWithoutDefaults(createToolPolicySchema).partial().refine(
   (value) => Object.keys(value).length > 0,
   { message: "At least one tool policy field is required" },
 );

@@ -52,6 +52,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { attentionService } from "../services/attention.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -178,7 +179,7 @@ describeEmbeddedPostgres("connectionIntentService", () => {
       exp: 2,
       instance_id: "test",
     };
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await cleanup?.();
@@ -616,6 +617,12 @@ describeEmbeddedPostgres("connectionIntentService", () => {
             auth: "api_key",
             purpose: "tool",
           }),
+          // Fork: GitHub also offers sign-in through a company's own OAuth app.
+          expect.objectContaining({
+            key: "rest-oauth",
+            auth: "oauth",
+            purpose: "tool",
+          }),
         ],
       }),
     );
@@ -652,6 +659,7 @@ describeEmbeddedPostgres("connectionIntentService", () => {
         label: "GitHub App (Bot identity)",
         auth: "api_key",
       }),
+      expect.objectContaining({ key: "rest-oauth", auth: "oauth" }),
     ]);
     expect(setup.service.methods.map((method) => method.key)).not.toContain(
       "chat-agent",

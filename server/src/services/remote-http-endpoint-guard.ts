@@ -21,6 +21,11 @@ export type RemoteHttpEndpointErrorFactory = (message: string, code: string) => 
 export function parseRemoteHttpEndpoint(
   value: unknown,
   error: RemoteHttpEndpointErrorFactory,
+  /**
+   * Set only where the URL may hold a credential: a complete URL read back from
+   * the encrypted vault at call time, or an HTTP adapter's own operator-set URL.
+   */
+  options: { allowEmbeddedCredentials?: boolean } = {},
 ): URL {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw error("Remote MCP connection requires config.url", "mcp_remote_url_missing");
@@ -34,6 +39,7 @@ export function parseRemoteHttpEndpoint(
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw error("Remote MCP connection URL must use http or https", "mcp_remote_url_invalid");
   }
+  if (options.allowEmbeddedCredentials) return parsed;
   if (parsed.username.length > 0 || parsed.password.length > 0) {
     throw error(
       "Remote MCP connection URL must not contain credentials; use Paperclip secret references instead",

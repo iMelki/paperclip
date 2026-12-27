@@ -138,7 +138,7 @@ import { readFileSync } from "node:fs";
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companySecrets, heartbeatRuns, issues } from "@paperclipai/db";
-import { exactConnectionUpdatedAtPredicate } from "./tool-connection-snapshot.js";
+import { exactConnectionUpdatedAtPredicate, toolConnectionSnapshotColumns } from "./tool-connection-snapshot.js";
 import { exactTimestampRevision } from "./exact-timestamp-revision.js";
 import { agents, connectionGrantMembers, connectionGrants, companyMemberships, principalPermissionGrants, userSecretDefinitions, plugins, toolAccessAuditEvents, toolApplications, toolCatalogEntries, toolConnectionInstalls, toolConnections, toolStdioCommandTemplates, toolCallEvents, toolPolicies, toolProfileBindings, toolProfileEntries, toolProfiles } from "@paperclipai/db";
 import type { AppDefinition, ConnectionGrantKind, CreateToolApplication, CreateToolConnection, ConnectToolApp, ConnectToolAppResult, CreateToolStdioCommandTemplate, FinishToolApp, FinishToolAppResult, CreateToolProfileBindingForProfile, CreateToolProfileEntryForProfile, DeploymentExposure, DeploymentMode, ImportMcpJson, McpConnectionCredentialRef, McpJsonImportPreview, ToolApplication, ToolCatalogEntry, ToolCatalogRefreshResult, ToolConnection, ToolConnectionInstall, ToolConnectionHealthCheckResult, ToolConnectionAuthKind, ToolConnectionCredentialPolicy, ToolConnectionCredentialSource, ToolConnectionTransport, ToolAppMetadataPreflightResult, ToolExampleInstallResult, ToolExampleSmokeCheck, ToolExampleSmokeResult, ToolExampleSummary, ToolProfileBinding, ToolProfileEntry, ToolPolicyDecision, ToolStdioCommandTemplate, UpdateToolApplication, UpdateToolConnection, VercelConnectCredentialReference } from "@paperclipai/shared";
@@ -168,7 +168,6 @@ import {
   splitRemoteUrlCredential,
 } from "./remote-url-credentials.js";
 import { secretService } from "./secrets.js";
-import { readRemoteMcpHeaderPolicy, RemoteMcpHeaderValidationError } from "./remote-mcp-headers.js";
 import { connectionCredentialConfigPath as credentialRefConfigPath, validateConnectionGrantSecretOwnership, writeConnectionCredential } from "./connection-credentials.js";
 
 import type { ConfigureRailwaySsh, RailwaySshSetup } from "@paperclipai/shared";
@@ -193,7 +192,7 @@ import { resolveOAuthBrokerAvailability, resolveOAuthBrokerConnector, resolveOAu
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import { createVercelConnectClient, deriveVercelConnectSubject, vercelConnectIntegrationStatus, type VercelConnectClient } from "./vercel-connect.js";
 
-import { type RemoteMcpHeaderSummary } from "./remote-mcp-headers.js";
+import { assertRemoteMcpHeaderPolicy, type RemoteMcpHeaderSummary } from "./remote-mcp-headers.js";
 type ToolAccessServiceOptions = {
   deploymentMode?: DeploymentMode;
   deploymentExposure?: DeploymentExposure;
@@ -1357,7 +1356,7 @@ export function toolAccessService(
     const where = companyId
       ? and(identifier, eq(toolConnections.companyId, companyId))
       : identifier;
-    const [row] = await db.select().from(toolConnections).where(where);
+    const [row] = await db.select(toolConnectionSnapshotColumns).from(toolConnections).where(where);
     if (!row) throw notFound("Tool connection not found");
     return row;
   }
@@ -2074,6 +2073,9 @@ export function toolAccessService(
     input: ConnectToolApp,
     actor?: ActorInfo,
   ): Promise<ConnectToolAppResult> {
+    // Fork: static headers are stored readable, so a policy that carries a credential
+    // is refused with its reason before the app, connection or secrets exist.
+    assertRemoteMcpHeaderPolicy(input.configValues);
     await actor?.managementContext?.reauthorize();
     const definition = input.galleryKey
       ? getConnectableAppDefinition(input.galleryKey)
@@ -2708,19 +2710,6 @@ export function toolAccessService(
       galleryEntry?.slug === GOOGLE_SHEETS_GALLERY_KEY &&
       method?.key === "local";
     const rawGalleryConfigValues = input.configValues ?? asRecord(asRecord(retainedConnection?.config).methodConfig);
-    if (input.configValues && Object.prototype.hasOwnProperty.call(input.configValues, "headerPolicy")) {
-      try {
-        readRemoteMcpHeaderPolicy({
-          config: { headerPolicy: input.configValues.headerPolicy },
-          transportConfig: { headerPolicy: input.configValues.headerPolicy },
-        });
-      } catch (error) {
-        if (error instanceof RemoteMcpHeaderValidationError) {
-          throw badRequest(error.message, { code: error.code, reason: error.reason });
-        }
-        throw error;
-      }
-    }
     const methodConfigValues = (() => {
       const copy = { ...rawGalleryConfigValues };
       delete copy.headerPolicy;
@@ -2920,8 +2909,10 @@ export function toolAccessService(
       config = normalizeGoogleSheetsConnectionConfig(config);
       await assertGoogleSheetsSpreadsheetOwnership(companyId, config);
     }
-    if (transport === "mcp_remote")
+    if (transport === "mcp_remote") {
+      assertRemoteMcpHeaderPolicy(config);
       await assertRemoteConnectionEndpointsAllowed(config);
+    }
     if (transport === "local_stdio") await stdioTemplateId(companyId, config);
     await assertLocalStdioCanBeEnabled(transport, false);
 
@@ -6069,8 +6060,10 @@ export function toolAccessService(
         stage: "caller_only",
         allowExistingToolConnectionReuse: true,
       });
-      if (transport === "mcp_remote")
+      if (transport === "mcp_remote") {
+        assertRemoteMcpHeaderPolicy(config, input.transportConfig ?? config);
         await assertRemoteConnectionEndpointsAllowed(config);
+      }
       if (transport === "local_stdio") await stdioTemplateId(companyId, config);
       await assertLocalStdioCanBeEnabled(transport, input.enabled ?? false, config);
       await assertGoogleSheetsSpreadsheetOwnership(companyId, config);
@@ -6179,7 +6172,6 @@ export function toolAccessService(
     ...toolActivity,
 
     listConnectionInstalls,
-    getConnectionInstallSnapshot: connectionInstalls.getConnectionInstallSnapshot,
     putConnectionInstalls: connectionInstalls.putConnectionInstalls,
     ensureAgentConnectionInstalls: connectionInstalls.ensureAgentConnectionInstalls,
 
@@ -6224,8 +6216,10 @@ export function toolAccessService(
         const app = getConnectableAppDefinition(config.sourceTemplateKey);
         if (app) normalizeConnectionMethodConfig(connectionMethodForConnection(app, { ...existing, config }), asRecord(config.methodConfig));
       }
-      if (existing.transport === "mcp_remote")
+      if (existing.transport === "mcp_remote") {
+        assertRemoteMcpHeaderPolicy(config, input.transportConfig ?? config);
         await assertRemoteConnectionEndpointsAllowed(config);
+      }
       if (existing.transport === "local_stdio")
         await stdioTemplateId(existing.companyId, config);
       await assertLocalStdioCanBeEnabled(

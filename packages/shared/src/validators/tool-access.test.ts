@@ -8,8 +8,6 @@ import {
   createToolProfileEntryForProfileSchema,
   createToolMcpGatewaySchema,
   createToolPolicySchema,
-  putToolConnectionInstallsSchema,
-  reviewToolConnectionCatalogSchema,
   startConnectionAuthorizationSchema,
   startToolOAuthSchema,
   toolCredentialSecretRefSchema,
@@ -43,9 +41,11 @@ describe("tool access validators", () => {
   });
 
   it.each([
+    // Sync 2026-12-24: upstream gives transportConfig no creation default (the service stores
+    // config there when omitted); the remaining defaults are unchanged. See the next test.
     [createToolConnectionSchema, { name: "Connection" }, {
       authKind: "none", ownership: "customer", connectionKind: "managed",
-      transportConfig: {}, credentialSecretRefs: [],
+      credentialSecretRefs: [],
     }],
     [createToolProfileSchema, { profileKey: "test", name: "Profile" }, {
       status: "active", defaultAction: "deny",
@@ -61,6 +61,10 @@ describe("tool access validators", () => {
     }],
   ] as const)("retains creation defaults %#", (schema, input, defaults) => {
     expect(schema.parse(input)).toMatchObject(defaults);
+  });
+
+  it("leaves transportConfig unset on create so the service can store config there", () => {
+    expect(createToolConnectionSchema.parse({ name: "Connection" }).transportConfig).toBeUndefined();
   });
 
   it("accepts only nonempty reviewed Workspace service groups", () => {
@@ -420,78 +424,5 @@ describe("tool access validators", () => {
     });
 
     expect(parsed.redactedFields).toEqual(["headers.Authorization", "body.token"]);
-  });
-
-  it("defaults omitted install access mode at the service boundary while accepting both explicit modes", () => {
-    expect(putToolConnectionInstallsSchema.parse({ installs: [] })).toEqual({
-      installs: [],
-    });
-    expect(putToolConnectionInstallsSchema.parse({
-      accessMode: "reachability_only",
-      installs: [],
-    }).accessMode).toBe("reachability_only");
-    expect(putToolConnectionInstallsSchema.parse({
-      accessMode: "extend_connection_access",
-      installs: [],
-    }).accessMode).toBe("extend_connection_access");
-  });
-
-  it("accepts strict compare-and-set catalog review decisions", () => {
-    const parsed = reviewToolConnectionCatalogSchema.parse({
-      decisions: [{
-        catalogEntryId: "11111111-1111-4111-8111-111111111111",
-        decision: "activate",
-        expectedVersionHash: "a".repeat(64),
-        expectedSchemaHash: "b".repeat(64),
-      }],
-    });
-    expect(parsed.decisions).toHaveLength(1);
-  });
-
-  it.each([
-    {
-      label: "duplicate entry",
-      body: {
-        decisions: [
-          {
-            catalogEntryId: "11111111-1111-4111-8111-111111111111",
-            decision: "activate",
-            expectedVersionHash: "a".repeat(64),
-            expectedSchemaHash: "b".repeat(64),
-          },
-          {
-            catalogEntryId: "11111111-1111-4111-8111-111111111111",
-            decision: "keep_quarantined",
-            expectedVersionHash: "a".repeat(64),
-            expectedSchemaHash: "b".repeat(64),
-          },
-        ],
-      },
-    },
-    {
-      label: "prefixed digest",
-      body: {
-        decisions: [{
-          catalogEntryId: "11111111-1111-4111-8111-111111111111",
-          decision: "activate",
-          expectedVersionHash: `sha256:${"a".repeat(64)}`,
-          expectedSchemaHash: "b".repeat(64),
-        }],
-      },
-    },
-    {
-      label: "unknown field",
-      body: {
-        decisions: [{
-          catalogEntryId: "11111111-1111-4111-8111-111111111111",
-          decision: "activate",
-          expectedVersionHash: "a".repeat(64),
-          expectedSchemaHash: "b".repeat(64),
-          unexpected: true,
-        }],
-      },
-    },
-  ])("rejects catalog review $label", ({ body }) => {
-    expect(reviewToolConnectionCatalogSchema.safeParse(body).success).toBe(false);
   });
 });
