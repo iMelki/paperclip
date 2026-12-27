@@ -15,8 +15,11 @@ import {
   TEST_CHILD_TIMEOUT_MS,
   TEST_PLAN_BUDGET_MS,
   TEST_STEP_MIN_START_MS,
+  UPSTREAM_MIRROR_REF,
+  UPSTREAM_MIRROR_SOURCE_URL,
   assertAdvertisedDevAncestor,
   assertPushMatchesWorkingTree,
+  excludeExactUpstreamMirror,
   executeTestPlan,
   listChangedWorkflowFiles,
   parsePushUpdates,
@@ -323,6 +326,77 @@ test("pushed-ref ancestry distinguishes divergence from Git execution failure", 
       git: () => { throw original; },
     }),
     (error) => error === original,
+  );
+});
+
+test("only the exact upstream-mirror ref may omit the advertised dev object", () => {
+  const git = (_root, args) => {
+    if (args[0] === "ls-remote") return `${C}\trefs/heads/master\n`;
+    throw new PrePushIntegrityError("git merge-base failed with exit 1", { exitCode: 1 });
+  };
+  const assertRef = (remoteRef) => assertAdvertisedDevAncestor({
+    repoRoot: "C:/repo", remoteDevOid: A, localOid: C, remoteRef, git,
+  });
+  assert.equal(UPSTREAM_MIRROR_REF, "refs/heads/upstream-mirror");
+  assert.doesNotThrow(() => assertRef("refs/heads/upstream-mirror"));
+  const others = [
+    "refs/heads/dev", "refs/heads/master", "refs/heads/topic",
+    "refs/heads/upstream-mirror-2", "refs/heads/upstream-mirror/topic",
+    "refs/heads/agent/upstream-mirror", "refs/heads/Upstream-Mirror",
+    "refs/tags/upstream-mirror", "upstream-mirror",
+  ];
+  for (const remoteRef of others) {
+    assert.throws(() => assertRef(remoteRef), /must contain advertised refs\/heads\/dev object/, remoteRef);
+    const update = { localOid: C, remoteRef, remoteOid: ZERO, creation: true, deletion: false };
+    assert.deepEqual(
+      excludeExactUpstreamMirror({ repoRoot: "C:/repo", updates: [update], git }),
+      [update],
+      `${remoteRef} must keep its local test plan`,
+    );
+  }
+});
+
+test("upstream-mirror is refused unless it is exactly what upstream advertises", () => {
+  const calls = [];
+  const build = (advertisement) => (_root, args) => {
+    calls.push(args);
+    return advertisement;
+  };
+  const mirror = { localOid: C, remoteRef: UPSTREAM_MIRROR_REF, remoteOid: A, creation: false, deletion: false };
+  const topic = { ...mirror, remoteRef: "refs/heads/topic" };
+  const exact = build(`${C}\trefs/heads/master\n`);
+  assert.deepEqual(
+    excludeExactUpstreamMirror({ repoRoot: "C:/repo", updates: [mirror, topic], git: exact }),
+    [topic],
+  );
+  assert.deepEqual(calls, [[
+    "ls-remote", "--refs", "--heads", "--exit-code", "--",
+    UPSTREAM_MIRROR_SOURCE_URL, "refs/heads/master",
+  ]]);
+  assert.equal(UPSTREAM_MIRROR_SOURCE_URL, "https://github.com/paperclipai/paperclip.git");
+  for (const [advertisement, message] of [
+    [`${B}\trefs/heads/master\n`, /accepts only an exact copy of upstream/],
+    ["", /did not advertise exactly one/],
+    [`${C}\trefs/heads/other\n`, /did not advertise exactly one/],
+    [`${C}\trefs/heads/master\n${B}\trefs/heads/master\n`, /did not advertise exactly one/],
+  ]) {
+    assert.throws(
+      () => excludeExactUpstreamMirror({ repoRoot: "C:/repo", updates: [mirror], git: build(advertisement) }),
+      message,
+    );
+    assert.throws(
+      () => assertAdvertisedDevAncestor({
+        repoRoot: "C:/repo", remoteDevOid: A, localOid: C, remoteRef: UPSTREAM_MIRROR_REF, git: build(advertisement),
+      }),
+      message,
+    );
+  }
+  const offline = new PrePushIntegrityError("git ls-remote failed with exit 128", { exitCode: 128 });
+  assert.throws(
+    () => excludeExactUpstreamMirror({
+      repoRoot: "C:/repo", updates: [mirror], git: () => { throw offline; },
+    }),
+    (error) => error === offline,
   );
 });
 
