@@ -7,6 +7,8 @@ export function projectRepositoryIdentity(url: string) {
 export function deriveRepoNameFromRepoUrl(repoUrl: string | null): string | null {
   const trimmed = repoUrl?.trim() ?? "";
   if (!trimmed) return null;
+  // Fork: `new URL("C:\\workspace\\repo")` accepts `c:` as a scheme, but a host path is no clone URL.
+  if (/^[A-Za-z]:/.test(trimmed) || trimmed.includes("\\")) return null;
   try {
     const parsed = new URL(trimmed);
     const cleanedPath = parsed.pathname.replace(/\/+$/, "");

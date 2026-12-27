@@ -238,6 +238,7 @@ import {
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { isForeignKeyViolation, isUniqueViolation } from "../db-errors.js";
 import { logger } from "../middleware/logger.js";
+import { resolveStoredResponsibleUserId } from "./company-actor-user.js";
 import { parseObject } from "../adapters/utils.js";
 import {
   activeWakeupRequestStatusCondition,
@@ -1843,22 +1844,33 @@ async function resolveCommentResponsibleUserId(
   createdByRunId: string | null,
   actorResponsibleUserId: string | null | undefined,
 ): Promise<string | null> {
-  const actorValue = actorResponsibleUserId?.trim() || null;
-  if (actorValue) return actorValue;
-  if (!createdByRunId) return null;
-  return dbOrTx
-    .select({ responsibleUserId: heartbeatRuns.responsibleUserId })
-    .from(heartbeatRuns)
-    .where(
-      and(
-        eq(heartbeatRuns.id, createdByRunId),
-        eq(heartbeatRuns.companyId, companyId),
-      ),
-    )
-    .then(
-      (rows: Array<{ responsibleUserId: string | null }>) =>
-        rows[0]?.responsibleUserId?.trim() || null,
+  const storedValue = actorResponsibleUserId?.trim() || (createdByRunId
+    ? await dbOrTx
+      .select({ responsibleUserId: heartbeatRuns.responsibleUserId })
+      .from(heartbeatRuns)
+      .where(
+        and(
+          eq(heartbeatRuns.id, createdByRunId),
+          eq(heartbeatRuns.companyId, companyId),
+        ),
+      )
+      .then(
+        (rows: Array<{ responsibleUserId: string | null }>) =>
+          rows[0]?.responsibleUserId?.trim() || null,
+      )
+    : null);
+  if (!storedValue) return null;
+
+  // Fork (#244): the built-in sentinel is no user row. Store the company member
+  // it stands for, and refuse the comment instead of failing its foreign key.
+  const resolved = await resolveStoredResponsibleUserId(dbOrTx, companyId, storedValue);
+  if (!resolved) {
+    throw unprocessable(
+      "Responsible user is not an existing user. The comment was not saved.",
+      { code: "responsible_user_unresolved", companyId },
     );
+  }
+  return resolved;
 }
 
 function withAgentCommentAuthorizationMetadata(

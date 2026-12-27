@@ -117,7 +117,8 @@ function createLocalSandboxRunner(pathMapping?: { remoteRoot: string; localRoot:
       const commandBasename = path.basename(input.command).toLowerCase();
       const shellCommand = commandBasename === "sh" || commandBasename === "bash";
       const localEnv = Object.fromEntries(
-        Object.entries(input.env ?? {}).map(([key, value]) => {
+        // The child inherits this process's HOME, so map that sandbox path too.
+        Object.entries({ HOME: process.env.HOME ?? "", ...input.env }).map(([key, value]) => {
           if (process.platform === "win32" && key.toUpperCase() === "PATH") {
             const mappedRuntimeEntries = value
               .split(":")

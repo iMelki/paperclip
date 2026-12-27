@@ -79,7 +79,7 @@ import {
 } from "@paperclipai/shared";
 import { trackRoutineRun } from "@paperclipai/shared/telemetry";
 import { HttpError, badRequest, conflict, forbidden, notFound, unauthorized, unprocessable } from "../errors.js";
-import { isBuiltInBundleActorUserId, resolveEligibleCompanyActorUserId, userHasActiveCompanyAccess, userRowExists } from "./company-actor-user.js";
+import { isBuiltInBundleActorUserId, resolveEligibleCompanyActorUserId, resolveStoredResponsibleUserId, userHasActiveCompanyAccess, userRowExists } from "./company-actor-user.js";
 import { logger } from "../middleware/logger.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { withTelemetryCompany } from "../telemetry-company-scope.js";
@@ -185,6 +185,8 @@ type Actor = {
   userId?: string | null;
   actorResponsibleUserId?: string | null;
   runId?: string | null;
+  /** Fork (#244): built-in provisioning may store no responsible user. It must not invent one. */
+  allowUnresolvedResponsibleUser?: boolean;
 };
 /** For calls that can create a webhook secret, which a support session doesn't get. */
 export type RoutineActor = Actor & {
@@ -2055,16 +2057,31 @@ export function routineService(
               return row?.responsibleUserId ?? snapshot?.routine.responsibleUserId ?? null;
             })
         : null;
-      const validRevisionUserId = latestRevisionResponsibleUserId
-        && input.routine.originKind === "built_in_agent_bundle"
-        && input.source === "schedule"
-        ? (!isBuiltInBundleActorUserId(latestRevisionResponsibleUserId)
-            && await userRowExists(txDb, latestRevisionResponsibleUserId)
-            && await userHasActiveCompanyAccess(txDb, input.routine.companyId, latestRevisionResponsibleUserId)
-            ? latestRevisionResponsibleUserId : null)
-        : latestRevisionResponsibleUserId;
-      const responsibleUserId =
-        manualRunnerUserId ?? validRevisionUserId ?? input.routine.responsibleUserId ?? null;
+      const storedResponsibleUserId =
+        manualRunnerUserId ?? latestRevisionResponsibleUserId ?? input.routine.responsibleUserId ?? null;
+      let responsibleUserId: string | null = storedResponsibleUserId;
+      if (input.routine.originKind === "built_in_agent_bundle") {
+        // Fork (#244): a manual runner keeps their own attribution. For a scheduled or
+        // webhook run the stored user (latest revision, then the routine) must still be a
+        // member who can write; otherwise a validated company actor replaces it, so a
+        // deleted or revoked revision user cannot fail the run.
+        const storedUsable = Boolean(
+          !manualRunnerUserId
+          && storedResponsibleUserId
+          && !isBuiltInBundleActorUserId(storedResponsibleUserId)
+          && await userRowExists(txDb, storedResponsibleUserId)
+          && await userHasActiveCompanyAccess(txDb, input.routine.companyId, storedResponsibleUserId),
+        );
+        responsibleUserId = manualRunnerUserId || storedUsable
+          ? await resolveStoredResponsibleUserId(txDb, input.routine.companyId, storedResponsibleUserId)
+          : await resolveEligibleCompanyActorUserId(txDb, input.routine.companyId);
+        if (!responsibleUserId) {
+          throw unprocessable(
+            "Built-in routine has no eligible company user and will not run. Set PAPERCLIP_BUILT_IN_ACTOR_USER_ID to an existing member, or add an active company owner.",
+            { code: "built_in_actor_unresolved", companyId: input.routine.companyId },
+          );
+        }
+      }
       const [createdRun] = await txDb
         .insert(routineRuns)
         .values({
@@ -3112,13 +3129,15 @@ export function routineService(
       );
       assertRoutineVariableDefinitions(variables);
       const status = normalizeDraftRoutineStatus(input.status, input.assigneeAgentId);
-      const responsibleUserId = await resolveRoutineResponsibleUserId(
-        db,
-        companyId,
-        actor.userId ?? actor.actorResponsibleUserId,
-        input.parentIssueId ?? null,
-      );
-      if (!responsibleUserId) {
+      const responsibleUserId = actor.allowUnresolvedResponsibleUser
+        ? actor.userId ?? null
+        : await resolveRoutineResponsibleUserId(
+          db,
+          companyId,
+          actor.userId ?? actor.actorResponsibleUserId,
+          input.parentIssueId ?? null,
+        );
+      if (!responsibleUserId && !actor.allowUnresolvedResponsibleUser) {
         throw unprocessable("Routine requires a responsible user");
       }
       const createdRoutine = await db.transaction(async (tx) => {
@@ -3263,13 +3282,15 @@ export function routineService(
       if (enabledScheduleTriggers) {
         assertScheduleCompatibleVariables(nextVariables);
       }
-      const responsibleUserId = patch.responsibleUserId ?? existing.responsibleUserId ?? await resolveRoutineResponsibleUserId(
-        db,
-        existing.companyId,
-        actor.userId,
-        patch.parentIssueId === undefined ? existing.parentIssueId : patch.parentIssueId,
-      );
-      if (!responsibleUserId) {
+      const responsibleUserId = actor.allowUnresolvedResponsibleUser
+        ? patch.responsibleUserId ?? actor.userId ?? null
+        : patch.responsibleUserId ?? existing.responsibleUserId ?? await resolveRoutineResponsibleUserId(
+          db,
+          existing.companyId,
+          actor.userId,
+          patch.parentIssueId === undefined ? existing.parentIssueId : patch.parentIssueId,
+        );
+      if (!responsibleUserId && !actor.allowUnresolvedResponsibleUser) {
         throw unprocessable("Routine requires a responsible user");
       }
       let previousResponsibleUserId: string | null = null;
@@ -3331,7 +3352,10 @@ export function routineService(
           activityGateScope: patch.activityGateScope ?? locked.activityGateScope,
           variables: nextVariables,
           env: nextEnv === undefined ? locked.env : nextEnv,
-          responsibleUserId: patch.responsibleUserId ?? locked.responsibleUserId ?? responsibleUserId,
+          // Fork (#244): built-in provisioning replaces a stale stored user with the validated one.
+          responsibleUserId: actor.allowUnresolvedResponsibleUser
+            ? responsibleUserId
+            : patch.responsibleUserId ?? locked.responsibleUserId ?? responsibleUserId,
           updatedByAgentId: actor.agentId ?? null,
           updatedByUserId: actor.userId ?? null,
         };

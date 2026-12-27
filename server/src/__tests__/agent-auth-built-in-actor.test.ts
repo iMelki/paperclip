@@ -19,6 +19,8 @@ function rowsResult(rows: unknown[]) {
   const result: any = Promise.resolve(rows);
   result.orderBy = () => rowsResult(rows);
   result.limit = () => rowsResult(rows);
+  // Authentication reads run as prepared statements.
+  result.prepare = () => ({ execute: async () => rows });
   return result;
 }
 
@@ -41,6 +43,7 @@ function createDb(input: {
         responsibleUserId: input.responsibleUserId,
         revokedAt: null,
         scopeConfig: null,
+        agentRecord: { companyId: input.companyId, status: "active", lifecycleHolds: [] },
       }];
     }
     if (table === agents) return [{ id: input.agentId, companyId: input.companyId, status: "active" }];

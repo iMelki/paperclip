@@ -1,4 +1,5 @@
 import { ConfigurationIncompleteFailure } from "../configuration-incomplete.js";
+import { isBuiltInBundleActorUserId, resolveEligibleCompanyActorUserId } from "../company-actor-user.js";
 import { isUniqueViolation } from "../../db-errors.js";
 import { skillPackageStore, skillVersionMetadataColumns } from "../skill-package-store.js";
 import { skillAccessService } from "../skill-access.js";
@@ -3449,7 +3450,7 @@ export function createHeartbeatRunPreparation(db: Db) {
     return input.source === "on_demand" || input.triggerDetail === "manual";
   }
 
-  async function resolveResponsibleUserIdForRunSeed(
+  async function storedResponsibleUserIdForRunSeed(
     input: {
       companyId: string;
       contextSnapshot: Record<string, unknown>;
@@ -3548,6 +3549,17 @@ export function createHeartbeatRunPreparation(db: Db) {
     if (!input.issueContext && requestedUserId) return requestedUserId;
     input.contextSnapshot.executionIdentityCause = "company_default";
     return resolveCompanyDefaultResponsibleUserId(reader, input.companyId);
+  }
+
+  /** Fork (#244): the built-in sentinel is no user row, so a run acts as the company member it stands for. */
+  async function resolveResponsibleUserIdForRunSeed(
+    input: Parameters<typeof storedResponsibleUserIdForRunSeed>[0],
+    reader: Pick<Db, "select"> = db,
+  ) {
+    const userId = await storedResponsibleUserIdForRunSeed(input, reader);
+    return isBuiltInBundleActorUserId(userId)
+      ? resolveEligibleCompanyActorUserId(reader as Db, input.companyId)
+      : userId;
   }
 
   async function resolveResponsibleUserIdForRun(input: {

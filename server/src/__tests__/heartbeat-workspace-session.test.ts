@@ -545,7 +545,7 @@ describe("assertGitWorktreeBaseWorkspaceReady", () => {
       },
     })).rejects.toMatchObject({
       code: "workspace_validation_failed",
-      message: expect.stringContaining("Attach a repository or execution workspace to the project"),
+      message: expect.stringContaining("needs a project / project workspace or a reusable execution workspace"),
       resultJson: {
         workspaceValidation: expect.objectContaining({
           reason: "git_worktree_base_agent_home",

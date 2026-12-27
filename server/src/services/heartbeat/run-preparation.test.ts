@@ -27,6 +27,7 @@ function databaseWithResults(...results: unknown[][]) {
     const rows = results.shift() ?? [];
     const query = {
       from: () => query,
+      innerJoin: () => query,
       leftJoin: (_table: unknown, condition: SQL) => {
         joinScopes.push(dialect.sqlToQuery(condition).params);
         return query;
@@ -136,6 +137,26 @@ describe("heartbeat run preparation module", () => {
     expect(database.scopes[1]).toEqual(expect.arrayContaining(["company-one", "user", "active", "owner"]));
     expect(database.select).toHaveBeenCalledTimes(2);
   });
+
+  // Fork (#244): the built-in sentinel is stored as an owner, but it is no user row.
+  it.each([
+    // The owner, then their user row, then their access to the company.
+    { results: [[{ userId: "company-owner" }], [{ id: "company-owner" }], [{ id: "membership" }]], expected: "company-owner" },
+    { results: [[]], expected: null },
+  ])(
+    "runs a built-in agent's work as $expected instead of the stored sentinel", async ({ results, expected }) => {
+      vi.stubEnv("PAPERCLIP_BUILT_IN_ACTOR_USER_ID", "");
+      try {
+        const database = databaseWithResults(...results);
+        const owner = await createHeartbeatRunPreparation(database.db).resolveResponsibleUserIdForRunSeed({
+          companyId: "company-one", contextSnapshot: { responsibleUserId: "built-in-bundles" }, issueContext: null,
+          routineEnvContext: emptyRoutineContext, requestedByActorType: "system",
+        });
+        expect(owner).toBe(expected);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
 
   it("scopes one selected-comment snapshot for both wake consumers", async () => {
     const database = databaseWithResults([{ id: "comment-one", body: "selected wake" }]);

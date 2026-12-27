@@ -746,6 +746,11 @@ describe("agent cross-tenant route authorization", () => {
       pauseReason: "manual",
       metadata: { "paperclip.pausedSetup": true },
     }));
+    // The lifecycle service refuses this resume (paused-agent-setup.test.ts).
+    const { conflict } = await import("../errors.js");
+    mockAgentService.resume.mockImplementation(async () => {
+      throw conflict("Finish setup before resuming", { code: "agent_paused_setup_unconfigured" });
+    });
     const app = await createApp({
       type: "board",
       userId: "board-user",
@@ -759,8 +764,7 @@ describe("agent cross-tenant route authorization", () => {
     );
 
     expect(res.status).toBe(409);
-    expect(res.body.code).toBe("agent_paused_setup_unconfigured");
-    expect(mockAgentService.resume).not.toHaveBeenCalled();
+    expect(res.body.details?.code ?? res.body.code).toBe("agent_paused_setup_unconfigured");
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 

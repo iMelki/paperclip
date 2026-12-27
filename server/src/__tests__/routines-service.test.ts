@@ -3691,6 +3691,29 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     }
   });
 
+  it("refuses an API run of a built-in routine when the company has no member to run it", async () => {
+    const previousActorUserId = process.env.PAPERCLIP_BUILT_IN_ACTOR_USER_ID;
+    delete process.env.PAPERCLIP_BUILT_IN_ACTOR_USER_ID;
+    try {
+      const { routine, svc } = await seedFixture();
+      await db.update(routines).set({
+        originKind: "built_in_agent_bundle",
+        originId: "summarizer:daily",
+        responsibleUserId: "built-in-bundles",
+      }).where(eq(routines.id, routine.id));
+
+      await expect(svc.runRoutine(routine.id, { source: "api" })).rejects.toMatchObject({
+        status: 422,
+        details: { code: "built_in_actor_unresolved" },
+      });
+
+      expect(await db.select().from(issues).where(eq(issues.companyId, routine.companyId))).toHaveLength(0);
+    } finally {
+      if (previousActorUserId === undefined) delete process.env.PAPERCLIP_BUILT_IN_ACTOR_USER_ID;
+      else process.env.PAPERCLIP_BUILT_IN_ACTOR_USER_ID = previousActorUserId;
+    }
+  });
+
   it("replaces a revoked revision user with the company owner for a scheduled built-in routine", async () => {
     const previousActorUserId = process.env.PAPERCLIP_BUILT_IN_ACTOR_USER_ID;
     delete process.env.PAPERCLIP_BUILT_IN_ACTOR_USER_ID;
