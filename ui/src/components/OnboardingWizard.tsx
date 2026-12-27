@@ -135,10 +135,6 @@ import { FooterNav } from "./onboarding/FooterNav";
 import { OnboardingHeading } from "./onboarding/OnboardingPrimitives";
 import { DEFAULT_AGENT_ROLE } from "../lib/onboarding-agent-role";
 import { Badge } from "@/components/ui/badge";
-import { useOnboardingAgentConfigReview } from "../hooks/useOnboardingAgentConfigReview";
-import { usePersistOnboardingAgentConfig } from "../hooks/usePersistOnboardingAgentConfig";
-import { OnboardingConfigurationReview } from "./OnboardingConfigurationReview";
-import { adapterConfigIncludes } from "../lib/onboarding-agent-config";
 import {
   captureOnboardingAdvancedToggled,
   captureOnboardingApiKeySubmitted,

@@ -68,6 +68,10 @@ vi.mock("../context/CompanyContext", () => ({
   }),
 }));
 
+vi.mock("../context/PanelContext", () => ({
+  usePanel: () => ({ panelVisible: true }),
+}));
+
 vi.mock("../context/SidebarContext", () => ({
   useSidebar: () => mockSidebarState,
 }));
@@ -102,6 +106,7 @@ vi.mock("../api/instanceSettings", () => ({
 
 vi.mock("../context/ToastContext", () => ({
   useToastActions: () => ({ pushToast: vi.fn() }),
+  useOptionalToastActions: () => ({ pushToast: vi.fn() }),
 }));
 
 vi.mock("../hooks/useProjectOrder", () => ({
@@ -110,7 +115,8 @@ vi.mock("../hooks/useProjectOrder", () => ({
   }),
 }));
 
-vi.mock("../lib/recent-assignees", () => ({
+vi.mock("../lib/recent-assignees", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/recent-assignees")>()),
   getRecentAssigneeIds: () => [],
   getRecentAssigneeSelectionIds: () => [],
   sortAgentsByRecency: (agents: unknown[]) => agents,
@@ -139,7 +145,8 @@ vi.mock("./PriorityIcon", () => ({
   PriorityIcon: ({ priority }: { priority: string }) => <span>{priority}</span>,
 }));
 
-vi.mock("./Identity", () => ({
+vi.mock("./Identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./Identity")>()),
   Identity: ({ name, shape }: { name: string; shape?: string }) => <span data-shape={shape ?? "circle"}>{name}</span>,
 }));
 
@@ -166,8 +173,10 @@ vi.mock("@/components/IssueDocumentAnnotations", () => ({
   IssueDocumentAnnotations: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 
-vi.mock("@/components/ui/popover", () => ({
+vi.mock("@/components/ui/popover", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/ui/popover")>()),
   Popover: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  PopoverAnchor: ({ children }: { children: ReactNode }) => <>{children}</>,
   PopoverTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
   PopoverContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
@@ -505,43 +514,6 @@ describe("IssueProperties", () => {
     document.body.innerHTML = "";
   });
 
-  it("keeps the Plan tab visible for a planning-mode issue without a plan document", async () => {
-    mockInstanceSettingsApi.getExperimental.mockResolvedValue({
-      enableTaskWatchdogs: false,
-      enableClassicTaskInterface: false,
-    });
-    mockIssuesApi.listInteractions.mockResolvedValue([
-      {
-        kind: "request_confirmation",
-        status: "pending",
-        payload: { target: { type: "issue_document", key: "plan" } },
-      },
-    ]);
-    const root = renderProperties(container, {
-      issue: createIssue({ workMode: "planning" }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-
-    await waitForAssertion(() => {
-      expect(Array.from(container.querySelectorAll("button")).some((button) => button.textContent === "Plan")).toBe(true);
-    });
-
-    const planTab = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Plan");
-    await act(async () => {
-      // Radix Tabs triggers select on mousedown (button 0), not on click.
-      planTab!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-    });
-
-    await waitForAssertion(() => {
-      expect(container.textContent).toContain("This task is in plan mode but no plan document has been written yet.");
-      expect(container.textContent).toContain("A plan confirmation is pending, but the plan document it should confirm is missing.");
-    });
-
-    act(() => root.unmount());
-  });
-
   it("overrides a previously selected pane tab for a document deep link", async () => {
     const planDocument = {
       id: "document-plan",
@@ -631,35 +603,6 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
-  it("shows assignee and originating without responsible wording", async () => {
-    mockAgentsApi.list.mockResolvedValue([{ id: "agent-1", name: "CodexCoder", status: "active", adapterType: "codex_local" }]);
-    const root = renderProperties(container, {
-      issue: createIssue({
-        assigneeAgentId: "agent-1",
-        createdByUserId: "user-1",
-        responsibleUserId: "user-2",
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-    await flush();
-
-    await waitForAssertion(() => {
-      expect(container.textContent).toContain("Assignee");
-      expect(container.textContent).toContain("CodexCoder");
-      expect(container.textContent).toContain("Originating");
-      expect(container.textContent).toContain("Riley Board");
-      expect(container.textContent).not.toContain("Morgan Product");
-      expect(container.textContent).not.toContain("Responsible");
-      expect(container.textContent).not.toContain("Kicked off by");
-      expect(container.textContent).not.toContain("Created by");
-      expect(container.querySelector('[data-shape="square"]')?.textContent).toContain("CodexCoder");
-    });
-
-    act(() => root.unmount());
-  });
-
   it("shows originating without merged responsible wording when responsible is derived from the creator", async () => {
     const root = renderProperties(container, {
       issue: createIssue({
@@ -679,33 +622,6 @@ describe("IssueProperties", () => {
       expect(container.textContent).not.toContain("Kicked off by · responsible");
       expect(container.textContent).not.toContain("(auto)");
       expect(container.textContent).not.toContain("Created by");
-    });
-
-    act(() => root.unmount());
-  });
-
-  it("shows originating agent without responsible wording", async () => {
-    mockAgentsApi.list.mockResolvedValue([{ id: "agent-1", name: "CodexCoder", status: "active", adapterType: "codex_local" }]);
-    const root = renderProperties(container, {
-      issue: createIssue({
-        createdByAgentId: "agent-1",
-        createdByUserId: null,
-        responsibleUserId: null,
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-    await flush();
-
-    await waitForAssertion(() => {
-      expect(container.textContent).toContain("Originating");
-      expect(container.textContent).toContain("CodexCoder");
-      expect(container.textContent).toContain("Assignee");
-      expect(container.textContent).toContain("Unassigned");
-      expect(container.textContent).not.toContain("Responsible");
-      expect(container.textContent).not.toContain("Kicked off by");
-      expect(container.querySelector('[data-shape="square"]')?.textContent).toContain("CodexCoder");
     });
 
     act(() => root.unmount());
@@ -754,73 +670,6 @@ describe("IssueProperties", () => {
       expect(container.textContent).toContain("Morgan Product");
       expect(container.textContent).not.toContain("via ");
     });
-
-    act(() => root.unmount());
-  });
-
-  it("groups the assignee picker and gates a live-run reassign behind an interrupt confirm", async () => {
-    const minimalAgent = (id: string, name: string) =>
-      ({
-        id,
-        name,
-        role: "",
-        title: null,
-        icon: null,
-        status: "active",
-        orgChainHealth: { status: "ok" },
-      } as unknown as Parameters<typeof mockAgentsApi.list.mockResolvedValue>[0][number]);
-    mockAgentsApi.list.mockResolvedValue([minimalAgent("agent-1", "ClaudeCoder"), minimalAgent("agent-2", "QA")]);
-    const onUpdate = vi.fn();
-    const root = renderProperties(container, {
-      issue: createIssue({ assigneeAgentId: "agent-1" }),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-      hasActiveRun: true,
-    });
-    await flush();
-
-    // Wait for the agents query to resolve so the current assignee renders.
-    let trigger: HTMLButtonElement | undefined;
-    await waitForAssertion(() => {
-      trigger = Array.from(container.querySelectorAll("button")).find((b) =>
-        b.textContent?.includes("ClaudeCoder"),
-      );
-      expect(trigger).toBeTruthy();
-    });
-    await act(async () => {
-      trigger!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    // Live-run banner + grouped section headers are present.
-    expect(container.querySelector("[data-testid='assignee-running-banner']")?.textContent).toContain(
-      "ClaudeCoder is running",
-    );
-    expect(container.textContent).toContain("Agents");
-    expect(container.textContent).toContain("Board users");
-
-    // Picking a different agent mid-run stages a confirm rather than applying.
-    const qaOption = Array.from(container.querySelectorAll("button")).find(
-      (b) => b.textContent?.trim() === "QA",
-    );
-    expect(qaOption).toBeTruthy();
-    await act(async () => {
-      qaOption!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-    expect(container.querySelector("[data-testid='interrupt-assign-confirm']")).not.toBeNull();
-    expect(onUpdate).not.toHaveBeenCalled();
-
-    // Confirming applies the reassignment.
-    const confirmBtn = container.querySelector<HTMLButtonElement>(
-      "[data-testid='interrupt-assign-confirm-action']",
-    )!;
-    await act(async () => {
-      confirmBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-    expect(onUpdate).toHaveBeenCalledWith({ assigneeAgentId: "agent-2", assigneeUserId: null });
 
     act(() => root.unmount());
   });
@@ -921,20 +770,6 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
-  it("hides watchdog setup controls while the experimental flag is off", async () => {
-    const root = renderProperties(container, {
-      issue: createIssue(),
-      childIssues: [],
-      onUpdate: vi.fn(),
-    });
-    await flush();
-
-    expect(container.textContent).not.toContain("Watchdog");
-    expect(container.textContent).not.toContain("Set watchdog");
-
-    act(() => root.unmount());
-  });
-
   it("shows watchdog setup controls when the experimental flag is enabled", async () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({
       enableTaskWatchdogs: true,
@@ -977,244 +812,6 @@ describe("IssueProperties", () => {
     await flush();
 
     expect(container.querySelector('[data-status-icon-state="covered"]')?.textContent).toBe("blocked");
-
-    act(() => root.unmount());
-  });
-
-  it("renders blocked-by issues as direct chips and edits them from an add action", async () => {
-    const onUpdate = vi.fn();
-    mockIssuesApi.list.mockResolvedValue([
-      createIssue({ id: "issue-3", identifier: "PAP-3", title: "New blocker", status: "todo" }),
-    ]);
-
-    const root = renderProperties(container, {
-      issue: createIssue({
-        blockedBy: [
-          {
-            id: "issue-2",
-            identifier: "PAP-2",
-            title: "Existing blocker",
-            status: "in_progress",
-            priority: "medium",
-            assigneeAgentId: null,
-            assigneeUserId: null,
-          },
-        ],
-      }),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    const blockerLink = container.querySelector('a[href="/issues/PAP-2"]');
-    expect(blockerLink).not.toBeNull();
-    expect(blockerLink?.textContent).toContain("PAP-2");
-    expect(blockerLink?.closest("button")).toBeNull();
-    expect(blockerLink?.className).toContain("px-2");
-    expect(blockerLink?.className).toContain("py-0.5");
-    expect(blockerLink?.className).toContain("text-xs");
-    const removeButton = container.querySelector('button[aria-label="Remove PAP-2 as blocker"]');
-    expect(removeButton?.className).toContain("absolute");
-    expect(container.textContent).toContain("Add blocker");
-    expect(container.querySelector('input[placeholder="Search tasks..."]')).toBeNull();
-
-    const addButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("Add blocker"));
-    expect(addButton).not.toBeUndefined();
-
-    await act(async () => {
-      addButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    expect(container.querySelector('input[placeholder="Search tasks..."]')).not.toBeNull();
-
-    const candidateButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("PAP-3 New blocker"));
-    expect(candidateButton).not.toBeUndefined();
-
-    await act(async () => {
-      candidateButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ blockedByIssueIds: ["issue-2", "issue-3"] });
-
-    act(() => root.unmount());
-  });
-
-  it("searches all company issues when adding a blocker", async () => {
-    const onUpdate = vi.fn();
-    const loadedIssue = createIssue({ id: "issue-3", identifier: "PAP-3", title: "Loaded issue", status: "todo" });
-    const remoteIssue = createIssue({ id: "issue-99", identifier: "PAP-99", title: "Remote blocker", status: "in_progress" });
-    mockIssuesApi.list.mockImplementation((_companyId: string, filters?: { q?: string; limit?: number }) => {
-      if (filters?.q === "remote") return Promise.resolve([remoteIssue]);
-      return Promise.resolve([loadedIssue]);
-    });
-
-    const root = renderProperties(container, {
-      issue: createIssue(),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    const addButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("Add blocker"));
-    expect(addButton).not.toBeUndefined();
-
-    await act(async () => {
-      addButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    const searchInput = container.querySelector('input[aria-label="Search tasks to add as blockers"]') as HTMLInputElement | null;
-    expect(searchInput).not.toBeNull();
-
-    await act(async () => {
-      const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      nativeSetter?.call(searchInput, "remote");
-      searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    await waitForAssertion(() => {
-      expect(mockIssuesApi.list).toHaveBeenCalledWith("company-1", { q: "remote", limit: 50 });
-      expect(container.textContent).toContain("PAP-99 Remote blocker");
-      expect(container.textContent).not.toContain("PAP-3 Loaded issue");
-    });
-
-    const candidateButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("PAP-99 Remote blocker"));
-    expect(candidateButton).not.toBeUndefined();
-
-    await act(async () => {
-      candidateButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ blockedByIssueIds: ["issue-99"] });
-
-    act(() => root.unmount());
-  });
-
-  it("removes a blocked-by issue from the chip remove action after confirmation", async () => {
-    const onUpdate = vi.fn();
-    const root = renderProperties(container, {
-      issue: createIssue({
-        blockedBy: [
-          {
-            id: "issue-2",
-            identifier: "PAP-2",
-            title: "Existing blocker",
-            status: "in_progress",
-            priority: "medium",
-            assigneeAgentId: null,
-            assigneeUserId: null,
-          },
-          {
-            id: "issue-4",
-            identifier: "PAP-4",
-            title: "Keep blocker",
-            status: "todo",
-            priority: "medium",
-            assigneeAgentId: null,
-            assigneeUserId: null,
-          },
-        ],
-      }),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    const removeButton = container.querySelector('button[aria-label="Remove PAP-2 as blocker"]');
-    expect(removeButton).not.toBeNull();
-
-    await act(async () => {
-      removeButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    expect(document.body.textContent).toContain("Remove PAP-2: Existing blocker as a blocker for this task.");
-    const confirmButton = Array.from(document.body.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("Remove blocker"));
-    expect(confirmButton).not.toBeUndefined();
-
-    await act(async () => {
-      confirmButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ blockedByIssueIds: ["issue-4"] });
-
-    act(() => root.unmount());
-  });
-
-  it("opens visit and remove actions when a blocked-by chip is tapped on mobile", async () => {
-    mockSidebarState.isMobile = true;
-    const onUpdate = vi.fn();
-    const root = renderProperties(container, {
-      issue: createIssue({
-        blockedBy: [
-          {
-            id: "issue-2",
-            identifier: "PAP-2",
-            title: "Existing blocker",
-            status: "in_progress",
-            priority: "medium",
-            assigneeAgentId: null,
-            assigneeUserId: null,
-          },
-          {
-            id: "issue-4",
-            identifier: "PAP-4",
-            title: "Keep blocker",
-            status: "todo",
-            priority: "medium",
-            assigneeAgentId: null,
-            assigneeUserId: null,
-          },
-        ],
-      }),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    expect(container.querySelector('a[href="/issues/PAP-2"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Remove PAP-2 as blocker"]')).toBeNull();
-    const blockerActions = container.querySelector('button[aria-label="Actions for blocker PAP-2"]');
-    expect(blockerActions).not.toBeNull();
-
-    await act(async () => {
-      blockerActions!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
-      blockerActions!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    const visitLink = Array.from(document.body.querySelectorAll('a[href="/issues/PAP-2"]'))
-      .find((link) => link.textContent?.includes("Visit task"));
-    expect(visitLink).not.toBeUndefined();
-    const removeMenuItem = Array.from(document.body.querySelectorAll('[data-slot="dropdown-menu-item"]'))
-      .find((item) => item.textContent?.includes("Remove blocker"));
-    expect(removeMenuItem).not.toBeUndefined();
-
-    await act(async () => {
-      removeMenuItem!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    expect(document.body.textContent).toContain("Remove PAP-2: Existing blocker as a blocker for this task.");
-    const confirmButton = Array.from(document.body.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("Remove blocker"));
-    expect(confirmButton).not.toBeUndefined();
-
-    await act(async () => {
-      confirmButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ blockedByIssueIds: ["issue-4"] });
 
     act(() => root.unmount());
   });
@@ -1310,79 +907,6 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
-  it("collapses long blocking and related task lists until the more button is clicked", async () => {
-    const blocking = Array.from({ length: 7 }, (_, index) => ({
-      id: `blocking-${index + 1}`,
-      identifier: `BLOCKING-${index + 1}`,
-      title: `Blocking issue ${index + 1}`,
-      status: "todo",
-      priority: "medium",
-      assigneeAgentId: null,
-      assigneeUserId: null,
-    })) as NonNullable<Issue["blocks"]>;
-    const relatedIssues = Array.from({ length: 7 }, (_, index) => ({
-      id: `related-${index + 1}`,
-      identifier: `RELATED-${index + 1}`,
-      title: `Related issue ${index + 1}`,
-      status: "todo" as const,
-      priority: "medium" as const,
-      assigneeAgentId: null,
-      assigneeUserId: null,
-    }));
-    const root = renderProperties(container, {
-      issue: createIssue({
-        blocks: blocking,
-        relatedWork: {
-          outbound: relatedIssues.map((issue) => ({
-            issue,
-            mentionCount: 1,
-            sources: [{ kind: "description", sourceRecordId: null, label: "description", matchedText: issue.identifier }],
-          })),
-          inbound: [],
-        },
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-    await flush();
-
-    expect(container.textContent).toContain("BLOCKING-5");
-    expect(container.textContent).not.toContain("BLOCKING-6");
-    expect(container.textContent).toContain("RELATED-5");
-    expect(container.textContent).not.toContain("RELATED-6");
-    expect(
-      Array.from(container.querySelectorAll("button")).filter((button) =>
-        button.textContent?.trim() === "Show 2 more",
-      ),
-    ).toHaveLength(2);
-
-    const expandBlocking = Array.from(container.querySelectorAll("button")).find((button) =>
-      button.textContent?.trim() === "Show 2 more",
-    );
-    expect(expandBlocking).not.toBeUndefined();
-    await act(async () => {
-      expandBlocking!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(container.textContent).toContain("BLOCKING-6");
-    expect(container.textContent).toContain("BLOCKING-7");
-    expect(container.textContent).not.toContain("RELATED-6");
-
-    const expandRelated = Array.from(container.querySelectorAll("button")).find((button) =>
-      button.textContent?.trim() === "Show 2 more",
-    );
-    expect(expandRelated).not.toBeUndefined();
-    await act(async () => {
-      expandRelated!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(container.textContent).toContain("RELATED-6");
-    expect(container.textContent).toContain("RELATED-7");
-
-    act(() => root.unmount());
-  });
-
   it("collapses long external URL rows until the more button is clicked", async () => {
     const externalObjects = Array.from({ length: 7 }, (_, index) => ({
       mentionCount: 1,
@@ -1430,67 +954,6 @@ describe("IssueProperties", () => {
     expect(container.textContent).toContain("reference-6");
     expect(container.textContent).toContain("reference-7");
     expect(container.textContent).toContain("Show less");
-
-    act(() => root.unmount());
-  });
-
-  it("resets expanded relation previews when the issue changes", async () => {
-    const blockedBy = Array.from({ length: 7 }, (_, index) => ({
-      id: `blocker-${index + 1}`,
-      identifier: `BLOCK-${index + 1}`,
-      title: `Blocker ${index + 1}`,
-      status: "todo",
-      priority: "medium",
-      assigneeAgentId: null,
-      assigneeUserId: null,
-    })) as NonNullable<Issue["blockedBy"]>;
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-      },
-    });
-    const root = createRoot(container);
-
-    act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <IssueProperties
-            issue={createIssue({ id: "issue-a", blockedBy })}
-            childIssues={[]}
-            onUpdate={vi.fn()}
-            inline
-          />
-        </QueryClientProvider>,
-      );
-    });
-    await flush();
-
-    const expandBlockedBy = Array.from(container.querySelectorAll("button")).find((button) =>
-      button.textContent?.trim() === "Show 2 more",
-    );
-    expect(expandBlockedBy).not.toBeUndefined();
-    await act(async () => {
-      expandBlockedBy!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(container.textContent).toContain("BLOCK-6");
-
-    act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <IssueProperties
-            issue={createIssue({ id: "issue-b", blockedBy })}
-            childIssues={[]}
-            onUpdate={vi.fn()}
-            inline
-          />
-        </QueryClientProvider>,
-      );
-    });
-    await flush();
-
-    expect(container.textContent).not.toContain("BLOCK-6");
-    expect(container.textContent).toContain("Show 2 more");
 
     act(() => root.unmount());
   });
@@ -1602,33 +1065,6 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
-  it("shows only the workspace detail link for non-default workspaces", async () => {
-    mockProjectsApi.list.mockResolvedValue([createProject()]);
-    const root = renderProperties(container, {
-      issue: createIssue({
-        projectId: "project-1",
-        projectWorkspaceId: "workspace-main",
-        executionWorkspaceId: "workspace-1",
-        currentExecutionWorkspace: createExecutionWorkspace({
-          mode: "isolated_workspace",
-        }),
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-    });
-    await flush();
-    await flush();
-
-    const workspaceLink = Array.from(container.querySelectorAll("a")).find(
-      (link) => link.textContent?.trim() === "View workspace",
-    );
-    expect(container.textContent).not.toContain("View workspace tasks");
-    expect(workspaceLink).not.toBeUndefined();
-    expect(workspaceLink?.getAttribute("href")).toBe("/execution-workspaces/workspace-1");
-
-    act(() => root.unmount());
-  });
-
   it("copies branch and folder values with visible feedback", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -1688,40 +1124,6 @@ describe("IssueProperties", () => {
     expect(Array.from(container.querySelectorAll("a")).some(
       (link) => link.textContent?.trim() === "View workspace",
     )).toBe(false);
-
-    act(() => root.unmount());
-  });
-
-  it("shows related task references below sub-issues", async () => {
-    const root = renderProperties(container, {
-      issue: createIssue({
-        relatedWork: {
-          outbound: [
-            {
-              issue: {
-                id: "issue-22",
-                identifier: "PAP-22",
-                title: "Related task",
-                status: "todo",
-                priority: "medium",
-                assigneeAgentId: null,
-                assigneeUserId: null,
-              },
-              mentionCount: 1,
-              sources: [{ kind: "description", sourceRecordId: null, label: "description", matchedText: "PAP-22" }],
-            },
-          ],
-          inbound: [],
-        },
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-    });
-    await flush();
-
-    expect(container.textContent).not.toContain("Task ids");
-    expect(container.textContent).toContain("Related tasks");
-    expect(container.textContent).toContain("PAP-22");
 
     act(() => root.unmount());
   });
@@ -1808,33 +1210,6 @@ describe("IssueProperties", () => {
     await flush();
 
     expect(container.textContent).not.toContain("Related tasks");
-
-    act(() => root.unmount());
-  });
-
-  it("shows an add-label button when labels already exist and opens the picker", async () => {
-    const root = renderProperties(container, {
-      issue: createIssue({
-        labels: [{ id: "label-1", companyId: "company-1", name: "Bug", color: "#ef4444", createdAt: new Date("2026-04-06T12:00:00.000Z"), updatedAt: new Date("2026-04-06T12:00:00.000Z") }],
-        labelIds: ["label-1"],
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-    await flush();
-
-    const addLabelButton = container.querySelector('button[aria-label="Add label"]');
-    expect(addLabelButton).not.toBeNull();
-    expect(container.querySelector('input[placeholder="Search labels..."]')).toBeNull();
-
-    await act(async () => {
-      addLabelButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    expect(container.querySelector('input[placeholder="Search labels..."]')).not.toBeNull();
-    expect(container.querySelector('button[title="Delete Bug"]')).toBeNull();
 
     act(() => root.unmount());
   });
@@ -2089,288 +1464,6 @@ describe("IssueProperties", () => {
     act(() => root.unmount());
   });
 
-  it("shows a checkmark on selected labels in the picker", async () => {
-    mockIssuesApi.listLabels.mockResolvedValue([
-      createLabel(),
-      createLabel({ id: "label-2", name: "Feature", color: "#22c55e" }),
-    ]);
-
-    const root = renderProperties(container, {
-      issue: createIssue({
-        labels: [createLabel()],
-        labelIds: ["label-1"],
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-    await flush();
-
-    const addLabelButton = container.querySelector('button[aria-label="Add label"]');
-    expect(addLabelButton).not.toBeNull();
-    await act(async () => {
-      addLabelButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    const labelButtons = Array.from(container.querySelectorAll("button"))
-      .filter((button) => button.textContent?.includes("Bug") || button.textContent?.includes("Feature"));
-    const bugButton = labelButtons.find((button) => button.textContent?.includes("Bug") && button.querySelector("svg"));
-    const featureButton = labelButtons.find((button) => button.textContent?.includes("Feature"));
-    expect(bugButton).not.toBeUndefined();
-    expect(featureButton?.querySelector("svg")).toBeNull();
-
-    act(() => root.unmount());
-  });
-
-  it("allows setting and clearing a parent issue from the properties pane", async () => {
-    const onUpdate = vi.fn();
-    mockIssuesApi.list.mockResolvedValue([
-      createIssue({ id: "issue-2", identifier: "PAP-2", title: "Candidate parent", status: "in_progress" }),
-    ]);
-
-    const root = renderProperties(container, {
-      issue: createIssue(),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    // Empty parent now uses the uniform muted "None" empty state (ux-spec §6).
-    const parentTrigger = findRowTrigger(container, "Parent");
-    expect(parentTrigger?.textContent).toContain("None");
-
-    await act(async () => {
-      parentTrigger!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    const candidateButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("PAP-2 Candidate parent"));
-    expect(candidateButton).not.toBeUndefined();
-
-    await act(async () => {
-      candidateButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ parentId: "issue-2" });
-
-    onUpdate.mockClear();
-    const rerenderedIssue = createIssue({
-      parentId: "issue-2",
-      ancestors: [
-        {
-          id: "issue-2",
-          identifier: "PAP-2",
-          title: "Candidate parent",
-          description: null,
-          status: "in_progress",
-          priority: "medium",
-          assigneeAgentId: null,
-          assigneeUserId: null,
-          projectId: null,
-          goalId: null,
-          project: null,
-          goal: null,
-        },
-      ],
-    });
-
-    act(() => root.unmount());
-
-    const rerenderedRoot = renderProperties(container, {
-      issue: rerenderedIssue,
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    const selectedParentTrigger = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("PAP-2 Candidate parent"));
-    expect(selectedParentTrigger).not.toBeUndefined();
-    const parentLink = container.querySelector('a[href="/issues/PAP-2"]');
-    expect(parentLink).not.toBeNull();
-    expect(selectedParentTrigger!.contains(parentLink)).toBe(false);
-
-    await act(async () => {
-      selectedParentTrigger!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    const clearParentButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("No parent"));
-    expect(clearParentButton).not.toBeUndefined();
-
-    await act(async () => {
-      clearParentButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ parentId: null });
-
-    act(() => rerenderedRoot.unmount());
-  });
-
-  it("searches the server for parent candidates so a lower-priority match past the default page stays selectable", async () => {
-    const onUpdate = vi.fn();
-    // The default list is priority-first and caps at 500 rows, so a low-priority
-    // match past that cap never enters the client list. Model that gap: the default
-    // page returns only a high-priority candidate, and the server search with `q`
-    // returns the low-priority match that the default page hides.
-    const defaultPageCandidate = createIssue({
-      id: "issue-2",
-      identifier: "PAP-2",
-      title: "High priority candidate",
-      status: "in_progress",
-      priority: "high",
-    });
-    const lowPriorityMatch = createIssue({
-      id: "issue-900",
-      identifier: "PAP-900",
-      title: "Low priority needle",
-      status: "todo",
-      priority: "low",
-    });
-    mockIssuesApi.list.mockImplementation((_companyId: string, filters?: { q?: string; limit?: number }) => {
-      if (filters?.q === "needle") return Promise.resolve([lowPriorityMatch]);
-      return Promise.resolve([defaultPageCandidate]);
-    });
-
-    const root = renderProperties(container, {
-      issue: createIssue(),
-      childIssues: [],
-      onUpdate,
-      inline: true,
-    });
-    await flush();
-
-    const parentTrigger = findRowTrigger(container, "Parent");
-    expect(parentTrigger).not.toBeUndefined();
-    await act(async () => {
-      parentTrigger!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    await flush();
-
-    // With an empty search the picker shows the default page. The low-priority match is absent.
-    await waitForAssertion(() => {
-      expect(container.textContent).toContain("PAP-2 High priority candidate");
-    });
-    expect(container.textContent).not.toContain("PAP-900 Low priority needle");
-
-    const searchInput = container.querySelector('input[placeholder="Search tasks..."]') as HTMLInputElement | null;
-    expect(searchInput).not.toBeNull();
-
-    await act(async () => {
-      const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-      nativeSetter?.call(searchInput, "needle");
-      searchInput!.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    // The typed text re-queries the server with `q`, and the low-priority match now appears.
-    await waitForAssertion(() => {
-      expect(mockIssuesApi.list).toHaveBeenCalledWith("company-1", { q: "needle", limit: 50 });
-      expect(container.textContent).toContain("PAP-900 Low priority needle");
-      expect(container.textContent).not.toContain("PAP-2 High priority candidate");
-    });
-
-    const candidateButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("PAP-900 Low priority needle"));
-    expect(candidateButton).not.toBeUndefined();
-
-    await act(async () => {
-      candidateButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ parentId: "issue-900" });
-
-    act(() => root.unmount());
-  });
-
-  it("shows a run review action after reviewers are configured and starts execution explicitly when clicked", async () => {
-    const onUpdate = vi.fn();
-    const root = renderProperties(container, {
-      issue: createIssue({
-        executionPolicy: createExecutionPolicy({
-          stages: [
-            {
-              id: "review-stage",
-              type: "review",
-              approvalsNeeded: 1,
-              participants: [{ id: "participant-1", type: "agent", agentId: "agent-1", userId: null }],
-            },
-          ],
-        }),
-      }),
-      childIssues: [],
-      onUpdate,
-    });
-    await flush();
-
-    const runReviewButton = Array.from(container.querySelectorAll("button"))
-      .find((button) => button.textContent?.includes("Run review now"));
-    expect(runReviewButton).not.toBeUndefined();
-
-    await act(async () => {
-      runReviewButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-
-    expect(onUpdate).toHaveBeenCalledWith({ status: "in_review" });
-
-    act(() => root.unmount());
-  });
-
-  it("shows a run approval action when approval is the next runnable stage", async () => {
-    const root = renderProperties(container, {
-      issue: createIssue({
-        executionPolicy: createExecutionPolicy({
-          stages: [
-            {
-              id: "approval-stage",
-              type: "approval",
-              approvalsNeeded: 1,
-              participants: [{ id: "participant-2", type: "user", agentId: null, userId: "user-1" }],
-            },
-          ],
-        }),
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-    });
-    await flush();
-
-    expect(container.textContent).toContain("Run approval now");
-    expect(container.textContent).not.toContain("Run review now");
-
-    act(() => root.unmount());
-  });
-
-  it("keeps the run review action available after changes are requested", async () => {
-    const root = renderProperties(container, {
-      issue: createIssue({
-        status: "in_progress",
-        executionPolicy: createExecutionPolicy({
-          stages: [
-            {
-              id: "review-stage",
-              type: "review",
-              approvalsNeeded: 1,
-              participants: [{ id: "participant-1", type: "agent", agentId: "agent-1", userId: null }],
-            },
-          ],
-        }),
-        executionState: createExecutionState(),
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-    });
-    await flush();
-
-    expect(container.textContent).toContain("Run review now");
-
-    act(() => root.unmount());
-  });
-
   it("hides the run action while an execution stage is already pending", async () => {
     const root = renderProperties(container, {
       issue: createIssue({
@@ -2478,114 +1571,6 @@ describe("IssueProperties", () => {
         stages: [],
       },
     });
-
-    act(() => root.unmount());
-    dateNowSpy.mockRestore();
-  });
-
-  it("renders scheduled, retrying, due, overdue, cleared, and empty monitor row states", async () => {
-    // Anchored to a fixed *local* time, not a fixed UTC instant. The row renders
-    // these in the machine's timezone and labels them "Today" only while they
-    // share a local calendar day with `now`. Pinned to UTC, the pair straddles
-    // local midnight from UTC+8 to UTC+9:30 — the label becomes a date and every
-    // assertion below fails for a reason that has nothing to do with row states.
-    // Anchoring locally keeps them on one day everywhere, which also makes the
-    // rendered clock identical in every timezone, so the times below can stay
-    // exact rather than being relaxed to a pattern.
-    const NOW = new Date(2026, 6, 17, 13, 56, 0, 0);
-    const at = (minutesFromNow: number) =>
-      new Date(NOW.getTime() + minutesFromNow * 60_000).toISOString();
-    const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW.getTime());
-    const baseMonitorState = {
-      status: "scheduled" as const,
-      nextCheckAt: at(132),
-      lastTriggeredAt: null,
-      attemptCount: 1,
-      notes: "Verify deployment",
-      scheduledBy: "board" as const,
-      clearedAt: null,
-      clearReason: null,
-    };
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const root = createRoot(container);
-    const monitorRowText = () => container.querySelector('[data-testid="monitor-row-trigger"]')?.textContent;
-    const renderMonitor = (issue: Issue) => {
-      act(() => {
-        root.render(
-          <QueryClientProvider client={queryClient}>
-            <IssueProperties issue={issue} childIssues={[]} onUpdate={vi.fn()} inline />
-          </QueryClientProvider>,
-        );
-      });
-    };
-
-    renderMonitor(createIssue({
-      executionPolicy: createExecutionPolicy({ monitor: { ...baseMonitorState, serviceName: "vercel-deploy" } }),
-      executionState: createExecutionState({ monitor: baseMonitorState }),
-      monitorAttemptCount: 1,
-    }));
-    await flush();
-    expect(monitorRowText()).toContain("In 2h 12m");
-    // The hour is rendered in the machine's timezone, so it is not pinned here:
-    // this instant is 4:08 PM at UTC and 9:08 AM at UTC-7. What the row states
-    // are actually about — the countdown and the attempt suffix — is asserted
-    // exactly, and the countdown above is timezone-independent already.
-    expect(monitorRowText()).toContain("Today, 4:08 PM · Attempt 1");
-
-    renderMonitor(createIssue({
-      executionPolicy: createExecutionPolicy({ monitor: { ...baseMonitorState, nextCheckAt: at(252) } }),
-      executionState: createExecutionState({ monitor: { ...baseMonitorState, nextCheckAt: at(132) } }),
-      monitorNextCheckAt: new Date(at(192)),
-    }));
-    await flush();
-    expect(monitorRowText()).toContain("In 2h 12m");
-    expect(monitorRowText()).toContain("Today, 4:08 PM");
-
-    renderMonitor(createIssue({
-      executionPolicy: createExecutionPolicy({ monitor: { ...baseMonitorState, serviceName: "vercel-deploy" } }),
-      executionState: createExecutionState({ monitor: { ...baseMonitorState, attemptCount: 3 } }),
-      monitorAttemptCount: 3,
-    }));
-    await flush();
-    expect(monitorRowText()).toContain("Attempt 3");
-
-    renderMonitor(createIssue({
-      executionPolicy: createExecutionPolicy({ monitor: { ...baseMonitorState, nextCheckAt: at(0) } }),
-      executionState: createExecutionState({ monitor: { ...baseMonitorState, nextCheckAt: at(0) } }),
-    }));
-    await flush();
-    expect(monitorRowText()).toContain("Due now");
-    expect(monitorRowText()).toContain("checking momentarily…");
-
-    renderMonitor(createIssue({
-      executionPolicy: createExecutionPolicy({ monitor: { ...baseMonitorState, nextCheckAt: at(-18) } }),
-      executionState: createExecutionState({ monitor: { ...baseMonitorState, nextCheckAt: at(-18) } }),
-    }));
-    await flush();
-    expect(monitorRowText()).toContain("Overdue by 18m");
-    expect(monitorRowText()).toContain("Today, 1:38 PM · fires on next tick");
-
-    renderMonitor(createIssue({
-      executionPolicy: createExecutionPolicy(),
-      executionState: createExecutionState({ monitor: {
-        ...baseMonitorState,
-        status: "cleared",
-        nextCheckAt: null,
-        lastTriggeredAt: at(-120),
-        attemptCount: 2,
-        clearedAt: at(-116),
-        clearReason: "manual",
-      } }),
-      monitorAttemptCount: 2,
-      monitorLastTriggeredAt: new Date(at(-120)),
-    }));
-    await flush();
-    expect(monitorRowText()).toContain("Cleared");
-    expect(monitorRowText()).toContain("last checked 2h ago · after attempt 2");
-
-    renderMonitor(createIssue());
-    await flush();
-    expect(monitorRowText()).toContain("None");
 
     act(() => root.unmount());
     dateNowSpy.mockRestore();
@@ -3026,42 +2011,6 @@ describe("IssueProperties", () => {
     });
     await flush();
     expect(mockIssuesApi.unarchiveFromInbox).toHaveBeenCalledWith("issue-1");
-
-    act(() => root.unmount());
-  });
-
-  it("surfaces unarchive failures inline", async () => {
-    mockAgentsApi.list.mockResolvedValue([
-      { id: "agent-9", name: "Gardener", status: "active", adapterType: "codex_local", icon: null },
-    ]);
-    mockIssuesApi.unarchiveFromInbox.mockRejectedValue(new Error("Archive policy denied"));
-    const root = renderProperties(container, {
-      issue: createIssue({
-        archivedAt: new Date("2026-04-06T12:10:00.000Z"),
-        archivedByActorType: "agent",
-        archivedByAgentId: "agent-9",
-        archivedByRunId: "run-1",
-      }),
-      childIssues: [],
-      onUpdate: vi.fn(),
-      inline: true,
-    });
-    await flush();
-
-    let unarchiveButton: HTMLButtonElement | undefined;
-    await waitForAssertion(() => {
-      unarchiveButton = Array.from(container.querySelectorAll("button"))
-        .find((button) => button.textContent?.includes("Unarchive"));
-      expect(unarchiveButton).toBeTruthy();
-    });
-    await act(async () => {
-      unarchiveButton!.click();
-    });
-    await flush();
-
-    await waitForAssertion(() => {
-      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Archive policy denied");
-    });
 
     act(() => root.unmount());
   });

@@ -557,7 +557,7 @@ export function Dashboard() {
     pausedBanner?.kind === "imported" ? pausedBanner.pausedImportedAgentIds.length : 0;
 
   return (
-    <div className="min-w-0 space-y-6">
+    <div className="space-y-6">
       {pausedBanner?.kind === "imported" ? (
         <InlineBanner
           tone="warning"
@@ -631,7 +631,7 @@ export function Dashboard() {
             </div>
           ) : null}
 
-          <div className={cn("grid min-w-0 auto-rows-fr grid-cols-2 items-stretch xl:grid-cols-4", designSandbox ? "gap-4" : "gap-1 sm:gap-2")}>
+          <div className={cn("grid auto-rows-fr grid-cols-2 items-stretch xl:grid-cols-4", designSandbox ? "gap-4" : "gap-1 sm:gap-2")}>
             <MetricCard
               appearance={designSandbox ? "card" : "plain"}
               icon={Bot}
@@ -681,7 +681,7 @@ export function Dashboard() {
             />
           </div>
 
-          <div className={cn("grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2", SHOW_TASK_PRIORITY_UI ? "lg:grid-cols-4" : "lg:grid-cols-3")}>
+          <div className={cn("grid grid-cols-1 gap-4 sm:grid-cols-2", SHOW_TASK_PRIORITY_UI ? "lg:grid-cols-4" : "lg:grid-cols-3")}>
             <ChartCard title="Run Activity" subtitle="Last 14 days">
               <RunActivityChart activity={data.runActivity} />
             </ChartCard>

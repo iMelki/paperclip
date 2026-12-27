@@ -71,7 +71,6 @@ import {
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Badge } from "@/components/ui/badge";
 import { InlineBanner } from "@/components/InlineBanner";
@@ -233,9 +232,9 @@ function sampleOutput(
   attachmentId: string,
   contentType: string,
   filename: string,
-  opts: { byteSize: number; isPrimary?: boolean; createdAt: string; contentPath?: string },
+  opts: { byteSize: number; isPrimary?: boolean; createdAt: string },
 ): IssueWorkProduct {
-  const contentPath = opts.contentPath ?? `/api/attachments/${attachmentId}/content`;
+  const contentPath = `/api/attachments/${attachmentId}/content`;
   return {
     id,
     companyId: "demo-company",
@@ -269,11 +268,10 @@ function sampleOutput(
 }
 
 const DESIGN_GUIDE_OUTPUTS: IssueWorkProduct[] = [
-  sampleOutput("wp-art", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "image/svg+xml", "thinking-icon.svg", {
-    byteSize: 4_096,
+  sampleOutput("wp-vid", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "video/mp4", "q3-summary.mp4", {
+    byteSize: 19_293_798,
     isPrimary: true,
     createdAt: "2026-05-30T12:00:00Z",
-    contentPath: "/paperclip-thinking.svg",
   }),
   sampleOutput("wp-pdf", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "application/pdf", "talking-points.pdf", {
     byteSize: 421_888,
@@ -329,98 +327,6 @@ function SubSection({ title, children }: { title: string; children: React.ReactN
 
 // Onboarding seam (design §6 + §12.5): the TeamCard tile in its "Pick a starter
 // team" 3-col grid, with the first defaultInstall tile selected.
-function ActionReviewDialogDemo() {
-  const { confirm, confirmDialog } = useConfirmDialog();
-  const [lastResult, setLastResult] = useState<string | null>(null);
-
-  const run = (label: string, promise: Promise<boolean>) => {
-    void promise.then((confirmed) =>
-      setLastResult(`${label}: ${confirmed ? "confirmed" : "cancelled"}`),
-    );
-  };
-
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() =>
-            run(
-              "standard",
-              confirm({
-                title: "Duplicate Support Agent?",
-                confirmLabel: "Duplicate",
-                consequences: {
-                  immediateEffect: "A new agent named Support Agent (copy) is created.",
-                  confirmedEffect: "The copy is saved on the server, paused until reviewed.",
-                  resultLocation: "The new agent's dashboard; a toast confirms.",
-                  willNotHappen: "The original agent is not modified.",
-                },
-              }),
-            )
-          }
-        >
-          Standard review
-        </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() =>
-            run(
-              "destructive",
-              confirm({
-                title: "Archive company?",
-                tone: "destructive",
-                confirmLabel: "Archive company",
-                consequences: {
-                  immediateEffect: "The company is hidden from the sidebar.",
-                  confirmedEffect: "Its status is set to archived in the database.",
-                  resultLocation:
-                    "You switch to the next active company when one remains; otherwise no company is selected.",
-                  willNotHappen: "No agents, issues, or data are deleted.",
-                },
-              }),
-            )
-          }
-        >
-          Destructive tone
-        </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() =>
-            run(
-              "typed gate",
-              confirm({
-                title: "Delete this agent?",
-                description: "This cannot be undone.",
-                tone: "destructive",
-                confirmLabel: "Delete agent",
-                typedConfirmation: "Support Agent",
-                consequences: {
-                  immediateEffect: "The agent is permanently deleted.",
-                  confirmedEffect: "The server removes the agent record.",
-                  resultLocation: "You return to the Agents list.",
-                  willNotHappen: "Other agents and issues are not affected.",
-                },
-              }),
-            )
-          }
-        >
-          Typed gate (irreversible)
-        </Button>
-      </div>
-      {lastResult ? (
-        <p className="text-xs text-muted-foreground">
-          Last review result: <span className="font-mono">{lastResult}</span>
-        </p>
-      ) : null}
-      {confirmDialog}
-    </div>
-  );
-}
-
 function TeamCardShowcase() {
   const [selectedId, setSelectedId] = useState(onboardingTeams[0]?.id ?? null);
   return (
@@ -1334,22 +1240,6 @@ export function DesignGuide() {
       </Section>
 
       {/* ============================================================ */}
-      {/*  ACTION REVIEW DIALOG                                         */}
-      {/* ============================================================ */}
-      <Section title="Action Review Dialog">
-        <p className="text-sm text-muted-foreground mb-3">
-          Accessible replacement for native <code className="font-mono text-xs">window.confirm()</code> on
-          consequential actions (#48 / EUX-09). Every review answers four questions: what happens now, what
-          runs after confirm, where the result appears, and what will not happen. Use{" "}
-          <code className="font-mono text-xs">useConfirmDialog()</code> for promise-based call sites; reserve
-          the destructive tone for deletes/kills and the typed gate for irreversible actions.
-        </p>
-        <SubSection title="Tones and typed gate">
-          <ActionReviewDialogDemo />
-        </SubSection>
-      </Section>
-
-      {/* ============================================================ */}
       {/*  SCROLL AREA                                                  */}
       {/* ============================================================ */}
       <Section title="Scroll Area">
@@ -2245,7 +2135,7 @@ export function DesignGuide() {
       </Section>
 
       <Section title="Issue Output Surface">
-        <SubSection title="Multiple outputs (primary public SVG + 'Also produced')">
+        <SubSection title="Multiple outputs (primary video + 'Also produced')">
           <IssueOutputSection workProducts={DESIGN_GUIDE_OUTPUTS} />
         </SubSection>
         <SubSection title="Degraded output (invalid / failed attachment metadata)">

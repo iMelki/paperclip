@@ -417,7 +417,6 @@
   --folder-color-amber: #f59e0b;
   --folder-color-slate: #64748b;
   --gtc-folder-row-actions: 1rem minmax(0, 1fr) auto auto;
-  --gtc-action-review: minmax(0, 8rem) 1fr;
   --sz-folder-rail: 13.25rem;
   --sz-folder-sheet-max: 80dvh;
   --sz-record-drawer-default: 672px;
@@ -1784,17 +1783,6 @@ html[data-fixed-task-viewport] #root {
     --motion-scroll-pill-exit: 0ms;
     --motion-pane-glide: 0ms;
     --motion-pane-width-reset: 0ms;
-  }
-
-  /* Token collapse above only covers CSS variables. Tailwind utilities such
-     as transition-colors still paint a non-zero transition-duration. Zero
-     those computed timings so the DESIGN.md cascade reaches them. Leave
-     animation-* alone — progress spinners stay essential feedback. */
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    transition-delay: 0ms !important;
   }
 }
 

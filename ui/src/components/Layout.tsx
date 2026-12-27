@@ -760,8 +760,8 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
                 // when the vertical scrollbar appears or disappears (PAP-10907).
                 isMobile
                   ? isTaskDetailRoute
-                    ? "min-w-0 overflow-x-clip pb-(--tc-composer-visible-nav-offset)"
-                    : "min-w-0 overflow-x-clip pb-(--sz-calc-14)"
+                    ? "overflow-visible pb-(--tc-composer-visible-nav-offset)"
+                    : "overflow-visible pb-(--sz-calc-14)"
                   : "overflow-auto [scrollbar-gutter:stable]",
               )}
             >

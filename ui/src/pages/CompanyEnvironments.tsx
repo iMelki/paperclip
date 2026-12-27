@@ -76,7 +76,6 @@ import { queryKeys } from "@/lib/queryKeys";
 import { companySecretsQueryOptions } from "@/lib/secrets-queries";
 import { Link, useNavigate, useParams } from "@/lib/router";
 import { buildSameOriginWebSocketUrl } from "@/lib/websocket-url";
-import { useConfirmDialog } from "@/hooks/useConfirmDialog";
 import {
   Field,
   ToggleField,
@@ -1344,7 +1343,6 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
   const { setBreadcrumbs } = useBreadcrumbs();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
-  const { confirm, confirmDialog } = useConfirmDialog();
   const isEnvironmentFormPage = mode === "create" || mode === "edit";
   const editingEnvironmentId = mode === "edit" ? routeEnvironmentId ?? null : null;
   const [environmentForm, setEnvironmentForm] = useState<EnvironmentFormState>(createEmptyEnvironmentForm);
@@ -1763,23 +1761,12 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
     selectedCompanyId,
   ]);
 
-  const requestDiscardEnvironmentChanges = useCallback(() => {
-    return confirm({
-      title: DISCARD_ENVIRONMENT_CHANGES_MESSAGE,
-      tone: "destructive",
-      confirmLabel: "Discard changes",
-      consequences: {
-        immediateEffect: "Your unsaved edits to this environment are discarded.",
-        confirmedEffect: "Nothing is sent to the server; the saved environment stays as it was.",
-        resultLocation: "The environments list shows the last saved configuration.",
-        willNotHappen: "The saved environment and its secrets are not modified or deleted.",
-      },
-    });
-  }, [confirm]);
-
-  async function confirmDiscardEnvironmentChanges() {
-    if (!environmentHasUnsavedChanges) return true;
-    return requestDiscardEnvironmentChanges();
+  function confirmDiscardEnvironmentChanges() {
+    return (
+      !environmentHasUnsavedChanges ||
+      typeof window === "undefined" ||
+      window.confirm(DISCARD_ENVIRONMENT_CHANGES_MESSAGE)
+    );
   }
 
   // The form page is routed, so leaving it (tab close, reload, or an in-app
@@ -1820,14 +1807,9 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
         return;
       }
 
-      // Block the navigation now, then replay it if the operator confirms
-      // discarding the draft in the review dialog.
+      if (window.confirm(DISCARD_ENVIRONMENT_CHANGES_MESSAGE)) return;
       event.preventDefault();
       event.stopPropagation();
-      void (async () => {
-        if (!(await requestDiscardEnvironmentChanges())) return;
-        navigate(`${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
-      })();
     }
 
     window.addEventListener("beforeunload", handleBeforeUnload);
@@ -1836,11 +1818,11 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
       window.removeEventListener("beforeunload", handleBeforeUnload);
       document.removeEventListener("click", handleDocumentClick, true);
     };
-  }, [environmentHasUnsavedChanges, navigate, requestDiscardEnvironmentChanges]);
+  }, [environmentHasUnsavedChanges]);
 
-  async function closeEnvironmentForm() {
+  function closeEnvironmentForm() {
     if (environmentMutation.isPending) return;
-    if (!(await confirmDiscardEnvironmentChanges())) return;
+    if (!confirmDiscardEnvironmentChanges()) return;
     initializedFormKeyRef.current = null;
     setEnvironmentForm(createEmptyEnvironmentForm());
     setEnvironmentFormBaselineKey(null);
@@ -2683,7 +2665,7 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
           <div className="flex flex-wrap justify-end gap-2 py-4">
             <Button
               variant="outline"
-              onClick={() => void closeEnvironmentForm()}
+              onClick={closeEnvironmentForm}
               disabled={environmentMutation.isPending}
             >
               Cancel
@@ -2855,7 +2837,6 @@ export function CompanyEnvironments({ mode = "list" }: CompanyEnvironmentsProps)
         </div>
         </SecretRefHintsContext.Provider>
       ) : null}
-      {confirmDialog}
     </div>
   );
 }

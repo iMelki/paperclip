@@ -4,7 +4,6 @@ import type { IssueRecoveryAction } from "@paperclipai/shared";
 import type {
   HeartbeatRun,
   HeartbeatRunEvent,
-  InstanceSchedulerHeartbeatAgent,
   WorkspaceOperation,
   ProviderTraceFrame,
   ProviderTraceMetadata,
@@ -292,6 +291,4 @@ export const heartbeatsApi = {
       `/companies/${companyId}/live-runs${qs ? `?${qs}` : ""}`,
     );
   },
-  listInstanceSchedulerAgents: () =>
-    api.get<InstanceSchedulerHeartbeatAgent[]>("/instance/scheduler-heartbeats"),
 };
