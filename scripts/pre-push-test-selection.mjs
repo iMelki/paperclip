@@ -330,6 +330,31 @@ const DECLARED_SOURCE_TESTS = new Map([
       "server/src/__tests__/tool-gateway.test.ts"
     ],
   ],
+  [
+    "ui/src/pages/ApprovalDetail.tsx",
+    [
+      "ui/src/pages/ApprovalAndRoutineDetail.cache.test.tsx",
+      "ui/src/pages/SearchApprovalsChatResponsibilities.ready.test.tsx"
+    ],
+  ],
+  [
+    "ui/src/pages/CrossIssueCollaborationUxLab.tsx",
+    [
+      "ui/src/pages/lab-pages.fork.test.tsx"
+    ],
+  ],
+  [
+    "ui/src/pages/DesignGuide.tsx",
+    [
+      "ui/src/pages/lab-pages.fork.test.tsx"
+    ],
+  ],
+  [
+    "ui/src/pages/ResponsibleUserDenialUxLab.tsx",
+    [
+      "ui/src/pages/lab-pages.fork.test.tsx"
+    ],
+  ],
 ]);
 
 export class TestSelectionIntegrityError extends Error {
