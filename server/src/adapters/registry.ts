@@ -49,6 +49,7 @@ import {
 import {
   agentConfigurationDoc as codexAgentConfigurationDoc,
   models as codexModels,
+  DEFAULT_CODEX_LOCAL_MODEL,
 } from "@paperclipai/adapter-codex-local";
 import {
   execute as cursorExecute,
@@ -133,7 +134,7 @@ import {
 } from "@paperclipai/adapter-openclaw-gateway";
 import { gatewayAdapterNetwork } from "./gateway-network.js";
 import { listCodexModels, refreshCodexModels } from "./codex-models.js";
-import { mergeSavedModels, readSavedClaudeModels, readSavedGrokModels } from "./saved-model-lists.js";
+import { mergeSavedModels, readSavedClaudeModels, readSavedCodexModels, readSavedGrokModels } from "./saved-model-lists.js";
 import { listCursorModels } from "./cursor-models.js";
 import {
   execute as piExecute,
@@ -322,8 +323,9 @@ const claudeLocalAdapter: ServerAdapterModule = {
   sessionManagement: getAdapterSessionManagement("claude_local") ?? undefined,
   supportsToolRefreshOnResume: true,
   models: claudeModels,
-  listModels: listClaudeModels,
-  refreshModels: refreshClaudeModels,
+  // Fork #338: merge the Claude Code client's published model catalog.
+  listModels: async () => withSavedClaudeModels(await listClaudeModels()),
+  refreshModels: async () => withSavedClaudeModels(await refreshClaudeModels()),
   supportsLocalAgentJwt: true,
   supportsInstructionsBundle: true,
   instructionsPathKey: "instructionsFilePath",
@@ -1347,6 +1349,10 @@ export function canRefreshAdapterModels(type: string): boolean {
   return Boolean(adapter?.refreshModels || adapter?.listModels);
 }
 
+async function savedCodexModels(adapter: ServerAdapterModule, context?: AdapterModelContext) {
+  return mergeSavedModels(await readSavedCodexModels(context?.companyId), adapter.models ?? [], DEFAULT_CODEX_LOCAL_MODEL);
+}
+
 export async function listAdapterModels(
   type: string,
   context?: AdapterModelContext,
@@ -1356,9 +1362,10 @@ export async function listAdapterModels(
   const adapter = findActiveServerAdapter(type);
   if (!adapter) return [];
   // The built-in Codex adapter's OpenAI discovery includes image, audio, and
-  // embedding models that Codex cannot run. Use its curated list; declared
-  // models above and custom adapter discovery remain authoritative.
-  if (adapter === codexLocalAdapter) return adapter.models ?? [];
+  // embedding models that Codex cannot run, so it never calls discovery.
+  // Fork #338 (sync 2026-12-24): the models the local Codex client lists (and a
+  // company's own saved list) come first, over the curated fallback.
+  if (adapter === codexLocalAdapter) return savedCodexModels(adapter, context);
   if (adapter.listModels) {
     const discovered = await adapter.listModels(context);
     if (discovered.length > 0) return discovered;
@@ -1372,9 +1379,9 @@ export async function refreshAdapterModels(
 ): Promise<{ id: string; label: string }[]> {
   const declaredModels = declaredModelsForAdapter(type);
   if (declaredModels) return declaredModels;
-  if (findActiveServerAdapter(type) === codexLocalAdapter) return listAdapterModels(type, context);
   const adapter = findActiveServerAdapter(type);
   if (!adapter) return [];
+  if (adapter === codexLocalAdapter) return savedCodexModels(adapter, context);
   if (adapter.refreshModels) {
     const refreshed = await adapter.refreshModels(context);
     if (refreshed.length > 0) return refreshed;

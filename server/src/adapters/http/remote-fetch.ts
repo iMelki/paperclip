@@ -69,7 +69,7 @@ export async function guardedHttpAdapterFetch(
   init: RequestInit,
   options: HttpAdapterFetchOptions = {},
 ): Promise<Response> {
-  const endpoint = parseRemoteHttpEndpoint(url.toString(), endpointError);
+  const endpoint = parseRemoteHttpEndpoint(url.toString(), endpointError, { allowEmbeddedCredentials: true });
   return guardedRemoteHttpFetch(endpoint, init, guardOptions(endpoint, options));
 }
 
@@ -78,7 +78,7 @@ export async function openGuardedHttpAdapterSocket(
   signal: AbortSignal | null,
   options: HttpAdapterFetchOptions = {},
 ): Promise<Socket> {
-  const endpoint = parseRemoteHttpEndpoint(url.toString(), endpointError);
+  const endpoint = parseRemoteHttpEndpoint(url.toString(), endpointError, { allowEmbeddedCredentials: true });
   return openGuardedRemoteSocket(endpoint, signal, guardOptions(endpoint, options));
 }
 

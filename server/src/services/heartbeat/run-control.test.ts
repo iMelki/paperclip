@@ -931,7 +931,11 @@ describe.skipIf(!runControlPostgresSupport.supported)("heartbeat run-control dat
     expect(deps.startNextQueuedRunForAgent).toHaveBeenCalledTimes(1);
     expect(deps.processRunCancellationSettlements.size).toBe(0);
     expect(runningProcesses.has(run.id)).toBe(false);
-    expect(terminateLocalService).toHaveBeenCalledWith({ pid: 424242, processGroupId: 424242 }, { forceAfterMs: 100, signal: "SIGINT" });
+    expect(terminateLocalService).toHaveBeenCalledWith({ pid: 424242, processGroupId: 424242 }, {
+      forceAfterMs: 100, signal: "SIGINT",
+      // Fork: this process spawned the child itself, so its identity needs no second check.
+      trustedPid: true, trustedProcessGroup: true,
+    });
   });
 
   it("joins concurrent Stop requests when a second Stop arrives while the first getAgent read is pending", async () => {

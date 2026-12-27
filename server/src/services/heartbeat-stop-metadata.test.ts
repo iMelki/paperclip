@@ -78,8 +78,10 @@ describe("heartbeat stop metadata", () => {
     { target: "sandbox", configured: 0, seconds: 14400, source: "sandbox_default", explicit: false },
     { target: "sandbox", configured: 90, seconds: 90, source: "configured", explicit: true },
     { target: "sandbox", configured: 0.5, seconds: 0.5, source: "configured", explicit: true },
-    { target: "sandbox", configured: -1, seconds: 0, source: "configured", explicit: true },
-    { target: "local", configured: 0, seconds: 0, source: "unlimited", explicit: false },
+    // Fork #245: every run has a time limit, so a negative or zero value means the default
+    // limit. Upstream reads these two as "no limit".
+    { target: "sandbox", configured: -1, seconds: 14400, source: "sandbox_default", explicit: false },
+    { target: "local", configured: 0, seconds: ADAPTER_DEFAULT_TIMEOUT_SEC.claude_local, source: "default", explicit: false },
   ])("retains the resolved $target timeout for config $configured", ({ target, configured, seconds, source, explicit }) => {
     const adapterExecutionTimeout = resolveAdapterExecutionTargetTimeout(
       target === "sandbox" ? { kind: "remote", transport: "sandbox", remoteCwd: "/workspace" } : { kind: "local" },

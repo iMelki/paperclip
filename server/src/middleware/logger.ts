@@ -1,5 +1,3 @@
-import path from "node:path";
-import fs from "node:fs";
 import pino from "pino";
 import { readConfigFile } from "../config-file.js";
 import { resolveDefaultLogsDir, resolveHomeAwarePath } from "../home-paths.js";
@@ -61,7 +59,7 @@ type PrettyTransportCache = {
  * The process's one pretty-print transport, created on first use. See the note
  * above for why it is cached rather than built per module evaluation.
  */
-/** Fork: where server.log lives (rotated by `startLogRotation`, #322). */
+/** Fork: the log directory. The embedded PostgreSQL server log goes there, outside its data directory. */
 export function resolveServerLogDir(): string {
   const envOverride = process.env.PAPERCLIP_LOG_DIR?.trim();
   if (envOverride) return resolveHomeAwarePath(envOverride);
@@ -74,28 +72,14 @@ export function resolveServerLogDir(): string {
 
 function prettyTransport() {
   const cache = globalThis as typeof globalThis & PrettyTransportCache;
-  // Fork: besides the console, keep the full debug stream in server.log.
-  const logDir = resolveServerLogDir();
-  fs.mkdirSync(logDir, { recursive: true });
-  const logFile = path.join(logDir, "server.log");
   cache[PRETTY_TRANSPORT_KEY] ??= pino.transport({
-    targets: [
-      {
-        target: "pino-pretty",
-        options: {
-          ...sharedOpts,
-          ignore: "pid,hostname,req,res,responseTime",
-          colorize: true,
-          destination: 1,
-        },
-        level: "info",
-      },
-      {
-        target: "pino-pretty",
-        options: { ...sharedOpts, colorize: false, destination: logFile, mkdir: true },
-        level: "debug",
-      },
-    ],
+    target: "pino-pretty",
+    options: {
+      ...sharedOpts,
+      ignore: "pid,hostname,req,res,responseTime",
+      colorize: true,
+      destination: 1,
+    },
   });
   return cache[PRETTY_TRANSPORT_KEY];
 }

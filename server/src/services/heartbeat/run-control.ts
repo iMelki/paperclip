@@ -255,6 +255,14 @@ export async function terminateHeartbeatRunProcess(input: {
   processGroupId: number | null | undefined;
   graceMs?: number;
   signal?: NodeJS.Signals;
+  /**
+   * Fork process identity: the supervisor signals only a process whose identity is
+   * proven. A live in-memory child of this server is trusted; a persisted pid needs
+   * the run's recorded start identity.
+   */
+  trustedPid?: boolean;
+  trustedProcessGroup?: boolean;
+  expectedStartedAt?: Date | string | null;
 }) {
   const pid = input.pid ?? null;
   const processGroupId = input.processGroupId ?? null;
@@ -273,8 +281,20 @@ export async function terminateHeartbeatRunProcess(input: {
           ? processGroupId
           : null,
     },
-    { forceAfterMs: input.graceMs, signal: input.signal },
+    {
+      forceAfterMs: input.graceMs,
+      signal: input.signal,
+      ...(input.trustedPid ? { trustedPid: true } : {}),
+      ...(input.trustedProcessGroup ? { trustedProcessGroup: true } : {}),
+      ...(input.expectedStartedAt ? { expectedStartedAt: input.expectedStartedAt } : {}),
+    },
   );
+}
+
+/** A server-owned child that has not exited is its own identity proof. */
+export function liveChildTrust(child: { exitCode?: number | null; signalCode?: NodeJS.Signals | null }) {
+  return child.exitCode == null && child.signalCode == null
+    ? { trustedPid: true, trustedProcessGroup: true } : {};
 }
 
 export async function cancelHeartbeatNativeRun(input: {
@@ -615,6 +635,7 @@ export function registerPeerRunControlHandler(
         pid: running.child.pid,
         processGroupId: running.processGroupId,
         graceMs,
+        ...liveChildTrust(running.child),
       }).catch((err) => {
         logger.warn({ err, runId: message.runId }, "peer run-control process termination failed");
       });
@@ -760,7 +781,11 @@ export type CancelRunOptions = {
     terminationGraceMs?: number;
     /** Caller is immediately scheduling an explicit successor path. */
     suppressImmediateRecovery?: boolean;
-    /** Caller is discarding the issue: release lock without starting queued runs or immediate recovery. */
+    /**
+     * Fork (#246): the caller is about to delete the issue this run was started for.
+     * Release the execution lock without starting assignment recovery, and leave the
+     * agent's queue for the caller to resume after its delete commits.
+     */
     discardIssueWork?: boolean;
     /** Settle a durable Stop. Only a fresh executor that exited before dispatch
      * can acknowledge it without waiting for another controller. */
@@ -2275,6 +2300,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
               await terminateHeartbeatRunProcess({
                 pid: running.child.pid,
                 processGroupId: running.processGroupId,
+                ...liveChildTrust(running.child),
                 // Codex handles Ctrl-C by cancelling its tool sessions. SIGTERM
                 // can leave commands in their separate process groups alive.
                 signal: !control && agent?.adapterType === "codex_local" ? "SIGINT" : undefined,
@@ -2488,9 +2514,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         await finalizeAgentStatus(run.agentId, "cancelled", undefined, {
           wasFirstHeartbeat: timerClaimWasFirstHeartbeat(run),
         });
-        if (!options.discardIssueWork) {
-          await startNextQueuedRunForAgent(run.agentId);
-        }
+        if (!options.discardIssueWork) await startNextQueuedRunForAgent(run.agentId);
       }
       return cancelled;
     } finally {

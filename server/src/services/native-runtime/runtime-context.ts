@@ -31,6 +31,7 @@ import { githubBotConnectionIdsForRun } from "../chat-github-tools.js";
 import { boundRunIssueIdSql } from "../run-task-binding.js";
 import { isBrowserUseConnection } from "../browser-use-client.js";
 import { restConnectorFor } from "../connectors/rest-registry.js";
+import { isNativeGitHubOAuthConnection } from "../github-oauth-transport.js";
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
@@ -921,7 +922,7 @@ export async function resolveNativeRuntimeMcpSnapshot(input: { db: Db; agent: Pi
       || connection.transport === "plugin"
       || !isToolConnectionAttentionHealth(connection.healthStatus))
     // Keep this transport list equal to buildPaperclipRuntimeMcpServers.
-    && (["mcp_remote", "local_stdio", "plugin"].includes(connection.transport) || isBrowserUseConnection(connection) || restConnectorFor(connection) || githubBotConnectionIds.has(connection.id) || spekoConnectionIds.has(connection.id))
+    && (["mcp_remote", "local_stdio", "plugin"].includes(connection.transport) || isBrowserUseConnection(connection) || restConnectorFor(connection) || isNativeGitHubOAuthConnection(connection) || githubBotConnectionIds.has(connection.id) || spekoConnectionIds.has(connection.id))
   ).map((connection) => connection.id));
   const assignment = {
     version: 1,

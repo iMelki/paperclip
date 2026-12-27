@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -28,7 +29,7 @@ describePostgres("issue tree-control state performance and semantics", () => {
   beforeAll(async () => {
     database = await startEmbeddedPostgresTestDatabase("tree-control-state-perf-");
     db = createDb(database.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     await database?.cleanup();

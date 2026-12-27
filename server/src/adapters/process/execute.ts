@@ -141,6 +141,9 @@ async function executeProcess(ctx: AdapterExecutionContext): Promise<AdapterExec
   const cwd = asString(workspace.cwd, "") || asString(config.cwd, process.cwd());
   const envConfig = parseObject(config.env);
   const env: Record<string, string> = {
+    // Fork: the run's managed issue/workspace context (PAPERCLIP_ISSUE_ID, workspace
+    // hints, ...) is runtime env that config cannot override.
+    ...buildProcessExecutionContextEnv(ctx),
     ...buildPaperclipEnv(agent, ctx.agentIdentity),
     ...buildRuntimeToolsEnv(ctx.runtimeTools),
   };

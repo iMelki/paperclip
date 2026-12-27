@@ -19,6 +19,7 @@ import {
   issueWatchdogs,
 } from "@paperclipai/db";
 import {
+  EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
@@ -43,7 +44,7 @@ describeEmbeddedPostgres("task watchdog reconciliation", () => {
     if (externalUrl) await applyPendingMigrations(externalUrl);
     else tempDb = await startEmbeddedPostgresTestDatabase("paperclip-task-watchdogs-reconciliation-");
     db = createDb(externalUrl ?? tempDb!.connectionString);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterEach(async () => {
     await db.delete(activityLog);

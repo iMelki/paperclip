@@ -605,11 +605,6 @@ export async function resetRuntimeServicesForTests(
   runtimeReplacementClaimsByReuseKey.clear();
   quarantinedRuntimeExposurePorts.clear();
   exposurePortPairClaims.clear();
-  quarantinedUnconfirmedStopPorts.clear();
-  resetRuntimeServicePortReservationsForTests();
-  forceUnconfirmedChildStopForTests = false;
-  failNextPostSpawnRuntimeSaveForTests = false;
-  lastUnconfirmedSpawnStopForTests = null;
   workspaceRuntimeExposureDeps = defaultWorkspaceRuntimeExposureDeps();
 }
 
@@ -4749,41 +4744,13 @@ export async function cleanupExecutionWorkspaceArtifacts(input: {
  * start makes concurrent allocations distinct.
  */
 const inFlightAllocatedPorts = new Map<number, number>();
-/**
- * Ports whose listener survived a failed post-spawn save. TTL expiry must not
- * hand these to a concurrent start while the old process is still bound.
- */
-const quarantinedUnconfirmedStopPorts = new Set<number>();
 const PORT_RESERVATION_TTL_MS = 120_000;
 const PORT_ALLOCATION_ATTEMPTS = 12;
-let forceUnconfirmedChildStopForTests = false;
-let failNextPostSpawnRuntimeSaveForTests = false;
-let lastUnconfirmedSpawnStopForTests: {
-  child: ChildProcess;
-  ports: number[];
-} | null = null;
-
-/** Test-only: the next post-spawn runtime save throws before the row is durable. */
-export function setFailNextPostSpawnRuntimeSaveForTests(value: boolean) {
-  failNextPostSpawnRuntimeSaveForTests = value;
-}
-
-/** Test-only: report the child stop as unconfirmed and leave the listener running. */
-export function setForceUnconfirmedChildStopForTests(value: boolean) {
-  forceUnconfirmedChildStopForTests = value;
-}
-
-/** Test-only: the child and ports kept after an unconfirmed stop. */
-export function readUnconfirmedSpawnStopForTests() {
-  return lastUnconfirmedSpawnStopForTests;
-}
-
 export function resetRuntimeServicePortReservationsForTests() {
   inFlightAllocatedPorts.clear();
 }
 
 function reservePortIfFree(port: number, now = Date.now()): boolean {
-  if (quarantinedUnconfirmedStopPorts.has(port)) return false;
   const heldUntil = inFlightAllocatedPorts.get(port);
   if (heldUntil !== undefined && heldUntil > now) return false;
   inFlightAllocatedPorts.set(port, now + PORT_RESERVATION_TTL_MS);
@@ -4804,19 +4771,6 @@ export function claimRuntimeServiceBindPort(bindPort: number, alreadyReservedPor
 
 function releasePortReservation(port: number | null | undefined) {
   if (typeof port !== "number") return;
-  if (quarantinedUnconfirmedStopPorts.has(port)) return;
-  inFlightAllocatedPorts.delete(port);
-}
-
-function quarantineUnconfirmedStopPort(port: number | null | undefined) {
-  if (typeof port !== "number") return;
-  quarantinedUnconfirmedStopPorts.add(port);
-  inFlightAllocatedPorts.set(port, Number.POSITIVE_INFINITY);
-}
-
-function releaseConfirmedStopPort(port: number | null | undefined) {
-  if (typeof port !== "number") return;
-  quarantinedUnconfirmedStopPorts.delete(port);
   inFlightAllocatedPorts.delete(port);
 }
 
@@ -6539,47 +6493,6 @@ function createProvisioningRuntimeServiceRecord(
   };
 }
 
-async function terminateChildProcess(child: ChildProcess): Promise<boolean> {
-  if (!child.pid) return true;
-  if (forceUnconfirmedChildStopForTests) return false;
-  // The child is the shell wrapper (`spawn(shell, ["-lc", command], ...)`), not
-  // the real service process. A bare SIGTERM to that one pid leaves the node
-  // process holding the port, and `kill(-pid)` before setsid can signal the
-  // caller's process group. terminateLocalService waits until the group is
-  // actually gone so a retry does not bind against a dying listener.
-  const result = await terminateLocalService(
-    { pid: child.pid, processGroupId: child.pid },
-    { trustedPid: true },
-  );
-  return result.confirmedStopped;
-}
-
-/**
- * Stop the child from a failed post-spawn save, then free its port claims only
- * when that stop is confirmed. An unconfirmed stop quarantines the claims so a
- * concurrent spawn cannot bind the port while the old listener is still alive.
- */
-export async function settleFailedSpawnPortClaims(
-  child: ChildProcess,
-  ports: Array<number | null>,
-): Promise<boolean> {
-  const confirmed = await terminateChildProcess(child);
-  const concretePorts = ports.filter((port): port is number => typeof port === "number");
-  if (!confirmed) {
-    for (const port of concretePorts) quarantineUnconfirmedStopPort(port);
-    lastUnconfirmedSpawnStopForTests = { child, ports: concretePorts };
-    return false;
-  }
-  for (const port of concretePorts) releaseConfirmedStopPort(port);
-  if (
-    lastUnconfirmedSpawnStopForTests
-    && concretePorts.some((port) => lastUnconfirmedSpawnStopForTests!.ports.includes(port))
-  ) {
-    lastUnconfirmedSpawnStopForTests = null;
-  }
-  return true;
-}
-
 async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): Promise<LocalRuntimeServiceStart> {
   const leaseRunId = input.leaseRunId === undefined ? input.runId : input.leaseRunId;
   const startedByRunId = input.startedByRunId === undefined ? input.runId : input.startedByRunId;
@@ -7113,20 +7026,6 @@ async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): P
   };
 
   if (child.pid) {
-    // Make the pid durable before readiness can race ahead of the caller's
-    // own post-spawn save (and so a crash during startup keeps the pid).
-    try {
-      if (failNextPostSpawnRuntimeSaveForTests) {
-        failNextPostSpawnRuntimeSaveForTests = false;
-        throw new Error("post-spawn runtime save failed");
-      }
-      await persistRuntimeServiceRecord(input.db, record);
-    } catch (error) {
-      // The readiness race is abandoned with the save. Swallow its later
-      // rejection so stopping the child does not surface as unhandled.
-      await settleFailedSpawnPortClaims(child, [reservedPort, claimedIdentityPort]);
-      throw error;
-    }
     await writeLocalServiceRegistryRecord({
       version: 1,
       serviceKey,
@@ -7347,15 +7246,7 @@ async function spawnLocalRuntimeService(input: StartLocalRuntimeServiceInput): P
     record.lastUsedAt = new Date().toISOString();
     record.stoppedAt = new Date().toISOString();
     await removeLocalServiceRegistryRecord(record.serviceKey).catch(() => undefined);
-    // Use record.db, not input.db. A deferred start passes its start
-    // transaction as input.db, and this handler runs after that transaction
-    // has committed. postgres.js does not reject a query on a finished
-    // transaction handle. It sends the query on the released pool connection,
-    // which may be inside another caller's transaction, and the await can
-    // stay pending forever, which hung the whole start until the caller timed
-    // out. registerRuntimeService sets record.db to the pool handle before the
-    // transaction commits.
-    if (exposureConfig || child.pid) {
+    if (exposureConfig) {
       await persistRuntimeServiceRecord(record.db, record).catch(() => undefined);
     }
     if (bindCollision && port) {
@@ -7460,21 +7351,6 @@ async function prepareRuntimeProvisioning(
   }
 }
 
-let runtimeServiceAfterSpawnHookForTests:
-  | ((record: RuntimeServiceRecord) => Promise<void>)
-  | null = null;
-
-/**
- * Test-only: run a hook after a local runtime service process is spawned and
- * before the caller's own post-spawn save. Lets tests observe the persisted row
- * in the window where readiness can still win. Pass null to clear.
- */
-export function setRuntimeServiceAfterSpawnHookForTests(
-  hook: ((record: { id: string; providerRef: string | null }) => Promise<void>) | null,
-) {
-  runtimeServiceAfterSpawnHookForTests = hook;
-}
-
 async function startLocalRuntimeService(
   input: StartLocalRuntimeServiceInput,
   options?: { deferReadiness?: boolean },
@@ -7502,9 +7378,6 @@ async function startLocalRuntimeService(
           excludedPorts,
           runtimeServiceId: provisioningRecord?.id ?? input.runtimeServiceId,
         });
-        if (runtimeServiceAfterSpawnHookForTests) {
-          await runtimeServiceAfterSpawnHookForTests(started.record);
-        }
         if (runtimeProvisionCommand) {
           await persistRuntimeServiceRecord(input.db, started.record);
         }

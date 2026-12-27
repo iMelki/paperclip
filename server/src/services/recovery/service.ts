@@ -133,10 +133,6 @@ import {
   workspaceOperations,
 } from "@paperclipai/db";
 import { parseObject, asBoolean, asNumber } from "../../adapters/utils.js";
-import {
-  ACPX_PROVIDER_QUOTA_ERROR_CODE,
-  classifyAcpxProviderQuotaFollowUp,
-} from "./acpx-provider-quota.js";
 import { canContinueRecoveryRunAutomatically } from "../continuation-cause.js";
 import { STRANDED_CONTINUATION_MAX_AGE_MS, STRANDED_KIND, strandedRunCauseIsTemporary, type StrandedHoldRun } from "./stranded-hold-continuation.js";
 import { runningProcesses } from "../../adapters/index.js";
@@ -927,9 +923,6 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
   "budget_exhausted",
   "issue_paused",
   "issue_dependencies_blocked",
-  // A provider session/usage limit is not a continuation failure. Retry and
-  // wake go through the quota clock or, without one, the default quota backoff.
-  ACPX_PROVIDER_QUOTA_ERROR_CODE,
   // This is the fail-closed fallback for exceptions raised before an adapter
   // process starts. Known transient preflight failures use dedicated bounded
   // retry paths instead of generic issue continuation recovery.
@@ -1007,7 +1000,6 @@ const CONFIGURATION_INCOMPLETE_ERROR_RE =
 export type AdapterFailureRecoveryClassification =
   | { kind: "provider_quota"; retryAt: Date; parsedResetTime: boolean }
   | { kind: "configuration_incomplete" }
-  | { kind: "provider_quota_hold" }
   | null;
 
 function readBareZone(match: RegExpMatchArray): string | undefined {
@@ -1132,22 +1124,12 @@ export function classifyAdapterFailureForRecovery(
     latestRun.errorCode !== "adapter_failed" &&
     latestRun.errorCode !== "acpx_turn_failed" &&
     latestRun.errorCode !== "provider_quota" &&
-    latestRun.errorCode !== "configuration_incomplete" &&
-    latestRun.errorCode !== ACPX_PROVIDER_QUOTA_ERROR_CODE
+    latestRun.errorCode !== "configuration_incomplete"
   ) {
     return null;
   }
   const resultJson = parseObject(latestRun.resultJson);
   const failedAt = latestRun.finishedAt ?? latestRun.startedAt ?? latestRun.createdAt ?? null;
-  if (latestRun.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE) {
-    const followUp = classifyAcpxProviderQuotaFollowUp(latestRun, now);
-    if (!followUp.notBefore) return { kind: "provider_quota_hold" };
-    return {
-      kind: "provider_quota",
-      retryAt: followUp.notBefore.getTime() > now.getTime() ? followUp.notBefore : now,
-      parsedResetTime: true,
-    };
-  }
   if (latestRun.errorCode === "acpx_turn_failed") {
     const evidence = [latestRun.error, resultJson.stopReason]
       .filter((value): value is string => typeof value === "string")
@@ -5239,7 +5221,6 @@ export function recoveryService(
     latestRun: NonNullable<LatestIssueRun>,
     classification: NonNullable<AdapterFailureRecoveryClassification>,
   ): NonNullable<LatestIssueRun> {
-    if (classification.kind === "provider_quota_hold") return latestRun;
     const resultJson = parseObject(latestRun.resultJson);
     const providerQuotaMetadata =
       classification.kind === "provider_quota"
@@ -5250,15 +5231,7 @@ export function recoveryService(
             providerQuotaRetryNotBefore: classification.retryAt.toISOString(),
           }
         : { errorFamily: "configuration_incomplete" };
-    // The dedicated ACPX code carries the parsed provider reset (`quotaResetAt`)
-    // that later sweeps read, so it stays on the run. The recovery family is
-    // recorded separately in `errorFamily` and `recoveryClassification`.
-    const errorCode =
-      latestRun.errorCode === ACPX_PROVIDER_QUOTA_ERROR_CODE && classification.kind === "provider_quota"
-        ? ACPX_PROVIDER_QUOTA_ERROR_CODE
-        : isClaudeCodeVersionFailure(latestRun)
-          ? latestRun.errorCode
-          : classification.kind;
+    const errorCode = isClaudeCodeVersionFailure(latestRun) ? latestRun.errorCode : classification.kind;
 
     return {
       ...latestRun,
@@ -5844,10 +5817,7 @@ export function recoveryService(
         executionRecoverySource.agentId === agentId &&
         ["failed", "timed_out", "interrupted", "cancelled"].includes(
           executionRecoverySource.status,
-        ) &&
-        // ACPX provider-quota runs are owned by the quota monitor/hold below,
-        // not by legacy action-outcome reconciliation.
-        executionRecoverySource.errorCode !== ACPX_PROVIDER_QUOTA_ERROR_CODE
+        )
       ) {
         const [source] = await db
           .select(legacyReconciliationRunFields)
@@ -5962,19 +5932,6 @@ export function recoveryService(
         issue.status === "in_review"
           ? participantLatestRunForRecovery
           : latestRun;
-      // Unknown quota alone must not escalate an already-created recovery
-      // issue. Separate org and budget safety checks above remain effective.
-      const quotaFailureRun = providerQuotaMonitorRun ?? (
-        isStrandedIssueRecoveryIssue(issue) && latestRun?.agentId === agentId ? latestRun : null
-      );
-      if (
-        quotaFailureRun &&
-        isUnsuccessfulTerminalIssueRun(quotaFailureRun) &&
-        classifyAdapterFailureForRecovery(quotaFailureRun, recoveryNow)?.kind === "provider_quota_hold"
-      ) {
-        result.skipped += 1;
-        continue;
-      }
       if (
         hasPendingProviderQuotaRecoveryMonitor(
           issue,
@@ -6016,10 +5973,6 @@ export function recoveryService(
           continue;
         }
 
-        if (adapterFailureClassification.kind === "provider_quota_hold") {
-          result.skipped += 1;
-          continue;
-        }
         if (adapterFailureClassification.kind === "provider_quota") {
           const monitored = await scheduleProviderQuotaRecoveryMonitor({
             issue,
@@ -6255,12 +6208,6 @@ export function recoveryService(
                 recoveryNow,
               )
             : null;
-        if (
-          participantAdapterFailureClassification?.kind === "provider_quota_hold"
-        ) {
-          result.skipped += 1;
-          continue;
-        }
         if (
           participantAdapterFailureClassification?.kind === "provider_quota"
         ) {

@@ -132,7 +132,6 @@ import type { Request as ExpressRequest, RequestHandler } from "express";
 import { warnIfUnsupportedNodeVersion } from "@paperclipai/shared/node-version";
 import { and, eq } from "drizzle-orm";
 import {
-  closeAllRegisteredClients,
   createDb,
   ensurePostgresDatabase,
   formatEmbeddedPostgresError,
@@ -146,7 +145,6 @@ import {
   companies,
   companyMemberships,
   instanceUserRoles,
-  effectiveDatabasePoolMax,
   closeLivenessDb,
   closeCheckpointDb,
   closeFileStorageDb,

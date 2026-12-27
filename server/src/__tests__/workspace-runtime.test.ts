@@ -49,20 +49,14 @@ import {
   UnresolvedWorkspaceBaseRefError,
   readUnresolvedWorkspaceBaseRefDiagnostic,
   resetRuntimeServicesForTests,
-  claimRuntimeServiceBindPort,
-  readUnconfirmedSpawnStopForTests,
   resetRuntimeServicePortReservationsForTests,
   MANAGED_RUNTIME_PUBLIC_URL_ENV,
   resolveManagedPaperclipRuntimePublicOrigin,
   resolveRuntimeProvisionCommand,
-  setFailNextPostSpawnRuntimeSaveForTests,
-  setForceUnconfirmedChildStopForTests,
-  settleFailedSpawnPortClaims,
   resolveWorkspaceRuntimeReadinessTimeoutSec,
   resolveShell,
   runWorkspaceJobForControl,
   sanitizeRuntimeServiceBaseEnv,
-  setRuntimeServiceAfterSpawnHookForTests,
   setWorkspaceRuntimeExposureDepsForTests,
   startRuntimeServicesForWorkspaceControl,
   stopRuntimeServicesForExecutionWorkspace,
@@ -6856,7 +6850,7 @@ describeEmbeddedPostgres("workspace runtime service control persistence", () => 
     if (!externalRuntimeControlDatabaseUrl) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-workspace-runtime-control-");
     db = createDb(externalRuntimeControlDatabaseUrl ?? tempDb!.connectionString,
       externalRuntimeControlDatabaseUrl ? { maxConnections: 4 } : undefined);
-  }, 20_000);
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
   afterAll(async () => {
     if (externalRuntimeControlDatabaseUrl) await closeRegisteredClients(externalRuntimeControlDatabaseUrl, { scope: "database" });
@@ -7813,89 +7807,6 @@ describeEmbeddedPostgres("workspace runtime service control persistence", () => 
       await fixture.cleanup();
     }
   }, 60_000);
-
-  it("does not write through the committed start transaction when a deferred start fails its bind check", async () => {
-    const fixture = await createRuntimeFixture();
-    const cleanupRuntimeHome = await createRuntimeHome();
-    const workspace = fixture.workspaces[0]!;
-    const basePort = await findFreePort();
-    const fakeBin = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-runtime-stale-tx-"));
-    const fakeLsof = path.join(fakeBin, "lsof");
-    const previousPath = process.env.PATH;
-    const previousDisableProcOwner = process.env.PAPERCLIP_DISABLE_PROC_PORT_OWNER;
-    await fs.writeFile(fakeLsof, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const ownedPath = `${fakeBin}${path.delimiter}${previousPath ?? ""}`;
-    process.env.PATH = ownedPath;
-    process.env.PAPERCLIP_DISABLE_PROC_PORT_OWNER = "1";
-
-    // The bind check fails only after the start transaction has committed. Any
-    // use of that transaction handle afterwards is recorded and refused, so the
-    // old behavior shows up as a failed assertion instead of a hung write.
-    const usesAfterCommit: string[] = [];
-    const strictDb = new Proxy(db, {
-      get(target, property) {
-        if (property === "transaction") {
-          return (work: (tx: unknown) => Promise<unknown>, ...rest: unknown[]) =>
-            (target.transaction as (...args: unknown[]) => Promise<unknown>).call(
-              target,
-              async (tx: object) => {
-                let committed = false;
-                const guardedTx = new Proxy(tx, {
-                  get(txTarget, txProperty) {
-                    if (committed) {
-                      usesAfterCommit.push(String(txProperty));
-                      throw new Error(`start transaction used after commit: ${String(txProperty)}`);
-                    }
-                    const value = Reflect.get(txTarget, txProperty, txTarget);
-                    return typeof value === "function" ? value.bind(txTarget) : value;
-                  },
-                });
-                try {
-                  return await work(guardedTx);
-                } finally {
-                  committed = true;
-                }
-              },
-              ...rest,
-            );
-        }
-        const value = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    }) as typeof db;
-
-    try {
-      await expect(startRuntimeServicesForWorkspaceControl({
-        db: strictDb,
-        actor: fixture.actor,
-        issue: null,
-        workspace: fixture.realizedWorkspace(workspace),
-        executionWorkspaceId: workspace.id,
-        config: fixedPortRuntimeConfig(basePort),
-        adapterEnv: {},
-      })).rejects.toMatchObject({
-        status: 409,
-        details: { code: "workspace_runtime_port_allocation_exhausted", port: basePort },
-      });
-      expect(usesAfterCommit).toEqual([]);
-      const persisted = await db
-        .select()
-        .from(workspaceRuntimeServices)
-        .where(eq(workspaceRuntimeServices.executionWorkspaceId, workspace.id));
-      expect(persisted.map((row) => row.status)).not.toContain("starting");
-    } finally {
-      restoreEnvKeyIfUnchanged("PATH", previousPath, ownedPath);
-      restoreEnvKeyIfUnchanged("PAPERCLIP_DISABLE_PROC_PORT_OWNER", previousDisableProcOwner, "1");
-      await stopRuntimeServicesForExecutionWorkspace({
-        db,
-        executionWorkspaceId: workspace.id,
-        workspaceCwd: workspace.cwd,
-      }).catch(() => undefined);
-      await fs.rm(fakeBin, { recursive: true, force: true });
-      await cleanupRuntimeHome();
-      await fixture.cleanup();
-    }
-  }, 20_000);
 
   it("fails the bounded port range inside one inspection budget when every lsof call times out", async () => {
     const fixture = await createRuntimeFixture();
@@ -8885,240 +8796,6 @@ describeEmbeddedPostgres("workspace runtime startup reconciliation", () => {
       await fs.rm(workspaceRoot, { recursive: true, force: true });
     }
   }, 20_000);
-
-  it("persists the spawned pid before the post-spawn save when runtime provisioning ran", async () => {
-    const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-runtime-pid-durable-"));
-    const paperclipHome = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-runtime-pid-home-"));
-    const previousPaperclipHome = process.env.PAPERCLIP_HOME;
-    const previousPaperclipInstanceId = process.env.PAPERCLIP_INSTANCE_ID;
-    const instanceId = `runtime-pid-durable-${randomUUID()}`;
-    process.env.PAPERCLIP_HOME = paperclipHome;
-    process.env.PAPERCLIP_INSTANCE_ID = instanceId;
-    const serviceScriptPath = path.join(workspaceRoot, "runtime-service.cjs");
-    await fs.writeFile(
-      serviceScriptPath,
-      "require('node:http').createServer((_req,res)=>res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');",
-      "utf8",
-    );
-    const command = `${shellQuotePath(process.execPath)} ${shellQuotePath(serviceScriptPath)}`;
-    const provisionCommand = `${shellQuotePath(process.execPath)} -e ""`;
-
-    const companyId = randomUUID();
-    const agentId = randomUUID();
-    const runId = randomUUID();
-
-    await db.insert(companies).values({
-      id: companyId,
-      name: "Paperclip",
-      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
-      requireBoardApprovalForNewAgents: false,
-    });
-    await db.insert(agents).values({
-      id: agentId,
-      companyId,
-      name: "Codex Coder",
-      role: "engineer",
-      status: "active",
-      adapterType: "codex_local",
-      adapterConfig: {},
-      runtimeConfig: {},
-      permissions: {},
-    });
-    await db.insert(heartbeatRuns).values({
-      id: runId,
-      companyId,
-      agentId,
-      invocationSource: "manual",
-      status: "running",
-      startedAt: new Date(),
-      updatedAt: new Date(),
-    });
-
-    const workspace = {
-      ...buildWorkspace(workspaceRoot),
-      projectId: null,
-      workspaceId: null,
-    };
-    leasedRunIds.add(runId);
-
-    // Deterministic version of the startup race: pause after the process is
-    // spawned (and readiness has started) but before the caller's own save, and
-    // read what is durable in the database at that moment.
-    const observed: Array<{ status: string | null; providerRef: string | null; pid: string | null }> = [];
-    setRuntimeServiceAfterSpawnHookForTests(async (record) => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      const row = await db
-        .select()
-        .from(workspaceRuntimeServices)
-        .where(eq(workspaceRuntimeServices.id, record.id))
-        .then((rows) => rows[0] ?? null);
-      observed.push({
-        status: row?.status ?? null,
-        providerRef: row?.providerRef ?? null,
-        pid: record.providerRef,
-      });
-    });
-
-    try {
-      const services = await ensureRuntimeServicesForRun({
-        db,
-        runId,
-        agent: { id: agentId, name: "Codex Coder", companyId },
-        issue: null,
-        workspace,
-        config: {
-          runtimeProvisionCommand: provisionCommand,
-          workspaceRuntime: {
-            services: [
-              {
-                name: "web",
-                command,
-                port: { type: "auto" },
-                readiness: {
-                  type: "http",
-                  urlTemplate: "http://127.0.0.1:{{port}}",
-                  timeoutSec: 10,
-                  intervalMs: 50,
-                },
-                lifecycle: "shared",
-                reuseScope: "agent",
-                stopPolicy: { type: "manual" },
-              },
-            ],
-          },
-        },
-        adapterEnv: {},
-      });
-
-      expect(services).toHaveLength(1);
-      expect(observed).toHaveLength(1);
-      expect(observed[0]!.pid).toMatch(/^\d+$/);
-      expect(observed[0]!.status).toMatch(/^(starting|running)$/);
-      expect(observed[0]!.providerRef).toBe(observed[0]!.pid);
-
-      const persisted = await db
-        .select()
-        .from(workspaceRuntimeServices)
-        .where(eq(workspaceRuntimeServices.id, services[0]!.id))
-        .then((rows) => rows[0] ?? null);
-      expect(persisted?.status).toBe("running");
-      expect(persisted?.providerRef).toBe(observed[0]!.pid);
-    } finally {
-      setRuntimeServiceAfterSpawnHookForTests(null);
-      await releaseRuntimeServicesForRun(runId);
-      leasedRunIds.delete(runId);
-      await resetRuntimeServicesForTests();
-      await fs.rm(paperclipHome, { recursive: true, force: true });
-      restoreEnvKeyIfUnchanged("PAPERCLIP_HOME", previousPaperclipHome, paperclipHome);
-      restoreEnvKeyIfUnchanged("PAPERCLIP_INSTANCE_ID", previousPaperclipInstanceId, instanceId);
-    }
-  }, 30_000);
-
-  it("keeps the port claim quarantined when a failed post-spawn save cannot confirm the child stopped", async () => {
-    const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-runtime-unconfirmed-stop-"));
-    const paperclipHome = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-runtime-unconfirmed-home-"));
-    const previousPaperclipHome = process.env.PAPERCLIP_HOME;
-    const previousPaperclipInstanceId = process.env.PAPERCLIP_INSTANCE_ID;
-    const instanceId = `runtime-unconfirmed-stop-${randomUUID()}`;
-    process.env.PAPERCLIP_HOME = paperclipHome;
-    process.env.PAPERCLIP_INSTANCE_ID = instanceId;
-    const serviceScriptPath = path.join(workspaceRoot, "runtime-service.cjs");
-    await fs.writeFile(
-      serviceScriptPath,
-      "require('node:http').createServer((_req,res)=>res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');",
-      "utf8",
-    );
-    const command = `${shellQuotePath(process.execPath)} ${shellQuotePath(serviceScriptPath)}`;
-
-    const companyId = randomUUID();
-    const agentId = randomUUID();
-    const runId = randomUUID();
-    await db.insert(companies).values({
-      id: companyId,
-      name: "Paperclip",
-      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
-      requireBoardApprovalForNewAgents: false,
-    });
-    await db.insert(agents).values({
-      id: agentId,
-      companyId,
-      name: "Codex Coder",
-      role: "engineer",
-      status: "active",
-      adapterType: "codex_local",
-      adapterConfig: {},
-      runtimeConfig: {},
-      permissions: {},
-    });
-    await db.insert(heartbeatRuns).values({
-      id: runId,
-      companyId,
-      agentId,
-      invocationSource: "manual",
-      status: "running",
-      startedAt: new Date(),
-      updatedAt: new Date(),
-    });
-    leasedRunIds.add(runId);
-    setFailNextPostSpawnRuntimeSaveForTests(true);
-    setForceUnconfirmedChildStopForTests(true);
-
-    try {
-      await expect(ensureRuntimeServicesForRun({
-        db,
-        runId,
-        agent: { id: agentId, name: "Codex Coder", companyId },
-        issue: null,
-        workspace: { ...buildWorkspace(workspaceRoot), projectId: null, workspaceId: null },
-        config: {
-          workspaceRuntime: {
-            services: [{
-              name: "web",
-              command,
-              port: { type: "auto" },
-              readiness: {
-                type: "http",
-                urlTemplate: "http://127.0.0.1:{{port}}",
-                timeoutSec: 5,
-                intervalMs: 50,
-              },
-              lifecycle: "shared",
-              reuseScope: "agent",
-              stopPolicy: { type: "manual" },
-            }],
-          },
-        },
-        adapterEnv: {},
-      })).rejects.toThrow(/post-spawn runtime save failed/);
-
-      const pending = readUnconfirmedSpawnStopForTests();
-      expect(pending?.ports.length).toBeGreaterThan(0);
-      const port = pending!.ports[0]!;
-      expect(claimRuntimeServiceBindPort(port, null)).toBe(false);
-
-      setForceUnconfirmedChildStopForTests(false);
-      await expect(settleFailedSpawnPortClaims(pending!.child, pending!.ports)).resolves.toBe(true);
-      expect(claimRuntimeServiceBindPort(port, null)).toBe(true);
-    } finally {
-      setFailNextPostSpawnRuntimeSaveForTests(false);
-      setForceUnconfirmedChildStopForTests(false);
-      const pending = readUnconfirmedSpawnStopForTests();
-      if (pending?.child.pid) {
-        try {
-          process.kill(pending.child.pid, "SIGKILL");
-        } catch {
-          // The confirmed stop already reaped the child.
-        }
-      }
-      await releaseRuntimeServicesForRun(runId).catch(() => undefined);
-      leasedRunIds.delete(runId);
-      await resetRuntimeServicesForTests();
-      await fs.rm(paperclipHome, { recursive: true, force: true });
-      await fs.rm(workspaceRoot, { recursive: true, force: true });
-      restoreEnvKeyIfUnchanged("PAPERCLIP_HOME", previousPaperclipHome, paperclipHome);
-      restoreEnvKeyIfUnchanged("PAPERCLIP_INSTANCE_ID", previousPaperclipInstanceId, instanceId);
-    }
-  }, 30_000);
 
   it("does not reuse a stopped auto-port service port while another process owns it", async () => {
     const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-runtime-unhealthy-adopt-"));
