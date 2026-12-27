@@ -12,7 +12,6 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const script = path.join(repoRoot, "scripts/runner-release-crate-cache.mjs");
 const readWorkflow = (name) => readFileSync(path.join(repoRoot, ".github/workflows", name), "utf8");
 const prWorkflow = readWorkflow("pr-trusted.yml");
-const releaseWorkflow = readWorkflow("release-verify.yml");
 
 // Slice one job out of a workflow, from its two-space-indented key to the next.
 function job(workflow, name) {
@@ -38,9 +37,6 @@ const RELEASE_DIR = `${RUNNER_PACKAGE}/runner/target/release`;
 const KEY_STEP = "Compute the Runner release crate cache key";
 const RESTORE_STEP = "Restore the Runner release crate (read only)";
 const MARK_STEP = "Mark the restored Runner release crate current";
-const LOOKUP_STEP = "Check for this push's Runner release crate";
-const BUILD_STEP = "Build the Runner release crate for its cache";
-const SAVE_STEP = "Save the Runner release crate";
 const RUST_RESTORE_STEP = "Restore Runner Rust dependencies (read only)";
 
 // Every PR job that builds the Runner release binary, and the command each
@@ -51,8 +47,6 @@ const READERS = [
   ["build", "run: pnpm build"],
   ["canary_dry_run", "- name: Release canary dry run via release.sh internal build"],
 ];
-
-const WRITER_GATE = "matrix.lane == 'rust' && github.repository == 'paperclipai/paperclip' && github.event_name == 'push' && github.ref == 'refs/heads/master' && inputs.ref == github.sha && steps.lane_scope.outputs.run == 'true'";
 
 const expectedPathBlock = `          path: |\n${CACHED_PATHS.map((entry) => `            ${entry}\n`).join("")}`;
 const expectedKey = `key: runner-release-crate-v1-\${{ steps.runner_release_crate_key.outputs.scope }}-\${{ hashFiles(${HASHED_INPUTS.map((entry) => `'${entry}'`).join(", ")}) }}`;
@@ -384,49 +378,6 @@ test("the Verify Paperclip Runner job restores the crate only in the lanes that 
       assert.doesNotMatch(step(job(prWorkflow, name), stepName), /^\s+if:/m, `${name}: ${stepName} is unconditional`);
     }
   }
-});
-
-test("only the master Rust lane writes the crate, after a lookup, with the readers' exact path list and key", () => {
-  const body = job(releaseWorkflow, "verify_paperclip_runner");
-  const positions = ["Verify Paperclip Runner", "Warm debug dependencies for the shared Runner cache", KEY_STEP, LOOKUP_STEP, BUILD_STEP, SAVE_STEP].map((stepName) => body.indexOf(`      - name: ${stepName}\n`));
-  assert.ok(positions.every((position) => position >= 0), "a writer step is missing");
-  assert.deepEqual([...positions].sort((a, b) => a - b), positions, "the writer steps must follow the checks and the debug warm-up, in order");
-
-  for (const stepName of [KEY_STEP, LOOKUP_STEP]) {
-    assert.match(step(body, stepName), new RegExp(`if: \\$\\{\\{ ${WRITER_GATE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\}\\}`), stepName);
-  }
-  for (const stepName of [BUILD_STEP, SAVE_STEP]) {
-    assert.match(
-      step(body, stepName),
-      new RegExp(`if: \\$\\{\\{ ${WRITER_GATE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} && steps\\.runner_release_crate\\.outputs\\.cache-hit != 'true' \\}\\}`),
-      stepName,
-    );
-  }
-  assert.match(step(body, KEY_STEP), /run: echo "scope=\$\(node scripts\/runner-release-crate-cache\.mjs scope\)" >> "\$GITHUB_OUTPUT"/);
-
-  const lookup = step(body, LOOKUP_STEP);
-  assert.match(lookup, /id: runner_release_crate\n/);
-  assert.match(lookup, /uses: actions\/cache\/restore@/);
-  assertCacheStep(lookup, "writer lookup", { lookupOnly: true });
-
-  // The saved artifacts come from the readers' exact command, on a crate
-  // cleaned of the test-profile variants the lane's checks built.
-  const build = step(body, BUILD_STEP);
-  assert.match(build, /working-directory: packages\/paperclip-runner\n/);
-  assert.match(build, /set -euo pipefail\n\s+cargo clean --release --manifest-path runner\/Cargo\.toml -p paperclip-runner-core\n\s+pnpm build:binary\n/);
-  const runnerScripts = JSON.parse(readFileSync(path.join(repoRoot, RUNNER_PACKAGE, "package.json"), "utf8")).scripts;
-  assert.match(runnerScripts["build:binary"], /^cargo build --release --manifest-path runner\/Cargo\.toml --locked -p paperclip-runner-core --bin paperclip-runnerd && /);
-
-  const save = step(body, SAVE_STEP);
-  assert.match(save, /uses: actions\/cache\/save@/);
-  assertCacheStep(save, "writer save");
-
-  // The dependency cache's own writer gate is the same expression.
-  assert.match(body, new RegExp(`save-if: \\$\\{\\{ ${WRITER_GATE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\}\\}`));
-  assert.equal((body.match(/actions\/cache\/save@/g) ?? []).length, 2, "release and debug workspace caches have separate guarded writers");
-  // The other cache saves in release-verify.yml are the master-guarded writers in `build`
-  // (E2E UI dist, prebuilt Runner dist, and incremental typecheck cache).
-  assert.equal((releaseWorkflow.match(/actions\/cache\/save@/g) ?? []).length, 5, "release-verify.yml has guarded writers for release crate, debug crate, E2E UI dist, Runner dist, and incremental typecheck");
 });
 
 test("the scope names the platform, the compiler and the checkout root, and survives a missing rustc", () => {

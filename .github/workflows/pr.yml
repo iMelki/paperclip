@@ -170,13 +170,19 @@ jobs:
           test "$passed" -ge 1
 
       - name: Test general-server shard partition
-        run: node --test ./scripts/__tests__/run-vitest-stable-shard.test.mjs
+        run: >-
+          node --test ./scripts/__tests__/run-vitest-stable-shard.test.mjs
+          ./scripts/__tests__/run-vitest-stable-shard.fork.test.mjs
 
       - name: Test e2e shard partition
-        run: node --test ./scripts/__tests__/e2e-shard.test.mjs
+        run: >-
+          node --test ./scripts/__tests__/e2e-shard.test.mjs
+          ./scripts/__tests__/e2e-shard.fork.test.mjs
 
       - name: Test release verify workflow wiring
-        run: node --test ./scripts/__tests__/release-verify-workflow.test.mjs
+        run: >-
+          node --test ./scripts/__tests__/release-verify-workflow.test.mjs
+          ./scripts/__tests__/release-verify-workflow.fork.test.mjs
 
       - name: Test standalone package build concurrency
         run: node --test ./scripts/__tests__/build-standalone-concurrency.test.mjs

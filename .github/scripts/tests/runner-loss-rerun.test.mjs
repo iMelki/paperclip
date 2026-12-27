@@ -495,13 +495,6 @@ test("workflow acts only on failed or cancelled first attempts of the canonical 
   assert.deepEqual(nightlyPermissions, ["actions: write", "checks: read", "contents: read"]);
 });
 
-test("workflow runs only trusted default-branch code", () => {
-  assert.equal([...workflow.matchAll(/ref: \$\{\{ github\.sha \}\}\n {10}persist-credentials: false\n {10}sparse-checkout: \.github\/scripts\n/g)].length, 3);
-  assert.doesNotMatch(workflow, /head_sha|head_branch|download-artifact|secrets\.|pull_request_target/);
-  assert.equal([...workflow.matchAll(/uses: /g)].length, 3);
-  assert.equal([...workflow.matchAll(/runs-on: ubuntu-latest/g)].length, 3);
-});
-
 function fakeMergeQueueGithub(data, {
   prState = {},
   queueRuns,

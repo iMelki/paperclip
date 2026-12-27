@@ -21,7 +21,9 @@ test('retention preserves public archives and runs the normal plugin prepack wit
     const pluginManifest = json('packages/plugins/sandbox-providers/daytona/package.json', originalPlugin);
     put('packages/plugins/sandbox-providers/daytona/dist/index.js', 'export const retained = true;\n');
     json('packages/plugins/sdk/package.json', { name: '@paperclipai/plugin-sdk', version: '0.3.1' });
-    put('scripts/generate-plugin-package-json.mjs', readFileSync(new URL('../generate-plugin-package-json.mjs', import.meta.url)));
+    for (const script of ['generate-plugin-package-json.mjs', 'prepare-package-for-publish.mjs', 'restore-package-after-publish.mjs']) {
+      put(`scripts/${script}`, readFileSync(new URL(`../${script}`, import.meta.url)));
+    }
     json('packages/paperclip-runner/package.json', { name: '@paperclipai/paperclip-runner', version: '0.0.0', private: true, files: ['dist'] });
     put('packages/paperclip-runner/dist/cli/eval-session.js', 'export const evaluation = true;\n');
     const publicArchives = ['@paperclipai/server', 'paperclipai', '@paperclipai/plugin-sdk'].map((name, i) => ({ name, file: put(`public-${i}.tgz`, `unchanged archive ${name}`) }));

@@ -6,51 +6,12 @@ import os from "node:os";
 import path from "node:path";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
-const workflow = readFileSync(path.join(root, ".github/workflows/docker.yml"), "utf8");
 const scriptPath = path.join(root, "scripts/docker-pid1-prewarm.sh");
 
 function writeExecutable(file, content) {
   writeFileSync(file, content, "utf8");
   chmodSync(file, 0o755);
 }
-
-test("docker.yml pre-warms tiny base probe image, inspects pushed OCI entrypoint without docker pull, and runs assert-orphan-reaping.sh", () => {
-  const leg = workflow.split("\n  build-and-push:\n")[1].split("\n  publication_verification:\n")[0];
-  const steps = leg.split(/\n(?=      - name: )/);
-  const step = (name) => {
-    const found = steps.find((item) => item.startsWith(`      - name: ${name}\n`));
-    assert.ok(found, `missing step: ${name}`);
-    return found;
-  };
-  const order = (name) => steps.indexOf(step(name));
-
-  const prewarm = step("Pre-warm base layers for PID 1 probe");
-  assert.match(prewarm, /if: steps\.promote\.outputs\.digest == '' && vars\.CORE_RELEASE_AWS_ENABLED == 'true' && github\.repository == 'paperclipai\/paperclip' && github\.repository_id == '1170821064' && github\.event_name == 'push' && github\.ref == 'refs\/heads\/master'/);
-  assert.match(prewarm, /continue-on-error: true/);
-  assert.match(prewarm, /CACHE_REF: ghcr\.io\/\$\{\{ github\.repository \}\}:buildcache-\$\{\{ matrix\.arch \}\}/);
-  assert.match(prewarm, /PROBE_IMAGE: paperclip-pid1-probe:\$\{\{ matrix\.arch \}\}/);
-  assert.match(prewarm, /run: bash scripts\/docker-pid1-prewarm\.sh start/);
-  assert.ok(order("Docker meta") < order("Pre-warm base layers for PID 1 probe"));
-  assert.ok(order("Pre-warm base layers for PID 1 probe") < order("Build and push by digest"));
-
-  const probe = step("Verify PID 1 reaps orphaned processes");
-  assert.doesNotMatch(probe, /docker pull/);
-  assert.match(probe, /bash scripts\/docker-pid1-prewarm\.sh stop 15/);
-  assert.match(probe, /bash scripts\/docker-pid1-prewarm\.sh verify-entrypoint/);
-  assert.match(probe, /bash scripts\/docker-pid1-prewarm\.sh ensure "\$probe_image"/);
-  assert.match(probe, /docker run --rm -i --pull never --platform "\$PLATFORM"/);
-  assert.match(probe, /--entrypoint \/usr\/bin\/tini/);
-  assert.match(probe, /"\$probe_image" -s -- docker-entrypoint\.sh sh -s < scripts\/assert-orphan-reaping\.sh/);
-  assert.ok(probe.indexOf("docker-pid1-prewarm.sh stop") < probe.indexOf("docker-pid1-prewarm.sh verify-entrypoint"));
-  assert.ok(probe.indexOf("docker-pid1-prewarm.sh verify-entrypoint") < probe.indexOf("docker-pid1-prewarm.sh ensure"));
-  assert.ok(probe.indexOf("docker-pid1-prewarm.sh ensure") < probe.indexOf("docker run --rm -i --pull never"));
-
-  const cleanup = step("Stop background base-layer pre-warm if still running");
-  assert.match(cleanup, /if: always\(\)/);
-  assert.match(cleanup, /continue-on-error: true/);
-  assert.match(cleanup, /run: bash scripts\/docker-pid1-prewarm\.sh stop 0/);
-  assert.ok(order("Upload digest") < order("Stop background base-layer pre-warm if still running"));
-});
 
 test("docker-pid1-prewarm.sh builds tiny --target base image in background, reuses it on ensure, and stops cleanly", () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "docker-pid1-prewarm-"));

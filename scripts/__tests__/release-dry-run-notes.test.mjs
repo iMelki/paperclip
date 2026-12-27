@@ -65,6 +65,7 @@ require_channel_tag_absent_at_head() {
   echo "[fixture] require_channel_tag_absent_at_head $1"
 }
 require_on_master_branch() { :; }
+require_canary_source_branch() { :; }
 require_clean_worktree() { :; }
 require_runner_lockfile_current() {
   if [ "\${FAKE_RUNNER_LOCKFILE_BEHIND:-}" = "1" ]; then

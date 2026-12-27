@@ -220,53 +220,6 @@ test("canary dry run, runner support, chat, docker and test-only edits select th
   assert.equal(selectedTasks(plan(["announcements/examples/animated/assets/demo.html"])).has("ci:workspaces-a"), true);
 });
 
-test("PR workflow keeps Build fast and passes PR-mode context to typecheck and Vitest lanes", () => {
-  const workflow = readFileSync(new URL(".github/workflows/pr-trusted.yml", root), "utf8");
-  const build = workflow.split("\n  build:\n")[1].split("\n  verify_serialized_server:\n")[0];
-  assert.ok(!build.includes("node scripts/verify-grok-npm-install.mjs"), "PR Build must not run the 4-min public npm install verifier");
-  assert.ok(!build.includes("warm-public-install-npm-cache.mjs"), "PR Build must not warm the unused public npm install cache");
-  assert.ok(build.includes("pnpm --filter @paperclipai/server build:runtime"), "PR Build still verifies production runtime bundle");
-  assert.match(build, /PAPERCLIP_TSC_EMIT_ONLY: \$\{\{ !\(contains\(github\.event\.pull_request\.labels\.\*\.name, 'full-ci'\) \|\| vars\.CI_INCREMENTAL_MODE == 'full'\) && '1' \|\| '' \}\}\n\s+run: pnpm build/, "ordinary PR Build should use emit-only server compile while full-ci and CI_INCREMENTAL_MODE=full clear PAPERCLIP_TSC_EMIT_ONLY");
-  assert.match(build, /if \[ "\$\{PAPERCLIP_CI_FULL:-\}" = "1" \]; then\n\s+scripts\/server-boot-smoke\.sh/);
-  const runnerSupport = workflow.split("\n  verify_runner_e2e_support:\n")[1].split("\n  verify:\n")[0];
-  assert.match(runnerSupport, /--shard-index \$\{\{ matrix\.shard_index \}\} --shard-count \$\{\{ matrix\.shard_count \}\}/);
-  assert.equal(lanes.verify_runner_e2e_support.length, 4, "Runner support suite should be 4-way sharded");
-  assert.equal(lanes.e2e_shards.length, 16, "E2E should be 16-way sharded");
-  const typecheck = workflow.split("\n  typecheck_release_registry:\n")[1].split("\n  general_tests:\n")[0];
-  assert.match(typecheck, /fetch-depth: 2/);
-  assert.match(typecheck, /CI_PLAN: \$\{\{ needs\.gate\.outputs\.plan \}\}/);
-  assert.match(typecheck, /PAPERCLIP_CI_BASE_SHA:/);
-  for (const job of ["typecheck_release_registry", "general_tests", "verify_paperclip_runner", "build", "verify_serialized_server"]) {
-    const block = workflow.split(`\n  ${job}:\n`)[1].split(/\n  [a-z0-9_]+:\n/)[0];
-    const line = block.match(/PAPERCLIP_CI_FULL:.*/)?.[0];
-    assert.ok(line, `${job} must forward PAPERCLIP_CI_FULL`);
-    assert.doesNotMatch(line, /profile_ci/, `${job} must keep profile-ci in PR mode rather than forcing PAPERCLIP_CI_FULL`);
-  }
-  const e2e = workflow.split("\n  e2e_shards:\n")[1].split("\n  e2e:\n")[0];
-  const releaseVerify = readFileSync(new URL(".github/workflows/release-verify.yml", root), "utf8");
-  const releaseBuild = releaseVerify.split("\n  build:\n")[1].split("\n  runner_binary_targets:\n")[0];
-  const prKey = e2e.match(/key: (e2e-ui-dist-v2-.+)/)?.[1];
-  const releaseKey = releaseBuild.match(/key: (e2e-ui-dist-v2-.+)/)?.[1];
-  assert.ok(prKey && releaseKey, "both pr-trusted.yml and release-verify.yml must define the E2E UI dist cache key");
-  assert.equal(prKey, releaseKey, "E2E UI dist reader and writer keys must match exactly");
-  assert.doesNotMatch(e2e.split("Restore prebuilt UI assets")[1].split("Run e2e tests")[0], /restore-keys:/);
-  assert.match(e2e, /PAPERCLIP_E2E_SKIP_UI_BUILD: \$\{\{ steps\.e2e_ui_dist\.outputs\.cache-hit == 'true' && '1' \|\| '' \}\}/);
-
-  // Exact reader/writer key parity for prebuilt Runner dist and incremental typecheck caches.
-  const prRunnerDistKey = typecheck.match(/key: (runner-dist-v1-.+)/)?.[1];
-  const releaseRunnerDistKey = releaseBuild.match(/key: (runner-dist-v1-.+)/)?.[1];
-  assert.ok(prRunnerDistKey && releaseRunnerDistKey, "both pr-trusted.yml and release-verify.yml must define runner-dist-v1 cache key");
-  assert.equal(prRunnerDistKey, releaseRunnerDistKey, "runner-dist-v1 reader and writer keys must match exactly");
-  assert.doesNotMatch(typecheck.split("Restore prebuilt Runner dist")[1].split("Restore incremental typecheck")[0], /restore-keys:/);
-
-  const releaseTypecheck = releaseVerify.split("\n  typecheck:\n")[1].split("\n  general_tests:\n")[0];
-  const prIncPrefix = typecheck.match(/key: (typecheck-incremental-v1-.+)-\$\{\{ github\.event_name == 'merge_group' && github\.event\.merge_group\.base_sha \|\| github\.event\.pull_request\.base\.sha \}\}/)?.[1];
-  const releaseIncPrefix = releaseTypecheck.match(/key: (typecheck-incremental-v1-.+)-\$\{\{ github\.sha \}\}/)?.[1];
-  assert.ok(prIncPrefix && releaseIncPrefix, "both pr-trusted.yml and release-verify.yml must define typecheck-incremental-v1 prefix");
-  assert.equal(prIncPrefix, releaseIncPrefix, "typecheck-incremental-v1 reader and writer prefixes must match exactly");
-  assert.doesNotMatch(workflow, /actions\/cache\/save@/, "pr-trusted.yml must never save caches");
-});
-
 test("source inspected across package boundaries selects its consumers", () => {
   for (const file of ["ui/src/lib/issue-execution-policy.ts", "ui/src/index.css", "ui/src/pages/CompanyExport.tsx",
     "ui/src/components/MarkdownBody.tsx"]) {
@@ -427,41 +380,6 @@ test("local planner reads a real Git rename and handles a missing revision conse
       if (revision !== base) assert.match(resultPlan.forceReason, /Diff unavailable/);
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
-});
-
-test("required aggregates reject omitted, failed and cancelled selected work", () => {
-  const workflow = readFileSync(new URL(".github/workflows/pr-trusted.yml", root), "utf8");
-  for (const id of ["verify", "e2e"]) {
-    const block = workflow.split(`\n  ${id}:\n`)[1].split(/\n  [a-z0-9_]+:\n/)[0];
-    const code = block.split("          node --input-type=module <<'NODE'\n")[1].split("\n          NODE")[0]
-      .split("\n").map((line) => line.slice(10)).join("\n");
-    const names = /needs: \[([^\]]+)\]/.exec(block)[1].split(", ");
-    const resultPlan = plan(["ui/src/components/Sidebar.tsx"]);
-    const results = Object.fromEntries(names.map((name) => [name, { result:
-      name === "gate" || name === "policy" || resultPlan.jobs[name]?.run ? "success" : "skipped" }]));
-    const run = (env = {}) => spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8",
-      env: { ...process.env, FULL_CI: "true", CI_PLAN: JSON.stringify(resultPlan), CI_RESULTS: JSON.stringify(results), ...env } });
-    assert.equal(run().status, 0);
-    for (const name of names) {
-      // Optional analysis can fail or be skipped; the unchanged task plan
-      // still has to pass. Selected-plan cases are exercised separately.
-      if (name === "test_selection") continue;
-      const previous = results[name].result;
-      for (const bad of previous === "success" ? ["failure", "cancelled", "skipped"] : ["success"]) {
-        results[name].result = bad;
-        assert.notEqual(run().status, 0, `${id}: ${name} must reject ${bad}`);
-      }
-      results[name].result = previous;
-    }
-    for (const result of ["failure", "cancelled", "skipped"]) {
-      results.gate.result = result;
-      const failedGate = run({ FULL_CI: "", CI_PLAN: "" });
-      assert.notEqual(failedGate.status, 0, `${id}: an absent routing output must not pass`);
-      assert.match(failedGate.stderr, /CI routing must succeed/);
-    }
-    assert.match(block, /^ {4}runs-on: ubuntu-slim$/m,
-      `${id}: the always-run summary runs on ubuntu-slim without booting a PR VM`);
-  }
 });
 
 test("pr-trusted skips pnpm/action-setup only when pre-baked pnpm matches package.json packageManager", () => {

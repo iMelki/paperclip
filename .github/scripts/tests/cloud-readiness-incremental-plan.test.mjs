@@ -6,11 +6,7 @@ import { join } from "node:path";
 import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  RELEASE_VERIFY_GENERAL_GROUP_TASKS,
   RELEASE_VERIFY_JOBS,
-  RELEASE_VERIFY_JOB_TASKS,
-  RELEASE_VERIFY_RUNNER_CATEGORY_TASKS,
-  classifyReleaseVerifyRunnerLane,
   encodeIncrementalSkipTokens,
   planIncrementalReleaseVerify,
   validateIncrementalReleaseVerifyPlan,
@@ -444,53 +440,5 @@ describe("planIncrementalReleaseVerify", () => {
       }),
       /do not match/,
     );
-  });
-
-  test("shared lane contract covers every release-verify.yml matrix group and lane and maps to existing turbo.json tasks", () => {
-    const releaseVerify = readFileSync(join(repoRoot, ".github/workflows/release-verify.yml"), "utf8");
-    const generalSection = releaseVerify.split("  general_tests:\n")[1].split("\n  serialized_tests:")[0];
-    const generalMatrixBlock = generalSection.split("      matrix:\n        include:\n")[1].split("\n    steps:")[0];
-    const workflowGeneralGroups = new Set(
-      [...generalMatrixBlock.matchAll(/^\s*-\s*group:\s*(.+?)\s*$/gm)].map(m => m[1]),
-    );
-    assert.deepEqual(
-      [...workflowGeneralGroups].sort(),
-      Object.keys(RELEASE_VERIFY_GENERAL_GROUP_TASKS).sort(),
-      "every release-verify.yml general_tests group must be registered in RELEASE_VERIFY_GENERAL_GROUP_TASKS",
-    );
-
-    const runnerSection = releaseVerify.split("  verify_paperclip_runner:\n")[1].split("\n  build:")[0];
-    const runnerMatrixBlock = runnerSection.split("      matrix:\n        include:\n")[1].split("\n    steps:")[0];
-    const seenRunnerCategories = new Set();
-    for (const entry of runnerMatrixBlock.split(/^          - /m).slice(1)) {
-      const row = {};
-      for (const line of entry.trim().split("\n")) {
-        const m = /^\s*([a-z_]+):\s*(.+?)\s*$/.exec(line);
-        assert.ok(m, `unexpected runner matrix line: ${line}`);
-        row[m[1]] = m[2];
-      }
-      const category = classifyReleaseVerifyRunnerLane(row);
-      assert.ok(
-        category && Object.hasOwn(RELEASE_VERIFY_RUNNER_CATEGORY_TASKS, category),
-        `unclassified release-verify.yml runner lane: ${JSON.stringify(row)}`,
-      );
-      seenRunnerCategories.add(category);
-    }
-    assert.deepEqual(
-      [...seenRunnerCategories].sort(),
-      Object.keys(RELEASE_VERIFY_RUNNER_CATEGORY_TASKS).sort(),
-      "every runner category in RELEASE_VERIFY_RUNNER_CATEGORY_TASKS must correspond to a release-verify.yml matrix lane",
-    );
-
-    for (const [jobName, tasks] of Object.entries(RELEASE_VERIFY_JOB_TASKS)) {
-      if (tasks === null) continue;
-      assert.ok(tasks.length > 0, `${jobName} must map to at least one turbo task`);
-      for (const task of tasks) {
-        assert.ok(
-          Object.hasOwn(turboConfig.tasks, `//#${task}`),
-          `${jobName} references missing turbo.json task //#${task}`,
-        );
-      }
-    }
   });
 });

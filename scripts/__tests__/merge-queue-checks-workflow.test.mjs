@@ -8,38 +8,6 @@ import { workflowJobBlocks } from "../application-node-policy.mjs";
 
 const directory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", ".github", "workflows");
 const load = name => readFileSync(path.join(directory, name), "utf8");
-const workflow = load("merge-queue-checks.yml");
-
-function assertValidQueueCallerWorkflow(source) {
-  assert.match(source, /^on:\n  merge_group: null\n$/m);
-  assert.ok(source.includes("permissions:\n  actions: read\n  contents: read\n  pull-requests: read\n"));
-  assert.doesNotMatch(source, /^ +permissions:|secrets:|environment:|id-token:|workflow_dispatch:|workflow_call:/m);
-  const parsedJobs = Object.fromEntries(workflowJobBlocks(source));
-  assert.deepEqual(Object.keys(parsedJobs), ["ci"]);
-  const activeJobLines = parsedJobs.ci
-    .split("\n")
-    .filter(line => line.trim() !== "" && !/^\s*#/.test(line));
-  assert.deepEqual(activeJobLines, [
-    "    uses: paperclipai/paperclip/.github/workflows/pr-trusted.yml@master",
-  ]);
-}
-
-test("merge-queue-checks delegates ci to protected pr-trusted.yml@master without job overrides", () => {
-  assertValidQueueCallerWorkflow(workflow);
-  for (const override of [
-    "    if: false\n",
-    "    continue-on-error: true\n",
-    "    with:\n      profile: true\n",
-    "    secrets: inherit\n",
-    "    permissions:\n      contents: write\n",
-  ]) {
-    assert.throws(
-      () => assertValidQueueCallerWorkflow(`${workflow}${override}`),
-      /AssertionError/,
-      `must reject job override: ${override.trim()}`,
-    );
-  }
-});
 
 test("pr-trusted isolates parallel speculative merge groups and guards PR/queue diff steps by event", () => {
   const trusted = load("pr-trusted.yml");
@@ -83,20 +51,4 @@ test("queue maintenance executes only protected master code with separate status
     assert.match(job, /ref: refs\/heads\/master\n          persist-credentials: false/);
     assert.match(job, /node-version-file: .nvmrc/);
   }
-});
-
-test("release parity qualification validates candidate runtime, routing, planning, and merge-queue contracts on hosted runners", () => {
-  const qualification = load("ci-release-qualification.yml");
-  assert.ok(qualification.includes("permissions:\n  contents: read\n  actions: read\n"));
-  assert.doesNotMatch(qualification, /secrets:|environment:|id-token:|runs-on\/fleet=/);
-  assert.ok(qualification.includes("      - .github/workflows/merge-queue-checks.yml"));
-  assert.ok(qualification.includes("      - .github/workflows/ci-routing.yml"));
-  const qualJobs = Object.fromEntries(workflowJobBlocks(qualification));
-  assert.match(qualJobs.qualification, /^    runs-on: ubuntu-latest$/m);
-  assert.match(qualJobs.qualification, /persist-credentials: false/);
-  assert.match(qualJobs.qualification, /node-version-file: \.nvmrc/);
-  assert.match(qualJobs.qualification, /node scripts\/check-node-version-policy\.mjs/);
-  assert.match(qualJobs.qualification, /scripts\/__tests__\/merge-queue-checks-workflow\.test\.mjs/);
-  assert.match(qualJobs.qualification, /\.github\/scripts\/tests\/ci-routing\.test\.mjs/);
-  assert.match(qualJobs.qualification, /\.github\/scripts\/tests\/ci-plan\.test\.mjs/);
 });

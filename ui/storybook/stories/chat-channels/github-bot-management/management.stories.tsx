@@ -171,7 +171,6 @@ export const Mobile: Story = {
   args: { state: "long" },
   parameters: {
     ...route("conversations"),
-    viewport: { defaultViewport: "mobile1" },
   },
   globals: { viewport: { value: "mobile1", isRotated: false } },
 };

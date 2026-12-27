@@ -46,7 +46,10 @@ export function retainRunnerQualificationPackages({ repo, output, sourceRevision
     const pluginManifest = JSON.parse(readFileSync(join(repo, pluginRelative, 'package.json')));
     writeFileSync(join(plugin, 'package.json'), JSON.stringify({ ...pluginManifest, version: releaseVersion }));
     mkdirSync(join(staging, 'scripts'));
-    cpSync(join(repo, 'scripts/generate-plugin-package-json.mjs'), join(staging, 'scripts/generate-plugin-package-json.mjs'));
+    // The plugin's prepack and postpack run these from the staging copy.
+    for (const script of ['generate-plugin-package-json.mjs', 'prepare-package-for-publish.mjs', 'restore-package-after-publish.mjs']) {
+      cpSync(join(repo, 'scripts', script), join(staging, 'scripts', script));
+    }
     mkdirSync(join(staging, 'packages/plugins/sdk'), { recursive: true });
     const sdk = JSON.parse(readFileSync(join(repo, 'packages/plugins/sdk/package.json')));
     writeFileSync(join(staging, 'packages/plugins/sdk/package.json'), JSON.stringify({ ...sdk, version: releaseVersion }));

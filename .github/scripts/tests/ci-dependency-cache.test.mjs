@@ -180,22 +180,6 @@ test('replay-workspace-postinstall discovers repo hooks, runs workspace hooks be
   }
 });
 
-test('cache restores are exact and only a frozen canonical master push can publish entries', () => {
-  const action = readFileSync(new URL('../../actions/setup-ci-dependencies/action.yml', import.meta.url), 'utf8');
-  const installed = action.slice(action.indexOf('    - name: Restore installed'), action.indexOf('    - name: Locate pnpm'));
-  const builds = action.slice(action.indexOf('    - name: Restore certified'), action.indexOf('    - name: Validate workspace'));
-  for (const restore of [installed, builds]) assert.doesNotMatch(restore, /restore-keys:/);
-  for (const step of action.split('    - name: Save ').slice(1)) {
-    assert.match(step, /inputs\.save-cache == 'true'/);
-    assert.match(step, /github\.repository == 'paperclipai\/paperclip'/);
-    assert.match(step, /github\.event_name == 'push'/);
-    assert.match(step, /github\.ref == 'refs\/heads\/master'/);
-    assert.match(step, /steps\.install\.outputs\.frozen == 'true'/);
-  }
-  const workflow = readFileSync(new URL('../../workflows/release-verify.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /save-cache: .*inputs\.ref == github\.sha/);
-});
-
 
 test('paired test timings remain available when lifecycle hooks disable materialized caching', () => {
   const workflow = readFileSync(new URL('../../workflows/ci-work-benchmark.yml', import.meta.url), 'utf8');

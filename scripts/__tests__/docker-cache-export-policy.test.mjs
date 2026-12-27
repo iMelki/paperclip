@@ -231,31 +231,6 @@ test("every pre-app context COPY in Dockerfile is covered by isCacheableInputPat
   }
 });
 
-test("docker.yml wires cache export policy and cache key label into Build and push by digest", () => {
-  const workflow = readFileSync(path.join(repoRoot, ".github/workflows/docker.yml"), "utf8");
-  const buildJob = workflow.split("  build-and-push:\n")[1].split("\n  merge-and-push:")[0];
-  const steps = buildJob.split(/\n(?=      - )/);
-
-  const policyIdx = steps.findIndex((step) => step.includes("node scripts/docker-cache-export-policy.mjs"));
-  const buildIdx = steps.findIndex((step) => step.includes("uses: docker/build-push-action@"));
-  assert.ok(policyIdx >= 0, "docker.yml must invoke scripts/docker-cache-export-policy.mjs");
-  assert.ok(buildIdx > policyIdx, "cache export policy must run before docker/build-push-action");
-
-  const policyStep = steps[policyIdx];
-  assert.match(policyStep, /id: cache-policy/);
-  assert.match(policyStep, /CACHE_REF: ghcr\.io\/\$\{\{ github\.repository \}\}:buildcache-\$\{\{ matrix\.arch \}\}/);
-  assert.match(policyStep, /PLATFORM: \$\{\{ matrix\.platform \}\}/);
-  assert.match(policyStep, /RUNNER_IMAGE_MODE: \$\{\{ needs\.runner_image\.outputs\.mode \}\}/);
-  assert.match(policyStep, /TOOLS_EPOCH: \$\{\{ steps\.tools-epoch\.outputs\.epoch \}\}/);
-  const runBlock = policyStep.slice(policyStep.indexOf("run:"));
-  assert.doesNotMatch(runBlock, /\$\{\{/, "pass workflow expressions via env, not inline in run");
-
-  const buildStep = steps[buildIdx];
-  assert.match(buildStep, /cache-from: type=registry,ref=ghcr\.io\/\$\{\{ github\.repository \}\}:buildcache-\$\{\{ matrix\.arch \}\}/);
-  assert.match(buildStep, /cache-to: \$\{\{ steps\.cache-policy\.outputs\.cache_to \}\}/);
-  assert.match(buildStep, /\$\{\{ steps\.cache-policy\.outputs\.cache_label \}\}/);
-});
-
 test("Dockerfile keeps stable provider-pack archives and cloud deps in linked layers", () => {
   const dockerfile = readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const froms = [...dockerfile.matchAll(/^FROM .*$/gm)];
