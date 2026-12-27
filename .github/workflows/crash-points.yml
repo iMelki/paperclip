@@ -36,6 +36,9 @@ on:
         default: "1"
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   group: crash-points-${{ github.ref }}
   cancel-in-progress: false

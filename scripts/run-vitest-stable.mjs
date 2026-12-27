@@ -20,6 +20,7 @@ const generalServerShardDurations = loadShardDurations(
 );
 const serverRoot = path.join(repoRoot, "server");
 const serverSrcDir = path.join(repoRoot, "server", "src");
+const serverScriptsDir = path.join(repoRoot, "server", "scripts");
 const serverTestsDir = path.join(repoRoot, "server", "src", "__tests__");
 const nonServerProjects = [
   "@paperclipai/shared",
@@ -125,6 +126,12 @@ function isRouteOrAuthzTest(file) {
   }
 
   return additionalSerializedServerTests.has(file);
+}
+
+// Wait for the write. An exit right after console.log cuts a long plan short
+// when the parent reads it through a pipe.
+function printAndFlush(text) {
+  return new Promise((resolve) => process.stdout.write(`${text}\n`, resolve));
 }
 
 function fail(message) {
@@ -753,10 +760,15 @@ const routeTests = walk(serverTestsDir)
 // config pins maxWorkers to 1, so the only way to parallelize is across jobs.
 // Suites are partitioned by recorded duration (scripts/general-server-shard.mjs)
 // rather than round-robin, so one slow suite cluster can't stretch a single shard.
-const generalServerTestFiles = walk(serverSrcDir)
+const serializedRepoPaths = new Set(routeTests.map((routeTest) => routeTest.repoPath));
+const generalServerTestFiles = [
+  ...walk(serverSrcDir).filter((file) => file.endsWith(".test.ts")),
+  ...walk(serverScriptsDir).filter((file) => file.endsWith(".test.mjs")),
+]
   .map((file) => toRepoPath(file))
-  .filter((repoPath) => repoPath.endsWith(".test.ts"))
-  .filter((repoPath) => !isRouteOrAuthzTest(repoPath))
+  // Only leave out suites the serialized lane runs. A route-like name outside
+  // its directory, such as services/openrouter-models.test.ts, belongs here.
+  .filter((repoPath) => !serializedRepoPaths.has(repoPath))
   .sort((a, b) => a.localeCompare(b));
 
 const options = parseCliOptions(process.argv.slice(2));
@@ -765,7 +777,7 @@ if (options.dryRun) {
     options.mode === serializedModeName
       ? selectSerializedSuites(routeTests, options.shardIndex, options.shardCount)
       : routeTests;
-  console.log(
+  await printAndFlush(
     JSON.stringify(
       {
         mode: options.mode,

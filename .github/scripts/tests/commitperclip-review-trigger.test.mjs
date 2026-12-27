@@ -11,7 +11,8 @@ const lines = workflow.split('\n').filter((line) => !line.trim().startsWith('#')
 
 test('commitperclip-review.yml never triggers on pull_request_target', () => {
   assert.ok(
-    !lines.some((line) => line.includes('pull_request_target')),
+    // The trigger itself, not the event name that the same-repository guard compares.
+    !lines.some((line) => /^\s*pull_request_target\s*:|^on:.*pull_request_target/.test(line)),
     'commitperclip-review.yml must not use pull_request_target; use pull_request',
   );
 });

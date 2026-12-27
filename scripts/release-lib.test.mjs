@@ -12,10 +12,11 @@ const canaryFinalizeWorkflow = readFileSync(
   "utf8",
 );
 
-function workflowVerifyBudget() {
+// Canary visibility is confirmed after the release lock, so that workflow holds the long wait.
+function workflowVerifyBudget(workflow = canaryFinalizeWorkflow) {
   return {
-    verifyAttempts: Number(releaseWorkflow.match(/^  NPM_PUBLISH_VERIFY_ATTEMPTS: "(\d+)"$/m)?.[1]),
-    verifyDelaySeconds: Number(releaseWorkflow.match(/^  NPM_PUBLISH_VERIFY_DELAY_SECONDS: "(\d+)"$/m)?.[1]),
+    verifyAttempts: Number(workflow.match(/^  NPM_PUBLISH_VERIFY_ATTEMPTS: "(\d+)"$/m)?.[1]),
+    verifyDelaySeconds: Number(workflow.match(/^  NPM_PUBLISH_VERIFY_DELAY_SECONDS: "(\d+)"$/m)?.[1]),
   };
 }
 
@@ -645,7 +646,7 @@ test("the workflow budget fails closed after the last registry check", () => {
 });
 
 test("every publish job budgets for build time, concurrent visibility polling and the install deadline", () => {
-  const { verifyAttempts, verifyDelaySeconds } = workflowVerifyBudget();
+  const { verifyAttempts, verifyDelaySeconds } = workflowVerifyBudget(releaseWorkflow);
   const pollingSeconds = (verifyAttempts - 1) * verifyDelaySeconds;
   const releaseScript = readFileSync(new URL("./release.sh", import.meta.url), "utf8");
   const installDeadlineSeconds = Number(releaseScript.match(/NPM_INSTALL_VERIFY_TIMEOUT_SECONDS:-(\d+)/)?.[1]);

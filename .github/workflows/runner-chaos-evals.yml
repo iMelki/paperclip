@@ -11,6 +11,9 @@ on:
         required: false
         type: string
 
+permissions:
+  contents: read
+
 concurrency:
   # Reusable calls inherit the caller's workflow name. Cloud readiness and
   # Release verify the same SHA independently and must not cancel each other.
@@ -30,6 +33,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
 
       - name: Setup pnpm
