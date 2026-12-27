@@ -1,6 +1,4 @@
-import { createWriteStream, type WriteStream } from "node:fs";
-import { link, lstat, mkdir, open } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createWriteStream } from "node:fs";
 import { spawn } from "node:child_process";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
@@ -209,7 +207,6 @@ export async function runPgDumpBackup(opts: {
   connectionString: string;
   backupFile: string;
   connectTimeout: number;
-  output?: WriteStream;
 }): Promise<void> {
   const pgDumpBin = process.env.PAPERCLIP_PG_DUMP_PATH || "pg_dump";
   const invocation = buildPgDumpInvocation(opts.connectionString, opts.connectTimeout);
@@ -221,99 +218,7 @@ export async function runPgDumpBackup(opts: {
 
   if (!child.stdout) throw new Error("pg_dump did not expose stdout");
   await settleBackupChildPipeline(
-    pipeline(child.stdout, createGzip(), opts.output ?? createWriteStream(opts.backupFile)),
+    pipeline(child.stdout, createGzip(), createWriteStream(opts.backupFile)),
     waitForChildExit(child, pgDumpBin, invocation.secrets),
   );
-}
-
-type PreservationPhase = "reserve" | "dump" | "publish";
-
-export class PreservedBackupError extends Error {
-  constructor(
-    readonly phase: PreservationPhase,
-    readonly code: "output_exists" | "output_create_failed" | "dump_failed" | "publish_failed",
-    /** Absolute path of the retained staging file (same form as `retainedPartialFile`). */
-    readonly retainedArtifact?: string,
-    readonly hint?: string,
-  ) {
-    super(`Preserved database backup failed (${phase}:${code})${hint ? `. ${hint}` : ""}`);
-    this.name = "PreservedBackupError";
-  }
-}
-
-async function refuseExistingOutput(backupFile: string): Promise<void> {
-  try {
-    await lstat(backupFile);
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return;
-    throw new PreservedBackupError("reserve", "output_create_failed");
-  }
-  throw new PreservedBackupError("reserve", "output_exists");
-}
-
-/**
- * Only complete, closed gzip output acquires a health-visible .sql.gz name.
- * link() publishes without replacing an existing name. Both names are retained:
- * this is one inode with two directory entries, not an extra recovery copy.
- * No rename, copyFile rollback, pruning or unlink occurs in this policy.
- */
-const NO_HARDLINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV", "EMLINK", "ENOSYS", "EACCES"]);
-
-// Only fixed, secret-free text is derived from the underlying error (its code).
-function failureHint(phase: PreservationPhase, error: unknown): string | undefined {
-  const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
-  // Fixed, secret-free refusal text from buildPgDumpInvocation (sslpassword, non-URL string).
-  if (phase === "dump" && error instanceof PgDumpConnectionStringError) return error.message;
-  if (phase === "dump" && code === "ENOENT") {
-    return "pg_dump was not found; install the PostgreSQL client tools or set PAPERCLIP_PG_DUMP_PATH, or disable PAPERCLIP_DB_BACKUP_PRESERVE_ALL";
-  }
-  if (phase === "publish" && NO_HARDLINK_CODES.has(code)) {
-    return `could not hard-link the finished dump to its final name (${code}); the backup directory filesystem may not support hard links (FAT/exFAT, some network shares). The complete dump is retained as the staging file; use a hard-link-capable backup directory`;
-  }
-  return undefined;
-}
-
-export async function runPreservedPgDumpBackup(opts: {
-  connectionString: string;
-  backupDir: string;
-  backupFile: string;
-  connectTimeout: number;
-}): Promise<{ sizeBytes: number; retainedPartialFile: string }> {
-  await refuseExistingOutput(opts.backupFile);
-  // Refuse an unusable connection string before any staging file exists.
-  try {
-    buildPgDumpInvocation(opts.connectionString, opts.connectTimeout);
-  } catch (error) {
-    throw new PreservedBackupError("dump", "dump_failed", undefined, failureHint("dump", error));
-  }
-  const partialFile = `${opts.backupFile}.partial-${randomUUID()}`;
-  let phase: PreservationPhase = "reserve";
-  let retainedArtifact: string | undefined;
-  let failure: unknown;
-  try {
-    await mkdir(opts.backupDir, { recursive: true });
-    const file = await open(partialFile, "wx", 0o600);
-    retainedArtifact = partialFile;
-    let output: WriteStream | undefined;
-    let sizeBytes: number;
-    try {
-      output = file.createWriteStream({ autoClose: false, emitClose: false });
-      phase = "dump";
-      await runPgDumpBackup({ ...opts, output });
-      await file.sync();
-      sizeBytes = (await file.stat()).size;
-    } finally {
-      output?.destroy();
-      await file.close();
-    }
-    phase = "publish";
-    await link(partialFile, opts.backupFile);
-    return { sizeBytes, retainedPartialFile: partialFile };
-  } catch (error) {
-    failure = error;
-    const code = phase === "reserve" ? "output_create_failed"
-      : phase === "dump" ? "dump_failed" : "publish_failed";
-    // No cause/stderr/connection string is attached to the public error.
-    throw new PreservedBackupError(phase, code, retainedArtifact, failureHint(phase, failure));
-  }
 }

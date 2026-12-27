@@ -3,12 +3,11 @@ import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
-import { Readable } from "node:stream";
 import { open as openFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import postgres from "postgres";
-import { runPgDumpBackup, runPreservedPgDumpBackup, waitForChildExit } from "./backup-cli.js";
+import { runPgDumpBackup, waitForChildExit } from "./backup-cli.js";
 import { randomUUID } from "node:crypto";
 
 export type BackupRetentionPolicy = {
@@ -32,8 +31,6 @@ export type RunDatabaseBackupOptions = {
   excludeTables?: string[];
   nullifyColumns?: Record<string, string[]>;
   backupEngine?: "auto" | "pg_dump" | "javascript";
-  /** Opt-in pg_dump-only policy: preserve history and failed/staging output. */
-  preserveAll?: boolean;
   /** Optional durability gate. A rejected archive must not prune history. */
   verifyBeforePrune?: (backupFile: string) => Promise<void>;
 };
@@ -42,9 +39,6 @@ export type RunDatabaseBackupResult = {
   backupFile: string;
   sizeBytes: number;
   prunedCount: number;
-  backupEngine?: "pg_dump";
-  preservationPolicy?: "preserve-all";
-  retainedPartialFile?: string;
 };
 
 export type RunDatabaseRestoreOptions = {
@@ -124,54 +118,14 @@ function monthlyRetentionCutoff(nowMs: number, monthlyMonths: number): number {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, 1);
 }
 
-// `<name>.sql.gz.partial-<uuid>`: staging/hard-link names written by the preserve-all path.
-const PRESERVE_PARTIAL_NAME = /^(.+\.sql\.gz)\.partial-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-/**
- * Remove preserve-all `.partial-<uuid>` links: those of backups pruned in this run (so the
- * inode is released), and orphans whose backup name does not exist (failed staging output)
- * only when older than every retention tier. Returns the number of orphans removed.
- */
-function prunePartialLinks(opts: {
-  backupDir: string;
-  dirNames: readonly string[];
-  filenamePrefix: string;
-  prunedNames: ReadonlySet<string>;
-  monthlyCutoff: number;
-}): number {
-  const present = new Set(opts.dirNames);
-  let orphans = 0;
-  for (const name of opts.dirNames) {
-    if (!name.startsWith(`${opts.filenamePrefix}-`)) continue;
-    const owner = PRESERVE_PARTIAL_NAME.exec(name)?.[1];
-    if (!owner) continue;
-    const fullPath = resolve(opts.backupDir, name);
-    if (opts.prunedNames.has(owner)) {
-      unlinkSync(fullPath);
-    } else if (!present.has(owner) && statSync(fullPath).mtimeMs < opts.monthlyCutoff) {
-      unlinkSync(fullPath);
-      orphans += 1;
-    }
-  }
-  return orphans;
-}
-
 /**
  * Tiered backup pruning:
  * - Daily tier: keep ALL backups from the last `dailyDays` days
  * - Weekly tier: keep the NEWEST backup per calendar week for `weeklyWeeks` weeks
  * - Monthly tier: keep the NEWEST backup per calendar month for `monthlyMonths` months
  * - Everything else is deleted
- *
- * Preserve-all runs leave a second hard link `<backup>.sql.gz.partial-<uuid>` to each
- * published dump. These links keep the inode (and its disk blocks) alive, so when a
- * backup is pruned its partial links are removed with it; otherwise turning
- * preserve-all off after using it would reclaim no disk. A partial whose backup no
- * longer exists (failed staging output) never competes for a week/month bucket and is
- * removed only once it is older than every retention tier. Returns the number of
- * backups pruned (a backup's own partial links are not counted separately).
  */
-export function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, filenamePrefix: string): number {
+function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, filenamePrefix: string): number {
   if (!existsSync(backupDir)) return 0;
 
   const now = Date.now();
@@ -182,10 +136,8 @@ export function pruneOldBackups(backupDir: string, retention: BackupRetentionPol
   type BackupEntry = { name: string; fullPath: string; mtimeMs: number };
   const entries: BackupEntry[] = [];
 
-  const dirNames = readdirSync(backupDir);
-  for (const name of dirNames) {
+  for (const name of readdirSync(backupDir)) {
     if (!name.startsWith(`${filenamePrefix}-`)) continue;
-    // `.sql.gz.partial-<uuid>` names fail this test: they are handled by prunePartialLinks.
     if (!name.endsWith(".sql") && !name.endsWith(".sql.gz")) continue;
     const fullPath = resolve(backupDir, name);
     const stat = statSync(fullPath);
@@ -235,11 +187,7 @@ export function pruneOldBackups(backupDir: string, retention: BackupRetentionPol
     unlinkSync(filePath);
   }
 
-  const deleted = new Set(toDelete);
-  const prunedNames = new Set(entries.filter((entry) => deleted.has(entry.fullPath)).map((entry) => entry.name));
-  const orphans = prunePartialLinks({ backupDir, dirNames, filenamePrefix, prunedNames, monthlyCutoff });
-
-  return toDelete.length + orphans;
+  return toDelete.length;
 }
 
 function formatBackupSize(sizeBytes: number): string {
@@ -404,11 +352,7 @@ async function hasStatementBreakpoints(backupFile: string): Promise<boolean> {
   }
 }
 
-type RestoreCommand =
-  | { type: "sql"; statement: string }
-  | { type: "copy"; statement: string; data: Readable };
-
-async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreCommand> {
+async function* readRestoreStatements(backupFile: string): AsyncGenerator<string> {
   const raw = createReadStream(backupFile);
   const stream = backupFile.endsWith(".gz") ? raw.pipe(createGunzip()) : raw;
   stream.setEncoding("utf8");
@@ -416,7 +360,6 @@ async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreC
     input: stream,
     crlfDelay: Infinity,
   });
-  const lines = reader[Symbol.asyncIterator]();
   let statementLines: string[] = [];
 
   const flushStatement = () => {
@@ -425,43 +368,12 @@ async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreC
     return statement;
   };
 
-  const copyData = async function* (): AsyncGenerator<string> {
-    while (true) {
-      const { value: line, done } = await lines.next();
-      if (done) break;
-      if (line === "\\.") return;
-      yield `${line}\n`;
-    }
-    throw new Error("COPY data block is missing its terminator");
-  };
-
   try {
-    while (true) {
-      const { value: line, done } = await lines.next();
-      if (done) break;
-      const copyLine = line.trim();
-      // Fallback backups emit one-line, default text COPY commands at a statement boundary.
-      const onlyCommentsBeforeLine = statementLines.every((statementLine) => /^\s*(?:--.*)?$/.test(statementLine));
-      const copyFromStdin = onlyCommentsBeforeLine && /^COPY\b.*\bFROM\s+stdin\b/i.test(copyLine);
-      if (copyFromStdin && !/^COPY\b.+\bFROM\s+stdin\s*;\s*$/i.test(copyLine)) {
-        throw new Error("Unsupported COPY format in fallback restore");
-      }
-      if (copyFromStdin) {
-        const precedingStatement = flushStatement();
-        if (precedingStatement.length > 0) {
-          yield { type: "sql", statement: precedingStatement };
-        }
-        yield {
-          type: "copy",
-          statement: copyLine,
-          data: Readable.from(copyData(), { objectMode: false }),
-        };
-        continue;
-      }
+    for await (const line of reader) {
       if (line === STATEMENT_BREAKPOINT) {
         const statement = flushStatement();
         if (statement.length > 0) {
-          yield { type: "sql", statement };
+          yield statement;
         }
         continue;
       }
@@ -470,7 +382,7 @@ async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreC
 
     const trailingStatement = flushStatement();
     if (trailingStatement.length > 0) {
-      yield { type: "sql", statement: trailingStatement };
+      yield trailingStatement;
     }
   } finally {
     reader.close();
@@ -568,15 +480,6 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
   const backupEngine = opts.backupEngine ?? "auto";
   let effectiveBackupEngine = backupEngine;
   const canUsePgDump = !hasBackupTransforms(opts);
-  if (opts.preserveAll) {
-    if (backupEngine !== "pg_dump" || !canUsePgDump ||
-        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,80}(?![\s\S])/u.test(filenamePrefix)) {
-      throw new Error("Preserve-all requires pg_dump, no transforms and a safe filename prefix");
-    }
-    const backupFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}.sql.gz`);
-    const result = await runPreservedPgDumpBackup({ ...opts, backupFile, connectTimeout });
-    return { backupFile, ...result, prunedCount: 0, backupEngine: "pg_dump", preservationPolicy: "preserve-all" };
-  }
   const excludedTableNames = normalizeTableNameSet(opts.excludeTables);
   const nullifiedColumnsByTable = normalizeNullifyColumnMap(opts.nullifyColumns);
   let sql: ReturnType<typeof postgres> = connectPostgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
@@ -1154,13 +1057,8 @@ export async function runDatabaseRestore(opts: RunDatabaseRestoreOptions): Promi
 
   try {
     await sql`SELECT 1`;
-    for await (const command of readRestoreCommands(opts.backupFile)) {
-      if (command.type === "copy") {
-        const copySink = await sql.unsafe(command.statement).writable();
-        await pipeline(command.data, copySink);
-      } else {
-        await sql.unsafe(command.statement).execute();
-      }
+    for await (const statement of readRestoreStatements(opts.backupFile)) {
+      await sql.unsafe(statement).execute();
     }
   } catch (error) {
     const statementPreview = typeof error === "object" && error !== null && typeof (error as Record<string, unknown>).query === "string"

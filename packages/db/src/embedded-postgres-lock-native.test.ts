@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getPostgresDataDirectory } from "./client.js";
 import { resolveEmbeddedPostgresLock } from "./embedded-postgres-lock.js";
 import {
+  __createEmbeddedPostgresTestInstanceAtForTests,
   __startEmbeddedPostgresWithRetryForTests,
   __stopEmbeddedPostgresBoundedForTests,
 } from "./test-embedded-postgres.js";
@@ -38,6 +39,8 @@ describe("embedded PostgreSQL native stale-lock recovery", () => {
   it("lets PostgreSQL revalidate and replace a synthetic stale PID file", async () => {
     const cluster = await __startEmbeddedPostgresWithRetryForTests("paperclip-native-stale-lock-");
     const pidFile = path.join(cluster.dataDir, "postmaster.pid");
+    // A stopped test cluster cannot start again, so the restart gets its own owner.
+    let restarted: Awaited<ReturnType<typeof __createEmbeddedPostgresTestInstanceAtForTests>> | null = null;
 
     try {
       const originalLock = readFileSync(pidFile, "utf8");
@@ -55,12 +58,13 @@ describe("embedded PostgreSQL native stale-lock recovery", () => {
       await expect(resolveEmbeddedPostgresLock(pidFile, cluster.dataDir))
         .resolves.toEqual({ state: "stale", pid: SYNTHETIC_STALE_PID, port: cluster.port });
 
-      await cluster.instance.start();
+      restarted = await __createEmbeddedPostgresTestInstanceAtForTests(cluster.dataDir);
+      await restarted.instance.start();
       const postmasterPid = await waitForPostmasterPid(pidFile, SYNTHETIC_STALE_PID, 15_000);
       expect(postmasterPid).not.toBeNull();
 
       const activeDataDir = await waitForDataDirectory(
-        `postgres://paperclip:paperclip@127.0.0.1:${cluster.port}/postgres`,
+        `postgres://paperclip:paperclip@127.0.0.1:${restarted.port}/postgres`,
         15_000,
       );
       expect(activeDataDir).not.toBeNull();
@@ -78,7 +82,7 @@ describe("embedded PostgreSQL native stale-lock recovery", () => {
         console.error(`Preserving synthetic PostgreSQL fixture because its stale PID file was not replaced: ${cluster.dataDir}`);
       } else {
         const stopped = await __stopEmbeddedPostgresBoundedForTests(
-          cluster.instance,
+          restarted?.instance ?? cluster.instance,
           cluster.dataDir,
           () => rmSync(cluster.dataDir, { recursive: true, force: true }),
           { stopTimeoutMs: 30_000 },

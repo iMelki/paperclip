@@ -9,7 +9,6 @@ import { installDatabaseResponseCapture } from "./response-capture.js";
 import { createPreparedQueryState, installPreparedQueries, preparedQueryStats, type PreparedQueryState, type PreparedQueryStats } from "./prepared-queries.js";
 import { drizzleWithLazyTransactionQueries } from "./lazy-transaction-queries.js";
 import * as schema from "./schema/index.js";
-import { withTransientWriteRetry } from "./transient-write-retry.js";
 
 const MIGRATIONS_FOLDER = fileURLToPath(new URL("./migrations", import.meta.url));
 const DRIZZLE_MIGRATIONS_TABLE = "__drizzle_migrations";
@@ -105,25 +104,6 @@ export async function closeRegisteredClients(url: string, options?: { scope: "da
   }
   if (refs.size === 0) clientsByHostPort.delete(key);
 
-  await Promise.all(clients.map((client) => client.end({ timeout: 1 }).catch(() => {})));
-}
-
-/**
- * Fork: ends every live client `createDb` handed out, for every host and port.
- * Kept for the fork's teardown registry tests and callers; the server's own
- * shutdown uses upstream's `closeDatabase` step.
- */
-export async function closeAllRegisteredClients(): Promise<void> {
-  const clients: RegisteredPostgresClient[] = [];
-  for (const [key, refs] of [...clientsByHostPort.entries()]) {
-    for (const ref of refs) {
-      const client = ref.deref();
-      refs.delete(ref);
-      clientFinalizer.unregister(ref);
-      if (client) clients.push(client);
-    }
-    clientsByHostPort.delete(key);
-  }
   await Promise.all(clients.map((client) => client.end({ timeout: 1 }).catch(() => {})));
 }
 
@@ -253,23 +233,6 @@ function envBoolean(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
   if (value === "true" || value === "1") return true;
   if (value === "false" || value === "0") return false;
   throw new Error(`${name} must be "true" or "false", got: ${env[name]}`);
-}
-
-/**
- * postgres.js pool size when no `maxConnections` is resolved. The driver opens
- * one backend per concurrent query until this cap, then queues.
- */
-export const POSTGRES_JS_DEFAULT_POOL_MAX = 10;
-
-/**
- * Pool size `createDb` actually gives postgres.js (fork helper, used to bound
- * scheduler sweep concurrency). An explicit or defaulted `maxConnections` wins;
- * otherwise the driver default applies.
- */
-export function effectiveDatabasePoolMax(
-  options: DatabaseClientOptions = resolveDatabaseClientOptions(databaseClientOptionsFromEnv()),
-): number {
-  return options.maxConnections ?? POSTGRES_JS_DEFAULT_POOL_MAX;
 }
 
 function envPositiveInteger(env: NodeJS.ProcessEnv, name: string): number | undefined {
@@ -1251,6 +1214,10 @@ async function applyPendingMigrationsManually(
                 }
               }
             }
+            // Fork: a database whose journal lags its schema must not fail on DDL
+            // that already took effect. Skip only that DDL. Functions, triggers
+            // and data repairs always run, because their content can change.
+            if (await schemaStatementAlreadyApplied(sql, statement)) continue;
             // Older dev schemas can lack a replaced constraint. Preserve the
             // published SQL/hash while allowing the harmless drop to proceed.
             const executable = statement.replace(
@@ -1492,6 +1459,17 @@ async function heartbeatNextEventSequencesAreCurrent(
   return rows[0]?.current ?? false;
 }
 
+function alterTableHasSeveralClauses(statement: string): boolean {
+  if (!/^ALTER TABLE\b/i.test(statement)) return false;
+  // Remove quoted text and bracketed lists, so only clause separators remain.
+  let rest = statement.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "");
+  for (let previous = ""; previous !== rest;) {
+    previous = rest;
+    rest = rest.replace(/\([^()]*\)/g, "");
+  }
+  return rest.includes(",");
+}
+
 async function migrationStatementAlreadyApplied(
   sql: ReturnType<typeof postgres>,
   statement: string,
@@ -1552,6 +1530,10 @@ async function migrationStatementAlreadyApplied(
     return false;
   }
 
+  // One clause cannot prove a whole ALTER TABLE: `DROP CONSTRAINT x, ADD
+  // CONSTRAINT x` would otherwise look applied while x is missing.
+  if (alterTableHasSeveralClauses(normalized)) return false;
+
   const dropColumnMatch = normalized.match(
     /^ALTER TABLE "([^"]+)" DROP COLUMN(?: IF EXISTS)? "([^"]+)"/i,
   );
@@ -1600,6 +1582,17 @@ async function migrationStatementAlreadyApplied(
 
   // If we cannot reason about a statement safely, require manual migration.
   return false;
+}
+
+const REPLAY_SKIPPABLE_DDL = /^(?:CREATE TABLE|CREATE (?:UNIQUE )?INDEX|ALTER TABLE|DROP TABLE|DROP INDEX)\b/i;
+
+async function schemaStatementAlreadyApplied(
+  sql: ReturnType<typeof postgres>,
+  statement: string,
+): Promise<boolean> {
+  const body = statement.replace(/--[^\n]*/g, " ").trim();
+  if (!REPLAY_SKIPPABLE_DDL.test(body) || alterTableHasSeveralClauses(body)) return false;
+  return migrationStatementAlreadyApplied(sql, body);
 }
 
 async function migrationContentAlreadyApplied(

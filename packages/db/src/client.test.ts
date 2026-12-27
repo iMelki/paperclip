@@ -243,6 +243,28 @@ describeEmbeddedPostgres("applyPendingMigrations", () => {
   );
 
   it(
+    "restores a constraint that one statement drops and adds again",
+    async () => {
+      const connectionString = await createTempDatabase();
+      await applyPendingMigrations(connectionString);
+
+      const constraint = "responsibility_links_skill_id_company_skills_id_fk";
+      const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+      try {
+        await sql.unsafe(`ALTER TABLE "responsibility_links" DROP CONSTRAINT "${constraint}"`);
+        const hash = await migrationHash("0499_numerous_whizzer.sql");
+        await sql.unsafe(`DELETE FROM "drizzle"."__drizzle_migrations" WHERE hash = '${hash}'`);
+        await applyPendingMigrations(connectionString);
+        const rows = await sql`SELECT 1 FROM pg_constraint WHERE conname = ${constraint}`;
+        expect(rows).toHaveLength(1);
+      } finally {
+        await sql.end();
+      }
+    },
+    45_000,
+  );
+
+  it(
     "replays migration 0001 safely when agent_runtime_state already exists",
     async () => {
       const connectionString = await createTempDatabase();

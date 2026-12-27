@@ -34,7 +34,6 @@ export {
   accountingDb,
   closeAccountingDb,
   closeRegisteredClients,
-  closeAllRegisteredClients,
   getPostgresDataDirectory,
   ensurePostgresDatabase,
   resetPostgresDatabase,
@@ -46,8 +45,6 @@ export {
   migratePostgresIfEmpty,
   type MigrationBootstrapResult,
   type Db,
-  POSTGRES_JS_DEFAULT_POOL_MAX,
-  effectiveDatabasePoolMax,
   resolveDatabaseClientOptions,
   afterTransactionCommit,
 } from "./client.js";

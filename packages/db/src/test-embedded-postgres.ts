@@ -180,14 +180,14 @@ function databaseConnectionStringFor(port: number): string {
 async function cleanupEmbeddedPostgresTestDirs(dataDir: string): Promise<void> {
   if (process.platform !== "win32") {
     try {
-      await promisify(execFile)("/bin/rm", ["-rf", "--", dataDir], { maxBuffer: 64 * 1024 });
+      await promisify(execFile)("/bin/rm", ["-rf", "--", dataDir, `${dataDir}-postgres.log`], { maxBuffer: 64 * 1024 });
       return;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
   // Fork: Windows releases PostgreSQL file handles late, so retry the removal
-  // there, and remove the log pg_ctl writes beside the data directory.
+  // there. The log pg_ctl writes beside the data directory goes with it.
   const removal = {
     recursive: true,
     force: true,
@@ -195,7 +195,7 @@ async function cleanupEmbeddedPostgresTestDirs(dataDir: string): Promise<void> {
     retryDelay: process.platform === "win32" ? 100 : 10,
   };
   await fs.promises.rm(dataDir, removal);
-  if (process.platform === "win32") await fs.promises.rm(`${dataDir}-postgres.log`, removal);
+  await fs.promises.rm(`${dataDir}-postgres.log`, removal);
 }
 
 // Fork (Windows test custody): bounded graceful stop with an identity-verified
@@ -379,6 +379,14 @@ async function stopEmbeddedPostgresBounded(
   return false;
 }
 
+// A cluster that may still be running keeps its data directory and ends the
+// start: a replacement started now would leave the first one unowned.
+function unresolvedCleanupError(dataDir: string, startError: Error): TestPostgresShutdownError {
+  return new TestPostgresShutdownError(
+    `Embedded PostgreSQL cleanup unresolved; no retry; data preserved at ${dataDir}: ${startError.message}`,
+  );
+}
+
 export const __stopEmbeddedPostgresBoundedForTests = stopEmbeddedPostgresBounded;
 
 // Upper bound on start attempts. `getAvailablePort` uses a check-then-use probe:
@@ -433,8 +441,10 @@ async function startEmbeddedPostgresWithRetry(
       });
       // Stop the failed cluster and remove its data directory. The next attempt
       // allocates a fresh port and a fresh data directory.
-      await stopEmbeddedPostgresBounded(created.instance, created.dataDir, () => cleanupEmbeddedPostgresTestDirs(created.dataDir),
+      const stopped = await stopEmbeddedPostgresBounded(created.instance, created.dataDir, () =>
+        cleanupEmbeddedPostgresTestDirs(created.dataDir),
       );
+      if (!stopped) throw unresolvedCleanupError(created.dataDir, lastError);
       if (!/address already in use/i.test(lastError.message)) throw lastError;
     }
   }
@@ -771,8 +781,10 @@ async function startEmbeddedPostgresFromTemplateWithRetry(
         fallbackMessage: "embedded Postgres startup from template failed",
         recentLogs: created?.getRecentLogs(),
       });
-      await stopEmbeddedPostgresBounded(created?.instance ?? null, rootDir, () => cleanupEmbeddedPostgresTestDirs(rootDir),
+      const stopped = await stopEmbeddedPostgresBounded(created?.instance ?? null, rootDir, () =>
+        cleanupEmbeddedPostgresTestDirs(rootDir),
       );
+      if (!stopped) throw unresolvedCleanupError(rootDir, lastError);
       if (!/address already in use/i.test(lastError.message)) throw lastError;
     }
   }
@@ -788,6 +800,7 @@ let lastStartMode: EmbeddedPostgresStartMode | null = null;
 // Test-only accessors. Production callers use `startEmbeddedPostgresTestDatabase`
 // or `getEmbeddedPostgresTestSupport`. A test drives the bounded retry directly
 // so it does not need a real Postgres connection.
+export const __createEmbeddedPostgresTestInstanceAtForTests = createEmbeddedPostgresTestInstanceAt;
 export const __startEmbeddedPostgresWithRetryForTests = startEmbeddedPostgresWithRetry;
 export const __embeddedPostgresStartMaxAttemptsForTests = EMBEDDED_POSTGRES_START_MAX_ATTEMPTS;
 export const __embeddedPostgresTemplateRootDirForTests = templateRootDir;
