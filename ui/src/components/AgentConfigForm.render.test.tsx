@@ -1113,6 +1113,7 @@ describe("ModelDropdown model order", () => {
         <TooltipProvider>
           <ModelDropdown
             {...options}
+            preserveOrder
             value={options.value ?? ""}
             groupByProvider={options.groupByProvider ?? false}
             onChange={onChange}

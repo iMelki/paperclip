@@ -74,6 +74,8 @@ vi.mock("@/components/ActivityCharts", () => ({
   PriorityChart: () => null,
   IssueStatusChart: () => null,
   SuccessRateChart: () => null,
+  SpendChart: () => null,
+  SpendBreakdownChart: () => null,
 }));
 vi.mock("@/components/PageSkeleton", () => ({
   PageSkeleton: ({ variant }: { variant?: string }) => <div data-page-skeleton={variant ?? "default"} />,

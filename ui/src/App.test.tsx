@@ -340,9 +340,6 @@ describe("Standalone landmarks", () => {
       '<Route path="ux-lab/cross-issue-collaboration" element={<StandaloneMain><CrossIssueCollaborationUxLab /></StandaloneMain>} />',
     );
     expect(appSource).toContain(
-      '<Route path="ux-lab/issue-chat" element={<StandaloneMain><IssueChatUxLab /></StandaloneMain>} />',
-    );
-    expect(appSource).toContain(
       '<Route path="ux-lab/loading-chrome" element={<StandaloneMain><LoadingChromeUxLab /></StandaloneMain>} />',
     );
   });

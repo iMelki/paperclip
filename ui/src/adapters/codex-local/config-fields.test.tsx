@@ -176,7 +176,8 @@ describe("Paperclip Runner Codex configuration", () => {
       await act(async () => toggle!.click());
       const config = buildCodexRunnerConfig(saved);
       expect(saved.runner).toBe("auto");
-      expect(config.dangerouslyBypassApprovalsAndSandbox).toBe(extraArgs !== "");
+      // Fork: the sandbox bypass is off by default, so the toggle always switches it on.
+      expect(config.dangerouslyBypassApprovalsAndSandbox).toBe(true);
       expect(toggle?.getAttribute("aria-checked")).toBe(String(resolveCodexLocalCliPolicy(config).bypass));
     } finally {
       await act(async () => root.unmount());

@@ -62,6 +62,16 @@ async function flushReact() {
   });
 }
 
+/** Upstream asks "Terminate <agent>?" first; the request goes out only after that. */
+async function confirmTermination() {
+  expect(mockAgentsApi.terminate).not.toHaveBeenCalled();
+  const confirmButton = Array.from(document.body.querySelectorAll("button"))
+    .find((button) => button.textContent?.trim() === "Terminate agent");
+  expect(confirmButton).toBeTruthy();
+  await act(async () => { confirmButton?.click(); });
+  await flushReact();
+}
+
 function makeAgent(overrides: Partial<Agent> = {}): Agent {
   return {
     id: "agent-1",
@@ -224,6 +234,7 @@ describe("AgentActionButtons", () => {
       terminateButton?.click();
     });
     await flushReact();
+    await confirmTermination();
 
     expect(mockAgentsApi.terminate).toHaveBeenCalledWith("agent-1", "company-1");
     expect(onTerminateSuccess).toHaveBeenCalledWith(expect.objectContaining({
@@ -251,6 +262,7 @@ describe("AgentActionButtons", () => {
       terminateButton?.click();
     });
     await flushReact();
+    await confirmTermination();
 
     expect(onBeforeNavigate).toHaveBeenCalledOnce();
     expect(mockAgentsApi.terminate).not.toHaveBeenCalled();
@@ -281,6 +293,7 @@ describe("AgentActionButtons", () => {
       terminateButton?.click();
     });
     await flushReact();
+    await confirmTermination();
 
     render(agent, {
       hasPendingNavigationChanges: true,

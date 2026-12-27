@@ -180,7 +180,7 @@ function GitHubOAuthCompanySetup({ companyId, companyName, companyScope }: {
         unknownCreates.current.add(draftKey(snapshot));
         setMessage("Preparing this company's GitHub connection…");
         const result = await toolsApi.connectApp(companyId, {
-          galleryKey: "github", methodKey: "rest-oauth", name: "GitHub OAuth",
+          galleryKey: "github", connectionMethodKey: "rest-oauth", name: "GitHub OAuth",
           credentialValues: { "credentials.clientId": snapshot.clientId.trim() },
           credentialSecretRefs: [{ configPath: "oauth.client_secret", secretId: snapshot.secret!.secretId,
             versionSelector: snapshot.secret!.version ?? "latest", required: true, label: "OAuth client secret" }],

@@ -39,6 +39,7 @@ export function SetupPanel({
 }) {
   return (
     <div className="space-y-10">
+      {isNativeGitHubOAuthConnection(connection) && <GitHubOAuthVerificationNotice connection={connection} />}
       {identities}
       <SetupLinkSection title="Agents" summary={agentsSummary} onClick={onOpenPermissions} />
       <SetupLinkSection
@@ -57,6 +58,35 @@ export function SetupPanel({
         <PostHogConfigurationSection connection={connection} />
       )}
     </div>
+  );
+}
+
+/** Fork: the native GitHub OAuth connection (REST transport, `rest-oauth` method). */
+function isNativeGitHubOAuthConnection(connection: ToolConnection) {
+  return connection.transport === "rest_api" && connection.config?.sourceTemplateKey === "github"
+    && connection.config?.methodKey === "rest-oauth";
+}
+
+/**
+ * Fork: a saved GitHub authorization is not proof of live access. Show only when the
+ * connection was last verified (healthy, active, enabled, unexpired token) and say so.
+ */
+export function GitHubOAuthVerificationNotice({ connection }: { connection: ToolConnection }) {
+  const oauth = connection.config?.oauth;
+  const expiresAt = oauth && typeof oauth === "object" && !Array.isArray(oauth)
+    ? Date.parse(String((oauth as Record<string, unknown>).expiresAt ?? ""))
+    : Number.NaN;
+  const lastVerified = ["ok", "healthy"].includes(connection.healthStatus ?? "")
+    && connection.status === "active" && connection.enabled !== false && expiresAt > Date.now();
+  return (
+    <section className="rounded-xl border border-border bg-card px-5 py-4" data-testid="github-oauth-verification">
+      <h2 className="text-sm font-bold text-foreground">
+        {lastVerified ? "GitHub last verified" : "GitHub needs verification or reconnecting"}
+      </h2>
+      <p className="mt-0.5 text-sm text-muted-foreground">
+        Saved authorization is not live access proof. Recheck the connection or reconnect to verify current permissions.
+      </p>
+    </section>
   );
 }
 
