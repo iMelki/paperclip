@@ -6,6 +6,19 @@ import { fileURLToPath } from 'node:url';
 const MIGRATIONS_DIRECTORY = 'packages/db/src/migrations/';
 const MIGRATION_FILE_PATTERN = /^packages\/db\/src\/migrations\/(\d{4})_[^/]+\.sql$/;
 
+// Four upstream migrations from the 2026-12-24 upstream sync (#339). The fork
+// had moved upstream's earlier files up by four, so its target branch already
+// used these numbers. The owner let exactly these four files through on
+// 2026-12-28. Databases are not affected, because the migrator finds applied
+// migrations by their content and not by their number. Do not add to this list
+// without the owner's approval.
+export const ORDER_EXEMPT_MIGRATIONS = new Set([
+  '0231_remove_app_connection_wide_includes',
+  '0232_fixed_hannibal_king',
+  '0233_living_dreaming_celestial',
+  '0234_provider_trace_records',
+].map((name) => `${MIGRATIONS_DIRECTORY}${name}.sql`));
+
 function parseMigration(file) {
   const match = file.match(MIGRATION_FILE_PATTERN);
   return match ? { file, number: Number.parseInt(match[1], 10) } : null;
@@ -40,13 +53,19 @@ export function checkMigrationOrder(baseMigrationFiles, prMigrationFiles) {
     { file: '(none)', number: -1 },
   );
   const outOfOrder = prMigrations.filter(
-    (migration) => migration.number <= latestBaseMigration.number,
+    (migration) => migration.number <= latestBaseMigration.number
+      && !ORDER_EXEMPT_MIGRATIONS.has(migration.file),
   );
 
   if (outOfOrder.length === 0) {
     return {
       passed: true,
-      message: `All new migrations follow ${latestBaseMigration.file}.`,
+      message: [
+        `All new migrations follow ${latestBaseMigration.file}.`,
+        ...prMigrationFiles
+          .filter((file) => ORDER_EXEMPT_MIGRATIONS.has(file))
+          .map((file) => `Exempt from the number order by the owner: ${file}`),
+      ].join('\n'),
     };
   }
 

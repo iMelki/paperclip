@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkMigrationCompatibility, checkMigrationOrder } from '../check-pr-migration-order.mjs';
+import { checkMigrationCompatibility, checkMigrationOrder, ORDER_EXEMPT_MIGRATIONS } from '../check-pr-migration-order.mjs';
 
 const migration = (name) => `packages/db/src/migrations/${name}.sql`;
 
@@ -40,6 +40,26 @@ test('fails when a PR inserts a migration before the target branch tip', () => {
   assert.equal(result.passed, false);
   assert.match(result.message, /0229_from_stale_branch\.sql/);
   assert.doesNotMatch(result.message, /- packages\/db\/src\/migrations\/0231_valid_but_after_stale\.sql/);
+});
+
+test('lets only the four migrations of the 2026-12-24 upstream sync reuse a number', () => {
+  const exempt = [
+    '0231_remove_app_connection_wide_includes',
+    '0232_fixed_hannibal_king',
+    '0233_living_dreaming_celestial',
+    '0234_provider_trace_records',
+  ].map(migration);
+  assert.deepEqual([...ORDER_EXEMPT_MIGRATIONS], exempt);
+
+  const base = [migration('0234_on_target')];
+  const passed = checkMigrationOrder(base, exempt);
+  assert.equal(passed.passed, true);
+  assert.match(passed.message, /Exempt from the number order by the owner: .*0231_remove_app_connection_wide_includes\.sql/);
+
+  const failed = checkMigrationOrder(base, [...exempt, migration('0231_another_file')]);
+  assert.equal(failed.passed, false);
+  assert.match(failed.message, /- .*0231_another_file\.sql/);
+  assert.doesNotMatch(failed.message, /- .*0232_fixed_hannibal_king\.sql/);
 });
 
 test('fails a new migration the classifier cannot prove safe under the running release', async () => {
