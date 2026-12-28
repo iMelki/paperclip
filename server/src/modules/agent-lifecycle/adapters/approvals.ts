@@ -6,7 +6,7 @@ import { approvalResolutionRecords, resolvableApprovalStatuses } from "../../../
 import {
   enforceHireApprovalPermissionBoundary,
   restoreHireApprovalPayloadFromPendingAgent,
-} from "../../../services/hire-approval-payload.js";
+} from "../../../lib/hire-approval-payload.js";
 import { agentRecords } from "./records.js";
 import { createLifecycleStore } from "./postgres.js";
 import type { LifecycleEffects } from "./effects.js";

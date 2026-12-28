@@ -87,7 +87,7 @@ test("release selection includes every chat runtime patch and the existing ACPX 
   t.after(() => rmSync(destination, { recursive: true, force: true }));
   for (const [name, version] of [
     ...required,
-    ["acpx", "0.13.1"],
+    ["acpx", "0.22.0"],
     ["@agentclientprotocol/claude-agent-acp", "0.73.0"],
     ["@agentclientprotocol/codex-acp", "1.6.2"],
   ]) {
@@ -107,7 +107,7 @@ test("release selection includes every chat runtime patch and the existing ACPX 
     selected.map(({ specifier }) => specifier).sort(),
     [
       ...required.map(([name, version]) => `${name}@${version}`),
-      "acpx@0.13.1",
+      "acpx@0.22.0",
       "@agentclientprotocol/claude-agent-acp@0.73.0",
       "@agentclientprotocol/codex-acp@1.6.2",
     ].sort(),

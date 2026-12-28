@@ -7,7 +7,7 @@ import {
   defaultAgentPermissions,
   normalizeAgentPermissions as normalizeStoredAgentPermissions,
   type NormalizedAgentPermissions,
-} from "../lib/agent-permissions.js";
+} from "./agent-permissions.js";
 
 // The fork's role-keyed helpers, expressed over upstream's agent-permissions
 // module (stored context: a missing grant never becomes a new grant).

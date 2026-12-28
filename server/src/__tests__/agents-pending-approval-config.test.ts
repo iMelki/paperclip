@@ -20,7 +20,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { agentService } from "../services/agents.ts";
 import { approvalService } from "../services/approvals.ts";
-import { redactHireApprovalConfigForPersistence } from "../services/hire-approval-payload.ts";
+import { redactHireApprovalConfigForPersistence } from "../lib/hire-approval-payload.ts";
 import { REDACTED_EVENT_VALUE } from "../redaction.ts";
 import { paperclipRunnerSupportsPlatform } from "@paperclipai/shared";
 

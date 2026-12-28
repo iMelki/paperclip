@@ -23,7 +23,7 @@ import {
   enforceHireApprovalPermissionBoundary,
   prepareNormalizedHireApprovalPayloadForPersistence,
   restoreHireApprovalPayloadFromPendingAgent,
-} from "./hire-approval-payload.js";
+} from "../lib/hire-approval-payload.js";
 
 export function approvalRecords(db: Db) {
   const instanceSettings = instanceSettingsService(db);
