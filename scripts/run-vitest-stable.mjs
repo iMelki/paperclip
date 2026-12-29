@@ -10,6 +10,7 @@ import {
 import { loadShardDurations, selectGeneralServerShard } from "./general-server-shard.mjs";
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
+import { suiteMemoryOption } from "./ci/serialized-suite-memory.mjs";
 import { stableRunRetryArgs } from "./ci/vitest-retry.mjs";
 import { runUnderSharedPostgres, shouldWrapWithSharedPostgres } from "./ci/vitest-shared-postgres.mjs";
 import { resolveServerParallelWorkers } from "./ci/vitest-workers.mjs";
@@ -398,7 +399,7 @@ function selectSerializedSuites(routeTests, shardIndex, shardCount) {
   return routeTests.filter((_, index) => index % shardCount === shardIndex);
 }
 
-function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}) {
+function runVitest(args, label, { serverExcludes = [], subcommand = "run", nodeOptions } = {}) {
   console.log(`\n[test:run] ${label}`);
   invocationIndex += 1;
   const tempRootParent = process.platform === "win32" ? os.tmpdir() : "/tmp";
@@ -415,6 +416,8 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     // TEMP and TMP matter on Windows, where Node ignores TMPDIR (#56).
     ...ephemeralChildEnv(path.join(testRoot, "t")),
   }, gitLocalEnvironmentVariableNames);
+  // Vitest hands its own --execArgv to no project's workers, so this goes by the environment.
+  if (nodeOptions) env.NODE_OPTIONS = [env.NODE_OPTIONS, nodeOptions].filter(Boolean).join(" ");
   delete env.PAPERCLIP_VITEST_EXCLUDE_FILE;
   mkdirSync(env.PAPERCLIP_HOME, { recursive: true });
   mkdirSync(env.TMPDIR, { recursive: true });
@@ -783,6 +786,7 @@ function runSerializedSuites(routeTests, shardIndex, shardCount, allowEmptyShard
         "--isolate",
       ],
       routeTest.repoPath,
+      { nodeOptions: suiteMemoryOption(routeTest.repoPath) },
     );
   }
 }

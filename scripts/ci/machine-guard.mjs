@@ -11,6 +11,9 @@
 // It also says when the whole machine was paused from outside. A paused machine
 // runs nothing, so its own timers stand still while the date moves on. Tests then
 // time out, or GitHub loses the runner, without anything being wrong in the code.
+//
+// Each report also splits the machine's use between this step and everything else
+// on it, so a slow step can be told from a machine that is busy with other work.
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -55,6 +58,53 @@ export function pauseMeter({ date = Date.now, timer = () => performance.now() } 
   };
 }
 
+/**
+ * Memory and CPU use of this step and of everything else on the machine, since the last call.
+ * It names programs only, never their arguments, because a public repository's log is public.
+ */
+export function usageMeter({ list = () => readdirSync("/proc"), stat = (pid) => readFileSync(`/proc/${pid}/stat`, "utf8"), timer = () => performance.now(), pageBytes = 4096, ticks = 100 } = {}) {
+  let last = { time: timer(), cpu: new Map() };
+  return (own) => {
+    const mine = new Set(own);
+    const now = { time: timer(), cpu: new Map() };
+    const seconds = Math.max((now.time - last.time) / 1000, 0.001);
+    const total = { step: { memory: 0, cpus: 0 }, other: { memory: 0, cpus: 0 } };
+    const programs = new Map();
+    let pids;
+    try {
+      pids = list().filter((name) => /^\d+$/.test(name)).map(Number);
+    } catch {
+      return null;
+    }
+    for (const pid of pids) {
+      try {
+        const text = stat(pid);
+        const name = text.slice(text.indexOf("(") + 1, text.lastIndexOf(")"));
+        const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+        const used = Number(fields[11]) + Number(fields[12]);
+        const memory = Number(fields[21]) * pageBytes;
+        // A new process has used all of its time since the last call.
+        const cpus = Math.max(used - (last.cpu.get(pid) ?? 0), 0) / ticks / seconds;
+        now.cpu.set(pid, used);
+        const side = mine.has(pid) ? total.step : total.other;
+        side.memory += memory;
+        side.cpus += cpus;
+        if (mine.has(pid)) continue;
+        const program = programs.get(name) ?? { name, count: 0, memory: 0, cpus: 0 };
+        program.count += 1;
+        program.memory += memory;
+        program.cpus += cpus;
+        programs.set(name, program);
+      } catch {
+        // It ended while we looked.
+      }
+    }
+    last = now;
+    const by = (key) => [...programs.values()].sort((a, b) => b[key] - a[key]).slice(0, 3);
+    return { ...total, programs: [...new Set([...by("memory"), ...by("cpus")])] };
+  };
+}
+
 /** The process and everything it started, also what left its process group. */
 export function processTree(root, { list = () => readdirSync("/proc"), stat = (pid) => readFileSync(`/proc/${pid}/stat`, "utf8") } = {}) {
   const children = new Map();
@@ -85,7 +135,7 @@ function signalAll(pids, signal) {
   }
 }
 
-export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), log = console.error } = {}) {
+export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), usage = usageMeter(), log = console.error } = {}) {
   const report = (machine) => `memory free ${(machine.available / GB).toFixed(1)} of ${(machine.total / GB).toFixed(1)} GB, disk free ${(machine.disk / GB).toFixed(1)} GB, load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} CPUs`;
   let first = read();
   log(`[machine-guard] start: ${report(first)}`);
@@ -121,6 +171,13 @@ export async function runGuarded(command, args, { read = readMachine, floors, ne
     // Lower priority is a courtesy. The floor below is the protection.
   }
 
+  usage([]);
+  const reportUsage = () => {
+    const used = usage(processTree(child.pid));
+    if (!used) return;
+    const show = ({ memory, cpus }) => `${(memory / GB).toFixed(1)} GB, ${cpus.toFixed(1)} CPUs`;
+    log(`[machine-guard] this step: ${show(used.step)}; the rest of the machine: ${show(used.other)} (${used.programs.map((program) => `${program.count} ${program.name} ${show(program)}`).join("; ")})`);
+  };
   let stopped = null;
   let reported = Date.now();
   let kill;
@@ -137,10 +194,12 @@ export async function runGuarded(command, args, { read = readMachine, floors, ne
     if (Date.now() - reported >= reportMs) {
       reported = Date.now();
       log(`[machine-guard] ${report(machine)}`);
+      reportUsage();
     }
     const reason = stopped ? null : shortage(machine, floors);
     if (!reason) return;
     stopped = reason;
+    reportUsage();
     log(`[machine-guard] Stopping the step: ${reason}. ${report(machine)}`);
     stop("SIGTERM");
   }, intervalMs);

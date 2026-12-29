@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pauseMeter, processTree, readMachine, runGuarded, shortage } from "./machine-guard.mjs";
+import { pauseMeter, processTree, readMachine, runGuarded, shortage, usageMeter } from "./machine-guard.mjs";
 
 const GB = 1024 ** 3;
 const room = { total: 16 * GB, available: 8 * GB, disk: 50 * GB };
@@ -42,6 +42,30 @@ test("tells a paused machine from a slow one, and says so", async () => {
   const pauses = [0, 295, 3];
   await runGuarded(node, ["-e", "setTimeout(() => {}, 400)"], { read: () => room, intervalMs: 20, paused: () => pauses.shift() ?? 0, log: (line) => lines.push(line) });
   assert.deepEqual(lines.filter((line) => line.includes("paused")), ["[machine-guard] The whole machine was paused for 295 seconds, from outside this step."]);
+});
+
+test("splits memory and CPU use between the step and the rest, naming programs only", () => {
+  // Fields after the name: state, parent, ..., user ticks (12th), system ticks (13th), ..., resident pages (22nd).
+  const line = (pid, name, used, pages) => `${pid} (${name}) S 1 ${"0 ".repeat(9)}${used} 0 ${"0 ".repeat(8)}${pages} 0`;
+  let processes = { 5: line(5, "node", 100, 1000), 8: line(8, "a (b) c", 1000, 5000), 9: line(9, "a (b) c", 0, 1000) };
+  let time = 0;
+  const usage = usageMeter({ list: () => [...Object.keys(processes), "self", "77"], stat: (pid) => processes[pid] ?? assert.fail("gone"), timer: () => time, pageBytes: 1, ticks: 100 });
+  time = 10_000;
+  usage([5]);
+  processes = { 5: line(5, "node", 300, 2000), 8: line(8, "a (b) c", 3000, 5000), 9: line(9, "a (b) c", 1000, 1000) };
+  time = 20_000;
+  assert.deepEqual(usage([5]), {
+    step: { memory: 2000, cpus: 0.2 },
+    other: { memory: 6000, cpus: 3 },
+    programs: [{ name: "a (b) c", count: 2, memory: 6000, cpus: 3 }],
+  });
+  assert.equal(usageMeter({ list: () => { throw new Error("no /proc"); } })([5]), null);
+});
+
+test("reports what else runs on the machine beside its own figures", async () => {
+  const lines = [];
+  await runGuarded(node, ["-e", "setTimeout(() => {}, 400)"], { read: () => room, intervalMs: 20, reportMs: 100, log: (line) => lines.push(line) });
+  assert.match(lines.join("\n"), /this step: \d+\.\d GB, \d+\.\d CPUs; the rest of the machine: \d+\.\d GB/);
 });
 
 test("passes the step's own result through", async () => {
