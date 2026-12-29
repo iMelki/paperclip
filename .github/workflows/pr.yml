@@ -284,7 +284,7 @@ jobs:
       - name: Verify release registry test coverage
         run: |
           node scripts/ci/machine-guard.mjs pnpm run test:release-registry
-          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/machine-guard.test.mjs scripts/vitest-temp-roots.test.mjs
+          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
 
   general_tests:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
@@ -496,21 +496,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Show who owns the folders around this job
-        # The Runner refuses an agent whose folders another user could change, so
-        # its tests depend on the machine's folder owners and modes.
-        run: |
-          id; umask; cat /proc/self/uid_map
-          for directory in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "${TMPDIR:-/tmp}"; do
-            while :; do
-              stat -c '%u:%g %a %n' "$directory"
-              [ "$directory" = / ] && break
-              directory="$(dirname "$directory")"
-            done
-          done
-
       - name: Verify Paperclip Runner
-        run: node scripts/ci/machine-guard.mjs pnpm --filter @paperclipai/paperclip-runner check:all
+        # The Runner refuses agent files that another user could change, so its tests
+        # need folders that are ours and that a group can't write to.
+        run: |
+          umask 022
+          bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm --filter @paperclipai/paperclip-runner check:all
 
       - name: Build
         env:
