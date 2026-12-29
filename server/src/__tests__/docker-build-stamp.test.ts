@@ -24,7 +24,6 @@ import { runnerImageExpectationProblem } from "../../../scripts/check-runner-ima
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const dockerfile = readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
 const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "docker.yml"), "utf8");
-const previewWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
 const mergeGroupWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "docker-merge-group.yml"), "utf8");
 const appCheckWorkflow = readFileSync(path.join(repoRoot, ".github", "workflows", "docker-app-check.yml"), "utf8");
 
@@ -73,11 +72,9 @@ describe("docker build-stamp wiring", () => {
     ).toBeLessThan(serverBuildIdx);
   });
 
-  it("passes PAPERCLIP_BUILD_COMMIT as a build-arg for standard and explicit preview builds", () => {
-    for (const [name, source] of [["standard", workflow], ["preview", previewWorkflow]]) {
-      expect(source, `${name} must pass the source commit into the image build`)
-        .toMatch(/^\s*PAPERCLIP_BUILD_COMMIT=\$\{\{ (?:github.sha|inputs.source_ref) \}\}$/m);
-    }
+  it("passes PAPERCLIP_BUILD_COMMIT as a build-arg for the standard and the cloud image", () => {
+    expect(workflow.match(/^\s*target: \w+$/gm)?.map((line) => line.trim())).toEqual(["target: production", "target: cloud"]);
+    expect(workflow.match(/^\s*PAPERCLIP_BUILD_COMMIT=\$\{\{ github\.sha \}\}$/gm)).toHaveLength(2);
   });
 });
 
@@ -172,12 +169,11 @@ describe("Application image Runner", () => {
   it("gives an inline Runner the build commit as its revision and no publication argument", () => {
     const runner = stageBody(dockerfile, "runner-artifacts-build");
     expect(runner).toContain('revision="${PAPERCLIP_RUNNER_SOURCE_REVISION:-${PAPERCLIP_BUILD_COMMIT}}";');
-    for (const [name, source] of [["standard", workflow], ["preview", previewWorkflow], ["merge group", mergeGroupWorkflow], ["pull request", appCheckWorkflow]]) {
+    for (const [name, source] of [["standard", workflow], ["merge group", mergeGroupWorkflow], ["pull request", appCheckWorkflow]]) {
       expect(source, name).toContain("PAPERCLIP_BUILD_COMMIT=");
       expect(source, name).not.toMatch(/PAPERCLIP_RUNNER_(?:SOURCE_REVISION|IMAGE_PUBLICATION)/);
-      if (name !== "standard" && name !== "merge group") expect(source, name).not.toMatch(/runner-artifacts|build-contexts?\b/);
+      if (name !== "merge group") expect(source, name).not.toMatch(/runner-artifacts|build-contexts?\b/);
     }
-    expect(workflow.match(/runner-artifacts|build-contexts?\b/g)).toEqual(["runner-artifacts", "build-contexts"]);
     expect(mergeGroupWorkflow.match(/runner-artifacts|build-contexts?\b/g)).toEqual(["runner-artifacts", "build-contexts"]);
   });
 });
@@ -213,12 +209,12 @@ describe("Standard image remote provider pack", () => {
     expect(dockerfile).not.toContain("provision-grok.mjs");
   });
 
-  it("lets explicit cloud preview builds inherit the same pack and configuration", () => {
+  it("lets the cloud image inherit the same pack and configuration", () => {
     const cloud = stageBody(dockerfile, "cloud");
     expect(cloud).toContain("FROM production AS cloud");
     expect(cloud).not.toContain("/opt/paperclip-runner/provider-pack");
     expect(cloud).not.toContain("PAPERCLIP_RUNNER_REMOTE_PROVIDER_PACK_PATH");
     expect(dockerfile.match(/build-provider-pack\.mjs/g)).toHaveLength(1);
-    expect(previewWorkflow).toMatch(/^\s*target: cloud$/m);
+    expect(workflow).toMatch(/^\s*target: cloud$/m);
   });
 });
