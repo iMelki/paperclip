@@ -113,17 +113,17 @@ describe("codex model discovery via the CLI models cache", () => {
     expect(ids).not.toContain("");
   });
 
-  it("serves repeated listings from the TTL cache and refreshes on demand", async () => {
+  it("shows a newly saved model in the next listing and after a refresh", async () => {
     writeCache(tempHome, { models: [cacheEntry({ slug: "gpt-5.5" })] });
     const first = await listCodexModels();
     expect(first.map((m) => m.id)).toContain("gpt-5.5");
 
-    // Rewrite the file: an ordinary listing still serves the cached catalog,
-    // while an explicit refresh re-reads the file.
+    // Fork: every listing reads the client's saved list again, so a new model
+    // shows without a refresh. Upstream keeps the first list for a while.
     writeCache(tempHome, { models: [cacheEntry({ slug: "gpt-6-new" })] });
     const second = await listCodexModels();
     expect(second.map((m) => m.id)).toContain("gpt-5.5");
-    expect(second.map((m) => m.id)).not.toContain("gpt-6-new");
+    expect(second.map((m) => m.id)).toContain("gpt-6-new");
 
     const refreshed = await refreshCodexModels();
     expect(refreshed.map((m) => m.id)).toContain("gpt-6-new");

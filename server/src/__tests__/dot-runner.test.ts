@@ -69,6 +69,14 @@ function uploadGrantUrl(grant: { url: string } | { attachment: unknown }) {
   return new URL(grant.url);
 }
 
+/** Uploads reach storage as a stream since attachments spool to disk. */
+async function uploadBytes(body: Buffer | Readable): Promise<Buffer> {
+  if (Buffer.isBuffer(body)) return body;
+  const chunks: Buffer[] = [];
+  for await (const chunk of body) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks);
+}
+
 describe("durable Dot Runner integration", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: ReturnType<typeof createDb>;
@@ -574,10 +582,10 @@ describe("durable Dot Runner integration", () => {
     const files = new Map<string, Buffer>();
     const transfers = createPublicMcpTransfers(db, f.oauth, async () => { throw new Error("Personal API dispatch forbidden"); }, {
       provider: "local_disk", putFile: async input => {
-        if (!Buffer.isBuffer(input.body)) throw new Error("Expected bounded upload bytes");
-        files.set(input.objectKey!, input.body);
+        const body = await uploadBytes(input.body);
+        files.set(input.objectKey!, body);
         return { provider: "local_disk", objectKey: input.objectKey!, contentType: input.contentType, originalFilename: input.originalFilename,
-          byteSize: input.body.length, sha256: createHash("sha256").update(input.body).digest("hex") };
+          byteSize: body.length, sha256: createHash("sha256").update(body).digest("hex") };
       }, getObject: async (_company, key) => ({ stream: Readable.from(files.get(key)!) }),
       headObject: async () => ({ exists: true }), deleteObject: async (_company, key) => { files.delete(key); },
     }, { pathPrefix: "/mcp/runner/files", agentSession: { authorize: (principal, sessionId, taskId, write, database) => dotRunnerBroker(database ?? db).authorizeFileSession(principal, sessionId, taskId, write) } });
@@ -3235,11 +3243,11 @@ describe("durable Dot Runner integration", () => {
           const uploadStorageRelease = new Promise<void>(resolve => { releaseUploadStorage = resolve; });
           const transfers = createPublicMcpTransfers(db, f.oauth, async () => { throw new Error("Personal API dispatch forbidden"); }, {
             provider: "local_disk", putFile: async input => {
-              if (!Buffer.isBuffer(input.body)) throw new Error("Expected bounded bytes");
-              const objectKey = input.objectKey!; files.set(objectKey, input.body);
+              const body = await uploadBytes(input.body);
+              const objectKey = input.objectKey!; files.set(objectKey, body);
               if (revokeDuringUpload) { storingUpload = true; await uploadStorageRelease; }
-              return { provider: "local_disk", objectKey, contentType: input.contentType, byteSize: input.body.length,
-                sha256: createHash("sha256").update(input.body).digest("hex"), originalFilename: input.originalFilename };
+              return { provider: "local_disk", objectKey, contentType: input.contentType, byteSize: body.length,
+                sha256: createHash("sha256").update(body).digest("hex"), originalFilename: input.originalFilename };
             }, getObject: async (_company, key) => ({ stream: Readable.from(files.get(key)!) }),
             headObject: async () => ({ exists: true }), deleteObject: async (_company, key) => { files.delete(key); },
           }, { pathPrefix: "/mcp/runner/files", agentSession: { authorize: (principal, sessionId, taskId, write, database) => dotRunnerBroker(database ?? db).authorizeFileSession(principal, sessionId, taskId, write) } });

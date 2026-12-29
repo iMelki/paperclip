@@ -97,6 +97,9 @@ const generalWorkspacesBGroupName = "general-workspaces-b";
 const generalWorkspacesAProjects = ["@paperclipai/ui", "paperclipai"];
 const generalWorkspacesBProjects = nonServerProjects.filter((project) => !generalWorkspacesAProjects.includes(project));
 const generalGroupNames = [generalServerGroupName, generalWorkspacesAGroupName, generalWorkspacesBGroupName];
+// Only on request: the chat suites alone. A full run already has them in general-server.
+const generalChatGroupName = "general-chat";
+const chatSuitesPrefix = "server/src/__tests__/chat-channels/";
 const serializedServerVitestArgs = [
   "--no-file-parallelism",
   "--maxWorkers=1",
@@ -327,7 +330,7 @@ function parseCliOptions(argv) {
   const shardAllowed =
     mode === serializedModeName ||
     (mode === generalModeName &&
-      (group === generalServerGroupName || group === generalWorkspacesAGroupName));
+      [generalServerGroupName, generalWorkspacesAGroupName, generalChatGroupName].includes(group));
   if (!shardAllowed && shardIndex !== null) {
     fail(
       "--shard-index/--shard-count are only valid with --mode serialized or the sharded general groups.",
@@ -338,8 +341,8 @@ function parseCliOptions(argv) {
     fail("--group is only valid with --mode general.");
   }
 
-  if (group !== null && !generalGroupNames.includes(group)) {
-    fail(`Unknown group "${group}". Expected one of: ${generalGroupNames.join(", ")}.`);
+  if (group !== null && ![...generalGroupNames, generalChatGroupName].includes(group)) {
+    fail(`Unknown group "${group}". Expected one of: ${[...generalGroupNames, generalChatGroupName].join(", ")}.`);
   }
 
   if (shardIndex !== null) {
@@ -472,7 +475,29 @@ function runProjectGroup(projects, groupName, shardIndex = null, shardCount = nu
   }
 }
 
+/** Files have their own process, home and database, so whole files can overlap. Cases inside one file stay serial. */
+function serverFileArgs() {
+  return requestedWorkers > 1 && !hasSharedTestDatabase
+    ? ["--pool=forks", "--isolate", "--fileParallelism", `--maxWorkers=${requestedWorkers}`]
+    : serializedServerVitestArgs;
+}
+
+function runChatGroup(shardIndex, shardCount) {
+  const suites = generalServerTestFiles.filter((file) => file.startsWith(chatSuitesPrefix));
+  const selected = shardCount === null ? suites : selectSerializedSuites(suites, shardIndex, shardCount);
+  const suffix = shardCount === null ? "" : ` shard ${shardIndex + 1}/${shardCount}`;
+  console.log(`\n[test:run] ${generalChatGroupName}${suffix} running ${selected.length} of ${suites.length} suites`);
+  // No file arguments would run every server suite.
+  if (selected.length === 0) return;
+  runVitest(["--project", "@paperclipai/server", ...serverFileArgs(), ...selected], `${generalChatGroupName}${suffix}`);
+}
+
 function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCount = null, allowEmptyShard = false) {
+  if (groupName === generalChatGroupName) {
+    runChatGroup(shardIndex, shardCount);
+    return;
+  }
+
   if (groupName === generalServerGroupName) {
     if (shardCount !== null && shardCount > 1) {
       const shardFiles = selectGeneralServerShard(
@@ -500,11 +525,7 @@ function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCount = 
         [
           "--project",
           "@paperclipai/server",
-          // Files have their own process, home and database, so whole files can
-          // overlap. The cases inside one file stay serial.
-          ...(requestedWorkers > 1 && !hasSharedTestDatabase
-            ? ["--pool=forks", "--isolate", "--fileParallelism", `--maxWorkers=${requestedWorkers}`]
-            : serializedServerVitestArgs),
+          ...serverFileArgs(),
           ...shardFiles,
         ],
         `${groupName} shard ${shardIndex + 1}/${shardCount}`,
