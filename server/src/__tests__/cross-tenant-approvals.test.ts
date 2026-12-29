@@ -132,7 +132,9 @@ describeEmbeddedPostgres("cross-tenant approval payload and requester isolation"
     const approveRes = await request(app)
       .post(`/api/approvals/${legacyApprove!.id}/approve`)
       .send({ decisionNote: "approve" });
-    expect(approveRes.status).toBe(200);
+    // Fork: approving a hire needs a pending agent of the same company, so the
+    // decision itself is refused instead of recorded without effect.
+    expect(approveRes.status).toBe(422);
     const [afterApprove] = await db.select().from(agents).where(eq(agents.id, pendingAgentBId));
     expect(afterApprove?.status).toBe("pending_approval");
     expect(afterApprove?.lifecycleState).toBe("pending_approval");

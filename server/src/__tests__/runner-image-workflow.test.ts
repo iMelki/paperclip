@@ -14,7 +14,19 @@ import { RUNNER_IMAGE_CONTEXT_INPUTS } from "../../../scripts/runner-image-ident
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "runner-image.yml"), "utf8");
+// Fork: every job first turns away pull requests from other repositories, and the
+// first job runs in upstream's repository only. Both only narrow a condition. Take
+// them off so that the rest pins upstream's own conditions as they are.
+const foreignPullRequestGuard = "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (";
+const workflow = readFileSync(path.join(repoRoot, ".github", "workflows", "runner-image.yml"), "utf8")
+  .replace(/^( {4}if: )"(.*)"$/gm, (_line, start: string, condition: string) => {
+    const guard = condition.indexOf(foreignPullRequestGuard);
+    const before = guard < 0 ? "" : condition.slice(0, guard);
+    if (guard < 0 || !["", "github.repository == 'paperclipai/paperclip' && "].includes(before) || !condition.endsWith(")")) {
+      throw new Error(`Unexpected fork condition: ${condition}`);
+    }
+    return start + condition.slice(guard + foreignPullRequestGuard.length, -1);
+  });
 const mergeReview = readFileSync(path.join(repoRoot, ".github", "workflows", "pr-merge-review.yml"), "utf8");
 const smoke = readFileSync(path.join(repoRoot, "docker", "runner-image", "Dockerfile.smoke"), "utf8");
 
@@ -282,9 +294,10 @@ describe("Runner image workflow", () => {
     }
   });
 
-  it("builds and caches on the standard GitHub-hosted matrix runners", () => {
+  // Fork: only self-hosted runners.
+  it("builds and caches on the self-hosted runners", () => {
     for (const job of [jobs.build, jobs.cache]) {
-      expect(/^ {4}runs-on: (.+)$/m.exec(job)?.[1]).toBe("${{ matrix.runner }}");
+      expect(/^ {4}runs-on: (.+)$/m.exec(job)?.[1]).toBe("[self-hosted, rf-paperclip]");
       expect(job).not.toMatch(/cloud-release-32|CORE_PUBLICATION_RUNNER|runs-on\/fleet=/);
     }
   });

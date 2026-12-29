@@ -314,6 +314,23 @@ describe("errorHandler", () => {
     });
   });
 
+  it("keeps the stable error code of a setup failure, but no code that a request or provider brought", () => {
+    const answer = (code: string, body: unknown = {}) => {
+      const req = { ...makeReq(), method: "POST", originalUrl: "/api/chat-endpoints/endpoint-1/setup", body } as unknown as Request;
+      const res = makeRes();
+      errorHandler(new HttpError(422, "inventory outage", { code }), req, res, vi.fn());
+      return vi.mocked(res.json).mock.calls[0]![0];
+    };
+    expect(answer("chat_provider_inventory_failed")).toMatchObject({
+      code: "chat_provider_inventory_failed",
+      details: { code: "chat_provider_inventory_failed" },
+    });
+    for (const hidden of ["4/0AeanS0bXyZ", "123456", "abcdef"]) {
+      expect(JSON.stringify(answer(hidden))).not.toContain(hidden);
+    }
+    expect(JSON.stringify(answer("one_time_value", { code: "one_time_value" }))).not.toContain("one_time_value");
+  });
+
   it("returns 400 for Zod validation errors from another module instance", () => {
     const req = makeReq();
     const res = makeRes() as any;

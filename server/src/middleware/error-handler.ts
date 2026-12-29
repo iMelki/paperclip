@@ -131,6 +131,27 @@ function sanitizeSecretSensitiveResponse(
   );
 }
 
+/**
+ * The key redaction hides everything named `code`, because sign-in codes use that
+ * name. In our own error details it is the stable error code that clients act on.
+ * Only a snake_case identifier that the request didn't bring along is let through.
+ */
+function publicErrorCode(req: Request, code: unknown): { code?: string } {
+  if (typeof code !== "string" || code.length > 100 || !/^[a-z]+(?:_[a-z0-9]+)+$/.test(code)) return {};
+  return collectSensitiveStringValues(req.body).some((value) => value !== "" && code.includes(value)) ? {} : { code };
+}
+
+/** The same for validation issues, whose codes come from the validator's own fixed list. */
+function withValidationCodes(safeIssues: unknown, issues: unknown[]): unknown {
+  if (!Array.isArray(safeIssues)) return safeIssues;
+  return safeIssues.map((issue, index) => {
+    const code = (issues[index] as { code?: unknown } | null | undefined)?.code;
+    return issue && typeof issue === "object" && typeof code === "string" && /^[a-z]+(?:_[a-z]+)*$/.test(code)
+      ? { ...issue, code }
+      : issue;
+  });
+}
+
 /** Report a server-side crash to every error sink. */
 function reportCrash(error: Error, req: Request, reportToSentry = true): void {
   const tc = getTelemetryClient();
@@ -248,11 +269,11 @@ export function errorHandler(
       req,
       err.details,
     );
-    const responseDetails =
+    const responseDetails: Record<string, unknown> | null =
       responseDetailsValue &&
       typeof responseDetailsValue === "object" &&
       !Array.isArray(responseDetailsValue)
-        ? (responseDetailsValue as Record<string, unknown>)
+        ? { ...(responseDetailsValue as Record<string, unknown>), ...publicErrorCode(req, details?.code) }
         : null;
     recordResponsibleUserDenialFromHttpError(req, details);
     if (err.status >= 500) {
@@ -326,7 +347,7 @@ export function errorHandler(
             !workspaceRepairPreconditionFailure &&
             !boardAccessDenial &&
             responseDetailsValue
-              ? { details: responseDetailsValue }
+              ? { details: responseDetails ?? responseDetailsValue }
               : {}),
           },
     );
@@ -337,7 +358,7 @@ export function errorHandler(
   if (zodIssues) {
     res.status(400).json({
       error: "Validation error",
-      details: sanitizeSecretSensitiveResponse(req, zodIssues),
+      details: withValidationCodes(sanitizeSecretSensitiveResponse(req, zodIssues), zodIssues),
     });
     return;
   }

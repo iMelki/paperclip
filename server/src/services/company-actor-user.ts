@@ -8,7 +8,7 @@ export const BUILT_IN_BUNDLE_ACTOR_USER_ID = "built-in-bundles";
 
 const CONFIGURED_ACTOR_ENV = "PAPERCLIP_BUILT_IN_ACTOR_USER_ID";
 
-const log = logger.child({ service: "company-actor-user" });
+const LOG_CONTEXT = { service: "company-actor-user" };
 
 export function isBuiltInBundleActorUserId(userId: string | null | undefined): boolean {
   return (userId ?? "").trim() === BUILT_IN_BUNDLE_ACTOR_USER_ID;
@@ -89,8 +89,8 @@ export async function resolveEligibleCompanyActorUserId(
     ) {
       return configured;
     }
-    log.warn(
-      { companyId },
+    logger.warn(
+      { ...LOG_CONTEXT, companyId },
       "configured built-in actor user is missing or has no access to this company; that user will not be used",
     );
   }
@@ -104,8 +104,8 @@ export async function resolveEligibleCompanyActorUserId(
     return ownerId;
   }
 
-  log.error(
-    { companyId },
+  logger.error(
+    { ...LOG_CONTEXT, companyId },
     "no eligible company user for a built-in routine or recovery wake; the run will not start",
   );
   return null;
@@ -128,8 +128,8 @@ export async function resolveStoredResponsibleUserId(
     return resolveEligibleCompanyActorUserId(db, companyId);
   }
   if (await userRowExists(db, candidate)) return candidate;
-  log.error(
-    { companyId },
+  logger.error(
+    { ...LOG_CONTEXT, companyId },
     "responsible user is not an existing user; the write will not continue",
   );
   return null;
