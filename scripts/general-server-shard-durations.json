@@ -18,7 +18,6 @@
     "server/scripts/build-config.test.mjs": 10828,
     "server/scripts/bundle-runtime.test.mjs": 2999,
     "server/scripts/prepare-runner-vendor.test.mjs": 1400,
-    "server/scripts/reporting-lock-policy.test.mjs": 838,
     "server/scripts/sleep-otel-setup.test.mjs": 945,
     "server/scripts/sleep-qualification.test.mjs": 978,
     "server/scripts/typecheck-layers.test.mjs": 9834,
