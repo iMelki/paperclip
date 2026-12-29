@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pauseMeter, processTree, readMachine, runGuarded, shortage, usageMeter } from "./machine-guard.mjs";
+import { lowMemoryMeter, pauseMeter, processTree, readMachine, runGuarded, shortage, usageMeter } from "./machine-guard.mjs";
 
 const GB = 1024 ** 3;
 const room = { total: 16 * GB, available: 8 * GB, disk: 50 * GB };
@@ -22,6 +22,25 @@ test("names what ran short, and nothing while there is room", () => {
   assert.equal(shortage(room), null);
   assert.match(shortage({ ...room, available: 0.5 * GB }), /only 0\.5 GB of 16\.0 GB memory/);
   assert.match(shortage({ ...room, disk: 1 * GB }), /only 1\.0 GB of disk/);
+});
+
+test("gives a step that runs low a moment, and stops one that stays low", async () => {
+  let time = 0;
+  const low = lowMemoryMeter({ date: () => time });
+  const at = (seconds, gigabytes) => { time = seconds * 1000; return low({ ...room, available: gigabytes * GB }); };
+  assert.equal(at(0, 1.2), null);
+  assert.equal(at(40, 1.4), null);
+  assert.equal(at(50, 1.6), null);
+  assert.equal(at(60, 1.2), null);
+  assert.equal(at(100, 1.2), null);
+  assert.equal(at(105, 1.2), "less than 1.5 GB memory has been left for 45 seconds");
+
+  const lines = [];
+  const code = await runGuarded(node, ["-e", "setInterval(() => {}, 1000)"], {
+    read: () => ({ ...room, available: 1.2 * GB }), lowMemory: lowMemoryMeter({ seconds: 0.2 }), intervalMs: 50, graceMs: 200, log: (line) => lines.push(line),
+  });
+  assert.equal(code, 1);
+  assert.match(lines.at(-1), /Stopping the step: less than 1\.5 GB/);
 });
 
 test("finds descendants through their parents", () => {

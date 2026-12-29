@@ -21,6 +21,10 @@ import { pathToFileURL } from "node:url";
 
 const GB = 1024 ** 3;
 export const MEMORY_FLOOR = 1 * GB;
+// A healthy step can dip under this for a moment. When it stays there, the machine
+// has only the files it is reading left to drop, and everything on it stands still.
+export const MEMORY_LOW = 1.5 * GB;
+const LOW_SECONDS = 45;
 export const DISK_FLOOR = 2 * GB;
 // Less than this can be an ordinary clock correction.
 const PAUSE_SECONDS = 10;
@@ -45,6 +49,17 @@ export function shortage(machine, floors = {}) {
   if (machine.available < memory) return `only ${gb(machine.available)} GB of ${gb(machine.total)} GB memory is left`;
   if (machine.disk < disk) return `only ${gb(machine.disk)} GB of disk is left`;
   return null;
+}
+
+/** The reason to stop once memory has stayed low for a while, or null. */
+export function lowMemoryMeter({ low = MEMORY_LOW, seconds = LOW_SECONDS, date = Date.now } = {}) {
+  let since = null;
+  return (machine) => {
+    if (machine.available >= low) since = null;
+    else since ??= date();
+    if (since === null || date() - since < seconds * 1000) return null;
+    return `less than ${(low / GB).toFixed(1)} GB memory has been left for ${Math.round((date() - since) / 1000)} seconds`;
+  };
 }
 
 /** Seconds that the date moved on while the machine's own timers did not, since the last call. */
@@ -135,7 +150,7 @@ function signalAll(pids, signal) {
   }
 }
 
-export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), usage = usageMeter(), log = console.error } = {}) {
+export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), usage = usageMeter(), lowMemory = lowMemoryMeter(), log = console.error } = {}) {
   const report = (machine) => `memory free ${(machine.available / GB).toFixed(1)} of ${(machine.total / GB).toFixed(1)} GB, disk free ${(machine.disk / GB).toFixed(1)} GB, load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} CPUs`;
   let first = read();
   log(`[machine-guard] start: ${report(first)}`);
@@ -196,7 +211,7 @@ export async function runGuarded(command, args, { read = readMachine, floors, ne
       log(`[machine-guard] ${report(machine)}`);
       reportUsage();
     }
-    const reason = stopped ? null : shortage(machine, floors);
+    const reason = stopped ? null : shortage(machine, floors) ?? lowMemory(machine);
     if (!reason) return;
     stopped = reason;
     reportUsage();

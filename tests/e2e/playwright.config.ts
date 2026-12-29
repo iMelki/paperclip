@@ -109,8 +109,11 @@ function resolveExecutionMode(): { workers: number; fullyParallel: boolean } {
     // Scale parallel Chromium workers dynamically with runner CPU cores while
     // reserving headroom for the shared Node server + embedded Postgres:
     // 4-vCPU runner -> 2 workers; 8-vCPU runner (c8i.2xlarge) -> 4 workers.
+    // A machine shared with other work can set a lower ceiling than 4. Unlike
+    // PAPERCLIP_E2E_WORKERS, that leaves shards with a serial spec at 1 worker.
     const cpus = os.availableParallelism();
-    workers = Math.max(1, Math.min(4, Math.floor(cpus / 2)));
+    const ceiling = Number.parseInt(process.env.PAPERCLIP_E2E_MAX_WORKERS ?? "", 10) || 4;
+    workers = Math.max(1, Math.min(ceiling, Math.floor(cpus / 2)));
     fullyParallel = workers > 1;
   } else {
     workers = 1;
