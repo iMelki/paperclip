@@ -4703,7 +4703,7 @@ describe("remote provider pack manifest", () => {
         claude:
           "sha256:9d73d1f0f121fb96cc8badb28c22d5bff02d8582eb2e40360a81c189e1b9422a",
         codex:
-          "sha256:443491f4e814501a5dc47347e4510e84faeec9c9382e2d4e53bfe69386d5aabc",
+          "sha256:0f3911a0170d62ed16b20eaecd3b75f398b750a6ce9a68f07a3c10f3ef9654df",
       },
       artifacts: {
         grokLauncher: { path: "dist/providers/grok/launcher.cjs", sha256: digest(grokLauncher) },
@@ -11091,21 +11091,31 @@ describe("native startup restart detachment", () => {
       throw new LocalRuntimeApiListenerClosedError();
     });
     state.execute.mockReset();
-    await expect(executePaperclipNativeSession({
-      db: leaseDb(restarting),
-      execution: restarting,
-      runnerInstanceId: "runner",
-      useRunnerd: true,
-      runnerExecutionTarget: {
-        kind: "remote",
-        transport: "sandbox",
-        environmentId: "env-remote-drain",
-        leaseId: "lease-remote-drain",
-        remoteCwd: "/workspace",
-        runner: { execute: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0, signal: null, timedOut: false, pid: 1, startedAt: new Date().toISOString() })) },
-      } as never,
-    })).rejects.toBeInstanceOf(NativeControllerDetachedForRestartError);
-    expect(state.execute).not.toHaveBeenCalled();
+    // Its own state directory, so an earlier test's leftover root for this session can't answer first.
+    const root = await mkdtemp(join(tmpdir(), "native-remote-listener-closed-"));
+    const previous = process.env.PAPERCLIP_RUNNER_STATE_DIR;
+    process.env.PAPERCLIP_RUNNER_STATE_DIR = root;
+    try {
+      await expect(executePaperclipNativeSession({
+        db: leaseDb(restarting),
+        execution: restarting,
+        runnerInstanceId: "runner",
+        useRunnerd: true,
+        runnerExecutionTarget: {
+          kind: "remote",
+          transport: "sandbox",
+          environmentId: "env-remote-drain",
+          leaseId: "lease-remote-drain",
+          remoteCwd: "/workspace",
+          runner: { execute: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0, signal: null, timedOut: false, pid: 1, startedAt: new Date().toISOString() })) },
+        } as never,
+      })).rejects.toBeInstanceOf(NativeControllerDetachedForRestartError);
+      expect(state.execute).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.PAPERCLIP_RUNNER_STATE_DIR;
+      else process.env.PAPERCLIP_RUNNER_STATE_DIR = previous;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

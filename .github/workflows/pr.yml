@@ -265,6 +265,9 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -353,6 +356,9 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -477,6 +483,9 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -542,6 +551,9 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -578,6 +590,9 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -659,6 +674,11 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build the packages the server loads
+        # The e2e server starts from source, but these packages export their
+        # built files only.
+        run: node scripts/ensure-plugin-build-deps.mjs
 
       - name: Verify runner Chrome
         # GitHub's Ubuntu runner image already ships Google Chrome, so use that

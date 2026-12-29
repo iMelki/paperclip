@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 
@@ -191,8 +191,13 @@ function redact(line,   i, s, out, k) {
  * from the environment so the executable stays byte-identical across launches
  * (macOS assesses each newly written executable on its first run, which costs
  * over 100 ms).
+ *
+ * mawk, the default awk on Debian and Ubuntu, waits for a full read buffer, so
+ * it would not see the end marker while a background process holds the pipe.
+ * Its interactive mode reads line by line.
  */
 export function outputCustodyWrapper(input: { realShell: string; awk: string; mkfifo: string; remove: string; filter: string }): string {
+  const awkMode = basename(input.awk).startsWith("mawk") ? " -W interactive" : "";
   return `#!/bin/sh
 dir=\${${OUTPUT_CUSTODY_DIRECTORY_ENV}:-}
 expected=
@@ -205,7 +210,7 @@ fifo="$dir/out.$$"
 ${quote(input.remove)} -f "$fifo"
 ${quote(input.mkfifo)} -m 600 "$fifo" || exit 126
 end="PAPERCLIP-OUTPUT-END-$${OUTPUT_CUSTODY_NONCE_ENV}-$$"
-PAPERCLIP_OUTPUT_CUSTODY_END="$end" ${quote(input.awk)} -f ${quote(input.filter)} < "$fifo" &
+PAPERCLIP_OUTPUT_CUSTODY_END="$end" ${quote(input.awk)}${awkMode} -f ${quote(input.filter)} < "$fifo" &
 filter=$!
 exec 3> "$fifo"
 ${quote(input.remove)} -f "$fifo"
@@ -281,7 +286,9 @@ export async function prepareOpenCodeOutputCustody(input: {
   assertOutputCustodyProtects(secrets.map(secret => secret.value));
   const values = outputCustodyValues(secrets.map(secret => secret.value));
   if (values.length === 0) return null;
-  const awk = findExecutable("awk", input.environment, ["/usr/bin/awk", "/bin/awk"]);
+  const awkCommand = findExecutable("awk", input.environment, ["/usr/bin/awk", "/bin/awk"]);
+  // Debian links awk to the installed implementation, which outputCustodyWrapper needs to know.
+  const awk = awkCommand && basename(realpathSync(awkCommand)) === "mawk" ? realpathSync(awkCommand) : awkCommand;
   const mkfifo = findExecutable("mkfifo", input.environment, ["/usr/bin/mkfifo", "/bin/mkfifo"]);
   const remove = findExecutable("rm", input.environment, ["/bin/rm", "/usr/bin/rm"]);
   if (!awk || !mkfifo || !remove) {

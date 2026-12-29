@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const CODEX_ACPX_DIGEST: &str =
-    "sha256:443491f4e814501a5dc47347e4510e84faeec9c9382e2d4e53bfe69386d5aabc";
+    "sha256:0f3911a0170d62ed16b20eaecd3b75f398b750a6ce9a68f07a3c10f3ef9654df";
 const PI_ACPX_DIGEST: &str =
     "sha256:7ae4ee8a0428c609c529c731aff30ca51c77d4ec2f4f02629a4dfb14ee77aaab";
 

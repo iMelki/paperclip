@@ -114,7 +114,7 @@ pub(crate) fn acpx_release_profile(agent: &str) -> Option<AcpxReleaseProfile> {
             agent_runtime_package: Some("@openai/codex"),
             agent_runtime_version: Some("0.177.4"),
             command_digest:
-                "sha256:443491f4e814501a5dc47347e4510e84faeec9c9382e2d4e53bfe69386d5aabc",
+                "sha256:0f3911a0170d62ed16b20eaecd3b75f398b750a6ce9a68f07a3c10f3ef9654df",
             requires_provider_policy: false,
             qualification_pending: false,
         },
