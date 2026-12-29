@@ -358,10 +358,9 @@ test.describe("native chat adapter UI", () => {
 
     await expect(page).toHaveURL(/\/apps\/connect\?/);
     expect(new URL(page.url()).searchParams.get("source")).toBe("github");
-    // Identity is a stated default; its choices sit behind "Change".
-    await page.getByRole("button", { name: "Change", exact: true }).click();
+    // Fork: GitHub tools open the customer GitHub OAuth App setup, not the shared wizard.
     await expect(
-      page.getByRole("heading", { name: "Connect GitHub as" }),
+      page.getByRole("heading", { name: /^Connect GitHub to / }),
     ).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Choose how to connect" }),

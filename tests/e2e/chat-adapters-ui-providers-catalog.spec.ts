@@ -171,8 +171,9 @@ test.describe("native chat adapter UI catalog and management", () => {
       if (provider.provider === "github") {
         const tools = await findConnectorBySearch(page, "GitHub", "github");
         await tools.getByRole("button", { name: "Add key GitHub", exact: true }).click();
-        await page.getByRole("button", { name: "Change", exact: true }).click();
-        await expect(page.getByRole("heading", { name: "Connect GitHub as" })).toBeVisible();
+        // Fork: GitHub tools open the customer GitHub OAuth App setup, not the shared wizard.
+        await expect(page).toHaveURL(/\/apps\/connect\?source=github\b/);
+        await expect(page.getByRole("heading", { name: /^Connect GitHub to / })).toBeVisible();
         await expect(page.getByRole("heading", { name: "Choose how to connect" })).toHaveCount(0);
         await page.goto(`/${seed.prefix}/apps`);
         connector = await findConnectorBySearch(page, catalogName, provider.slug);
