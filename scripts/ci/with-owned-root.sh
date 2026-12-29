@@ -6,7 +6,7 @@
 # The self-hosted runner works in a user namespace that knows only its own user,
 # so "/" and "/srv" show up as owned by "nobody". The Runner refuses to use agent
 # files below a folder that someone else owns, and it is right to, so its tests
-# can't pass there. It also lets the group write to every folder it makes, which
+# can't pass there. It also lets the group write to all it checks out, which
 # the Runner refuses too. This gives the command a root folder of its own instead, with
 # the real folders mounted in it. Nothing is loosened: the checks run unchanged.
 # Where the folders are fine already, the command simply runs.
@@ -23,7 +23,7 @@ if [ "${1:-}" = --inside ]; then
   before="$(umask)"
   umask 022
   # The workspace is a checkout of our own: there the mode itself is corrected.
-  find "$here" -xdev \( -name node_modules -o -name .git \) -prune -o -type d -perm /022 -exec chmod go-w {} +
+  find "$here" -xdev \( -name node_modules -o -name .git \) -prune -o \( -type d -o -type f \) -perm /022 -exec chmod go-w {} +
   # The folders on the way that the Runner would refuse.
   refused=()
   for path in "$here" "${TMPDIR:-/tmp}"; do

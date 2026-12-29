@@ -42,19 +42,23 @@ test("gives the command folders of its own, without any extra permission", { ski
   assert.equal(seen.leftover, false);
 });
 
-test("closes the folders above and in the workspace that a group can write to", { skip: namespaces ? false : "this machine allows no user namespaces" }, (t) => {
+test("closes the files and folders in the workspace, and the folders above it, that a group can write to", { skip: namespaces ? false : "this machine allows no user namespaces" }, (t) => {
   const above = mkdtempSync(path.join(tmpdir(), "owned-root-"));
   t.after(() => rmSync(above, { recursive: true, force: true }));
   const workspace = path.join(above, "work", "checkout");
   mkdirSync(path.join(workspace, "packages", "one"), { recursive: true });
   writeFileSync(path.join(above, "work", "beside.txt"), "still here");
   for (const directory of [path.join(above, "work"), workspace, path.join(workspace, "packages"), path.join(workspace, "packages", "one")]) chmodSync(directory, 0o775);
+  writeFileSync(path.join(workspace, "packages", "data.json"), "{}");
+  chmodSync(path.join(workspace, "packages", "data.json"), 0o664);
+  writeFileSync(path.join(workspace, "packages", "tool.sh"), "#!/bin/sh\n");
+  chmodSync(path.join(workspace, "packages", "tool.sh"), 0o775);
   const probe = `
-    for (const directory of ["..", ".", "packages", "packages/one"]) console.log((require("node:fs").statSync(directory).mode & 0o777).toString(8));
+    for (const directory of ["..", ".", "packages", "packages/one", "packages/data.json", "packages/tool.sh"]) console.log((require("node:fs").statSync(directory).mode & 0o777).toString(8));
     console.log(require("node:fs").readFileSync("../beside.txt", "utf8"));
     require("node:fs").writeFileSync("made.txt", "kept");`;
   const result = spawnSync("unshare", [...foreign, "bash", script, process.execPath, "-e", probe], { cwd: workspace, encoding: "utf8", timeout: 60_000 });
-  assert.equal(result.stdout, "755\n755\n755\n755\nstill here\n", result.stderr);
+  assert.equal(result.stdout, "755\n755\n755\n755\n644\n755\nstill here\n", result.stderr);
   assert.equal(statSync(path.join(workspace, "made.txt")).size, 4);
   assert.equal(statSync(path.join(above, "work")).mode & 0o777, 0o775, "folders outside the workspace keep their own mode");
 });
