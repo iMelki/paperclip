@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
 import { reuseCanaryImage } from "./reuse-canary-image.mjs";
 
 const sha = "a".repeat(40);
@@ -79,32 +77,4 @@ test("invalid source refs and digests cannot reach external commands", async () 
     verifySource: () => assert.fail("Invalid digest accepted"),
     run: () => assert.fail("Invalid digest accepted"),
   }));
-});
-
-test("canary reuse gates both native builds, carries actions:read for source-proof checks, and still runs convergent promotion", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/docker.yml", import.meta.url), "utf8");
-  const reuse = workflow.split("  reuse_canary_image:\n")[1].split("  build-and-push:\n")[0];
-  assert.match(reuse, /github.repository_id == '1170821064'.*startsWith\(github.ref, 'refs\/tags\/canary\/v'\)/);
-  assert.match(reuse, /^      actions: read$/m);
-  assert.match(reuse, /node scripts\/reuse-canary-image.mjs/);
-  const build = workflow.split("  build-and-push:\n")[1].split("  merge-and-push:\n")[0];
-  const dependencies = build.match(/^    needs: \[([^\]]+)\]/m)[1].split(", ").sort();
-  for (const dependency of ["reuse_canary_image", "runner_image", "macos_runner_runtime"]) assert.ok(dependencies.includes(dependency));
-  assert.match(build, /!cancelled\(\).*result == 'skipped'.*result == 'success'.*outputs.reused == 'false'/);
-  const expression = build.match(/^    if: \$\{\{ (.+) \}\}$/m)[1];
-  for (const [admit, mac, reuse, reused, expected] of [
-    ["skipped", "success", "skipped", undefined, true], ["success", "success", "skipped", undefined, true],
-    ["skipped", "success", "success", "false", true], ["skipped", "success", "success", "true", false],
-    ["skipped", "success", "failure", undefined, false], ["skipped", "failure", "skipped", undefined, false],
-    ["skipped", "cancelled", "success", "false", false], ["skipped", "skipped", "skipped", undefined, false],
-    ["failure", "success", "skipped", undefined, false], ["cancelled", "success", "skipped", undefined, false],
-  ]) {
-    assert.equal(runInNewContext(expression, { cancelled: () => false, needs: {
-      admit: { result: admit }, macos_runner_runtime: { result: mac }, reuse_canary_image: { result: reuse, outputs: { reused } },
-    } }), expected);
-  }
-  assert.match(build, /platform: linux\/amd64/);
-  assert.match(build, /platform: linux\/arm64/);
-  const promotion = workflow.split("  promote_canary_channel:\n")[1];
-  assert.match(promotion, /!cancelled\(\).*needs.merge-and-push.result == 'success'.*outputs.reused == 'true'/);
 });

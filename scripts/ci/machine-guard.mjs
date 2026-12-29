@@ -1,0 +1,143 @@
+// Run a heavy CI step without letting it take the self-hosted machine down.
+//
+//   node scripts/ci/machine-guard.mjs <command> [args...]
+//
+// The step runs at a lower CPU priority, and the kernel picks it first when
+// memory runs out. The guard stops it before that: when free memory or disk
+// falls under the floor, it ends the step and says why, so the job fails with a
+// reason and the machine stays reachable.
+import { spawn } from "node:child_process";
+import { readdirSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { pathToFileURL } from "node:url";
+
+const GB = 1024 ** 3;
+export const MEMORY_FLOOR = 1 * GB;
+export const DISK_FLOOR = 2 * GB;
+
+export function readMachine({ meminfo = () => readFileSync("/proc/meminfo", "utf8"), statfs = statfsSync, paths = [process.cwd(), os.tmpdir()] } = {}) {
+  const kilobytes = (name, text) => Number(text.match(new RegExp(`^${name}:\\s+(\\d+) kB`, "m"))?.[1] ?? Number.NaN) * 1024;
+  let memory = { total: os.totalmem(), available: os.freemem() };
+  try {
+    const text = meminfo();
+    memory = { total: kilobytes("MemTotal", text), available: kilobytes("MemAvailable", text) };
+  } catch {
+    // Not Linux: freemem is the best there is.
+  }
+  const disk = Math.min(...paths.map((path) => { const s = statfs(path); return s.bavail * s.bsize; }));
+  return { ...memory, disk };
+}
+
+/** The reason to stop, or null while there is room. */
+export function shortage(machine, floors = {}) {
+  const { memory = MEMORY_FLOOR, disk = DISK_FLOOR } = floors;
+  const gb = (bytes) => (bytes / GB).toFixed(1);
+  if (machine.available < memory) return `only ${gb(machine.available)} GB of ${gb(machine.total)} GB memory is left`;
+  if (machine.disk < disk) return `only ${gb(machine.disk)} GB of disk is left`;
+  return null;
+}
+
+/** The process and everything it started, also what left its process group. */
+export function processTree(root, { list = () => readdirSync("/proc"), stat = (pid) => readFileSync(`/proc/${pid}/stat`, "utf8") } = {}) {
+  const children = new Map();
+  try {
+    for (const pid of list().filter((name) => /^\d+$/.test(name))) {
+      try {
+        const parent = Number(stat(pid).replace(/^.*\) /s, "").split(" ")[1]);
+        children.set(parent, [...(children.get(parent) ?? []), Number(pid)]);
+      } catch {
+        // It ended while we looked.
+      }
+    }
+  } catch {
+    return [root];
+  }
+  const tree = [root];
+  for (let index = 0; index < tree.length; index += 1) tree.push(...(children.get(tree[index]) ?? []));
+  return tree;
+}
+
+function signalAll(pids, signal) {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
+export async function runGuarded(command, args, { read = readMachine, floors, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, log = console.error } = {}) {
+  const report = (machine) => `memory free ${(machine.available / GB).toFixed(1)} of ${(machine.total / GB).toFixed(1)} GB, disk free ${(machine.disk / GB).toFixed(1)} GB, load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} CPUs`;
+  const first = read();
+  log(`[machine-guard] start: ${report(first)}`);
+  const early = shortage(first, floors);
+  if (early) {
+    log(`[machine-guard] Not started: ${early}.`);
+    return 1;
+  }
+
+  const child = spawn(command, args, { stdio: "inherit" });
+  const ended = new Promise((resolve) => {
+    child.once("error", (error) => { log(`[machine-guard] ${error.message}`); resolve(1); });
+    child.once("exit", (code, signal) => resolve(code ?? 128 + (os.constants.signals[signal] ?? 0)));
+  });
+  try {
+    if (child.pid) {
+      os.setPriority(child.pid, 10);
+      writeFileSync(`/proc/${child.pid}/oom_score_adj`, "800");
+    }
+  } catch {
+    // Lower priority is a courtesy. The floor below is the protection.
+  }
+
+  let stopped = null;
+  let reported = Date.now();
+  let kill;
+  let told = [];
+  const stop = (signal) => {
+    told = processTree(child.pid);
+    signalAll(told, signal);
+    kill ??= setTimeout(() => signalAll([...new Set([...told, ...processTree(child.pid)])], "SIGKILL"), graceMs);
+  };
+  const timer = setInterval(() => {
+    const machine = read();
+    if (Date.now() - reported >= reportMs) {
+      reported = Date.now();
+      log(`[machine-guard] ${report(machine)}`);
+    }
+    const reason = stopped ? null : shortage(machine, floors);
+    if (!reason) return;
+    stopped = reason;
+    log(`[machine-guard] Stopping the step: ${reason}. ${report(machine)}`);
+    stop("SIGTERM");
+  }, intervalMs);
+  const forward = (signal) => stop(signal);
+  process.on("SIGINT", forward);
+  process.on("SIGTERM", forward);
+  try {
+    const code = await ended;
+    if (told.length > 0) {
+      // The step itself can end before the databases and workers it started.
+      const deadline = Date.now() + graceMs;
+      const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      while (told.some(alive) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 100); });
+      signalAll(told, "SIGKILL");
+    }
+    return stopped ? 1 : code;
+  } finally {
+    clearInterval(timer);
+    clearTimeout(kill);
+    process.off("SIGINT", forward);
+    process.off("SIGTERM", forward);
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [command, ...args] = process.argv.slice(2);
+  if (!command) {
+    console.error("Usage: node scripts/ci/machine-guard.mjs <command> [args...]");
+    process.exit(2);
+  }
+  process.exit(await runGuarded(command, args));
+}

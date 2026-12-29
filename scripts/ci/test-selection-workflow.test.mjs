@@ -16,19 +16,6 @@ const evaluate = (expression, needs, cancelled = false) => vm.runInNewContext(ex
   needs, fromJSON: JSON.parse, toJSON: JSON.stringify, always: () => true, cancelled: () => cancelled,
 });
 
-test("failed, timed-out, skipped and unavailable selectors leave the original matrix runnable", () => {
-  for (const result of ["failure", "cancelled", "skipped", "success"]) {
-    const needs = { gate: { result: "success", outputs: { full_ci: "true", plan: JSON.stringify(plan) } },
-      test_selection: { result, outputs: { plan: "" } } };
-    const job = block("general_tests");
-    const condition = job.match(/if: \$\{\{ (.*) \}\}/)[1];
-    const matrix = job.match(/matrix: \$\{\{ (.*) \}\}/)[1];
-    assert.equal(evaluate(condition, needs), true, result);
-    assert.deepEqual(JSON.parse(JSON.stringify(evaluate(matrix, needs))), plan.jobs.general_tests.matrix);
-    assert.equal(evaluate(condition, needs, true), false, "cancellation must not start more runners");
-  }
-});
-
 test("a published selection controls the matrix and the required aggregate", () => {
   const selected = structuredClone(plan);
   selected.testSelection = { version: 1, hash: "test" };

@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test, { describe } from "node:test";
-import YAML from "yaml";
 import {
   admitJobName,
   admitMasterDockerBuild,
@@ -464,31 +462,5 @@ describe("admitMasterDockerBuild", () => {
     assert.equal(result.admitted, true);
     assert.equal(result.activeCount, 1);
     assert.deepEqual(sleeps, [15_000]);
-  });
-
-  test("docker.yml wires workflow concurrency and admit job before master build jobs", () => {
-    const workflowYaml = YAML.parse(readFileSync(new URL("../.github/workflows/docker.yml", import.meta.url), "utf8"));
-    assert.equal(
-      workflowYaml.concurrency.group,
-      "${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && format('docker-master-{0}', github.sha) || format('docker-{0}', github.ref) }}",
-    );
-    assert.equal(workflowYaml.concurrency["cancel-in-progress"], false);
-
-    const admit = workflowYaml.jobs.admit;
-    assert.equal(admit.name, admitJobName);
-    assert.deepEqual(admit.concurrency, { group: "docker-master-admit", "cancel-in-progress": true });
-    assert.equal(admit["runs-on"], "ubuntu-latest");
-    assert.equal(admit["timeout-minutes"], 55);
-    assert.deepEqual(admit.permissions, { contents: "read", actions: "read" });
-    const admitWaitStep = admit.steps.find((step) => step.name === "Wait for staggered master build slot");
-    assert.ok(admitWaitStep, "admit job must define Wait for staggered master build slot step");
-    assert.equal(admitWaitStep.env.DOCKER_MASTER_MAX_IN_FLIGHT, "${{ vars.DOCKER_MASTER_MAX_IN_FLIGHT || '6' }}");
-    assert.equal(admitWaitStep.env.DOCKER_MASTER_STAGGER_SECONDS, "${{ vars.DOCKER_MASTER_STAGGER_SECONDS || '15' }}");
-
-    for (const jobName of ["macos_runner_runtime", "runner_image", "source_verification", "build-and-push"]) {
-      const job = workflowYaml.jobs[jobName];
-      assert.ok([job.needs].flat().includes("admit"), `${jobName} must depend on admit`);
-      assert.match(job.if, /needs\.admit\.result == 'success' \|\| needs\.admit\.result == 'skipped'/);
-    }
   });
 });

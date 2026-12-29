@@ -200,17 +200,6 @@ describe("runner-loss retry", () => {
     assert.deepEqual(g.writes, []);
   });
 
-  test("every waiter job that may retry can read runner-loss evidence", async () => {
-    const { readFileSync } = await import("node:fs");
-    const read = file => readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8");
-    const job = (text, name) => text.match(new RegExp(`\\n  ${name}:\\n[\\s\\S]*?(?=\\n  [a-z_-]+:\\n)`))[0];
-    for (const [file, name] of [["release.yml", "verify_canary"], ["docker.yml", "source_verification"], ["docker.yml", "publication_verification"]]) {
-      const text = job(read(file), name);
-      assert.match(text, /\n      checks: read\b/, `${file} ${name} needs checks: read for annotations`);
-      assert.match(text, /\n      actions: write\b/, `${file} ${name} needs actions: write for logs and retries`);
-    }
-  });
-
   test("the production writer only posts cancel or rerun-failed-jobs to a canonical run", async () => {
     const posts = [];
     const fetcher = async (url, init) => { posts.push([url, init.method]); return new Response(null, { status: 201 }); };

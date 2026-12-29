@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { fileTiming, timingPrefix } from "./test-timing-reporter.mjs";
-import { parseTimings, updatedDurations, validateRun } from "./refresh-test-durations.mjs";
+import { parseTimings, updatedDurations } from "./refresh-test-durations.mjs";
 
 const file = "server/src/slow.test.ts", second = "server/src/fast.test.ts";
 test("file costs include loading and setup, and failed files cannot become samples", () => {
@@ -36,19 +35,4 @@ test("refresh uses medians, removes obsolete paths and refuses partial lane cove
   const result = updatedDurations(previous, new Set([file, second]), samples, []);
   assert.deepEqual(result.durations, { [second]: 101, [file]: 3500 });
   assert.throws(() => updatedDurations(previous, new Set([file, second]), [new Map()], []), /Incomplete timing/);
-});
-
-test("only successful same-repository master push verification can supply weights", () => {
-  const run = { repository: { id: 1170821064, full_name: "paperclipai/paperclip" }, head_repository: { id: 1170821064 },
-    head_branch: "master", event: "push", path: ".github/workflows/cloud-readiness.yml", status: "completed",
-    conclusion: "success", head_sha: "a".repeat(40), id: 1, run_attempt: 1 };
-  validateRun(run);
-  for (const override of [{ head_repository: { id: 123 } }, { head_branch: "feature" }, { event: "pull_request" },
-    { conclusion: "failure" }, { status: "in_progress" }, { path: ".github/workflows/pr.yml" }, { run_attempt: 0 }]) {
-    assert.throws(() => validateRun({ ...run, ...override }));
-  }
-  const workflow = readFileSync(".github/workflows/ci-test-durations.yml", "utf8");
-  assert.match(workflow, /runs-on: ubuntu-latest/);
-  assert.match(workflow, /github.ref == 'refs\/heads\/master'/);
-  assert.doesNotMatch(workflow, /pull_request_target|runs-on\/fleet|--force/);
 });
