@@ -32,6 +32,8 @@ const FIXED = [
   "packages/adapters/grok-local/src/server/grok-auth-merge-decision.ts",
   "server/src/adapters/cursor-models.ts",
   "server/src/config.ts",
+  // Fork: reads the process list (ps, or tasklist and PowerShell on Windows) before it reuses a database.
+  "server/src/embedded-postgres-reuse.ts",
   "server/src/instrumentation.ts",
   "server/src/lib/agent-runner-platform.ts",
   "server/src/middleware/local-agent-process-boundary.ts",

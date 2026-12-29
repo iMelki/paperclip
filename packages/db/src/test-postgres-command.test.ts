@@ -55,3 +55,29 @@ it.skipIf(!supported).each(["SIGTERM", "SIGINT"] as const)("drains the test comm
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }, 90_000);
+
+// A VACUUM can't mark rows of an asynchronous commit visible to all, which gives
+// the query plan tests of the server package other plans.
+it.skipIf(!supported)("commits synchronously on the shared server, without flushing to disk", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-command-settings-"));
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory };
+  delete env.PAPERCLIP_TEST_POSTGRES_ADMIN_URL;
+  delete env.PAPERCLIP_TEST_POSTGRES_TEMPLATE;
+  const probe = `
+    import postgres from ${JSON.stringify(import.meta.resolve("postgres"))};
+    const sql = postgres(process.env.PAPERCLIP_TEST_POSTGRES_ADMIN_URL, { max: 1 });
+    const [row] = await sql\`select current_setting('synchronous_commit') as commit, current_setting('fsync') as fsync\`;
+    console.log("settings", row.commit, row.fsync);
+    await sql.end();
+  `;
+  try {
+    const { stdout } = await execute(process.execPath, [
+      "--import", fileURLToPath(new URL("../node_modules/tsx/dist/loader.mjs", import.meta.url)),
+      fileURLToPath(new URL("./test-postgres-command.ts", import.meta.url)), "--",
+      process.execPath, "--input-type=module", "-e", probe,
+    ], { env });
+    expect(stdout).toContain("settings on off");
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}, 90_000);

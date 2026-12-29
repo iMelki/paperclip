@@ -342,11 +342,15 @@ describe.skipIf(!support.supported)("task interruption query plans and sub-phase
       expect(observedPhases).toEqual(expect.arrayContaining(["wave1_runs", "wave1_waits", "wave1_gates", "wave2", "redaction"]));
       expect(observedPhases).not.toContain("fresh_continuation");
 
-      // Wave 1 waits: must use partial active-issue index under generic plan
+      // Wave 1 waits: must use a partial index of active requests under generic plan.
+      // The planner prefers the status index since migration 0542 added it.
       const waitsQ = mixed.queries.find((q) => q.query.includes('"agent_wakeup_requests"') && q.query.includes('"chat_actions"'));
       expect(waitsQ).toBeDefined();
       const waitsNodes = await explainGenericPlan(planDb, waitsQ!);
-      expect(waitsNodes.some((n) => n.index === "agent_wakeup_requests_company_active_issue_idx")).toBe(true);
+      expect(waitsNodes.some((n) => [
+        "agent_wakeup_requests_company_active_issue_idx",
+        "agent_wakeup_requests_active_status_idx",
+      ].includes(n.index ?? ""))).toBe(true);
       expect(waitsNodes.some((n) => n.type === "Seq Scan" && n.relation === "agent_wakeup_requests")).toBe(false);
 
       // Wave 1 gates: must not Seq Scan approvals under generic plan

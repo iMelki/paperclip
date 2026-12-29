@@ -28,7 +28,9 @@ try {
       // Disposable test server destroyed on exit: disable durability flushes so
       // template copies, migrations, and per-test transactions run at memory speed.
       await admin.$client.unsafe("ALTER SYSTEM SET fsync = off");
-      await admin.$client.unsafe("ALTER SYSTEM SET synchronous_commit = off");
+      // Leave synchronous_commit on. Without fsync it costs little, and with it off
+      // a VACUUM right after an insert can't mark the new rows visible to all, so
+      // the query plan tests would get other plans than on a server of their own.
       await admin.$client.unsafe("ALTER SYSTEM SET full_page_writes = off");
       await admin.$client.unsafe("SELECT pg_reload_conf()");
       if (env.PAPERCLIP_TEST_POSTGRES_TEMPLATE !== "0") {
