@@ -556,69 +556,25 @@ fresh PostgreSQL test server. Both commands use a local Rust Runner and a
 simulated Grok client. See the [Grok Bot qualification plan](plans/2026-12-21-grok-bot-production-qualification.md)
 for live acceptance and the limits of these checks.
 
-### Incremental local verification
+### Local verification
 
-Use the local verification entry point for ordinary issue work:
+Run the suites that import the files you changed:
 
 ```sh
-pnpm verify
-pnpm verify --explain
-pnpm verify --base origin/master
+pnpm test:run -- --related server/src/routes/issues.ts
 ```
 
-The command compares the actual working tree with the merge base of the supplied
-local ref, including committed, staged, unstaged, deleted, renamed, and untracked
-paths. The default ref is local `origin/master`, falling back to `master`; it does
-not fetch. Tests read the current working-tree bytes. CI must still verify the
-final committed revision. The task/input policy, conservative import and file-read
-graph, exact Vitest specifications, and stable test runner are shared with CI.
-Serialized server tests retain their owner. Native server tests remain in local
-coverage. Selected chat tests retain six sequential isolated line shards.
-
-When the change touches `packages/shared/src`, `packages/plugins/sdk/src`, or an
-SDK build input such as `pnpm-lock.yaml`, the command first checks the committed
-SDK public input pins (`tests/runner-e2e/source-sdk-public-inputs.json`) against
-the working tree. If they are stale it exits 1 and prints the refresh command:
-commit the change, run
+A change to `packages/shared/src`, `packages/plugins/sdk/src`, or an SDK build
+input such as `pnpm-lock.yaml` can make the committed SDK public input pins stale
+(`tests/runner-e2e/source-sdk-public-inputs.json`), and the Runner support suite
+then fails in CI. Commit the change, run
 `node tests/runner-e2e/source-sdk-public-inputs.mjs $(git rev-parse HEAD) --write`,
-and commit the updated registry. Otherwise the Runner support suite fails in CI.
+and commit the updated registry.
 
-Successful selected checks with complete input graphs are reusable in this
-worktree. Opaque filesystem, subprocess, network, generated/untracked-module, and
-unreviewed dependency consumers continue to run fresh. A selected pass never
-satisfies a full run. Non-isolated projects and uncertain selection require broader
-verification. The command prints the local test scope and remaining CI lanes.
-
-An unchanged repeat can reuse both graph discovery and passing checks. Keys include
-actual tracked and non-ignored file contents (including dirty and untracked files),
-the shared audited-prose exclusions, dotenv files, lockfile, installation metadata,
-dependency bindings and installed package contents, the complete effective child environment, Node/pnpm/Rust toolchains,
-platform, checkout path, comparison, and selection. Values from the environment
-are hashed, not written to results. External database/live-test settings and
-out-of-checkout source symlinks disable reuse. Cache state lives under the ignored
-`.turbo/local-verify/` directory and is not shared across worktrees or machines.
-Installed package content digests are memoized against file identity, size, mode,
-and nanosecond modification/change times; every check rescans the installation.
-Generated Vite/cache directories are excluded. The first run after installation
-reads package contents; unchanged repeats avoid reading those bytes again.
-`last-run.json` retains the latest completed execution's status and scope. Failed/interrupted
-attempts do not publish passes. Inputs changed during a run invalidate its result.
-
-Exit 2 reports a broad input, incomplete graph, or unsupported selection. It does
-not silently launch the full suite or claim affected coverage passed. Use focused
-checks and required CI to close that gap, or explicitly request a broad local run:
-
-```sh
-pnpm verify --full
-pnpm verify --no-cache
-```
-
-`--full` executes the complete existing Vitest path with fresh integration coverage.
-`--no-cache` bypasses pass/plan reuse and does not save passes. A fresh failed or
-interrupted attempt removes its old reusable pass. Required CI on the final tested
-revision may supply broad typecheck/build/test coverage for a PR handoff; do not
-repeat a full local suite solely because a chat resumed or a PR is ready. Keep
-release checks and any real browser, provider, local-platform or acceptance proof.
+The pre-commit hook runs the same selection on the staged files. Required CI on
+the final tested revision supplies the broad typecheck, build and test coverage.
+Keep release checks and any real browser, provider, local-platform or acceptance
+proof.
 
 The full local Vitest commands remain available:
 

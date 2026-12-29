@@ -158,7 +158,7 @@ A connector PR is ready only when every applicable item is true:
 - [ ] **Permission review & generated catalog in sync** (`tool-method-permission-reviews.json`, `pnpm connections:ingest-app-definitions` or `--definitions-only`, clean diff).
 - [ ] **Credentials & grants sound** (encrypted/external refs only via `writeConnectionCredential`; personal/org/agent ownership verified; zero secrets in API/logs/evidence).
 - [ ] **Deterministic tests pass** (manifest, server/gateway/auth/SSRF/company-isolation, UI, and track-specific adapter/skill/channel tests).
-- [ ] **Verification ladder green** (`pnpm check:token-gates`, focused Vitest, `pnpm verify`, and `pnpm test:e2e` if routing/setup/OAuth UI changed).
+- [ ] **Verification ladder green** (`pnpm check:token-gates`, focused Vitest, and `pnpm test:e2e` if routing/setup/OAuth UI changed).
 - [ ] **Live-provider proof recorded** in the PR (all applicable matrix rows + any human-gated or cross-repo `paperclip-cloud` rollout steps clearly documented).
 - [ ] **PR template complete** with official evidence links and Model Used.
 

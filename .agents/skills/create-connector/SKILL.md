@@ -18,7 +18,7 @@ This skill is a thin dispatcher over the canonical contract in [CONNECTOR-PLAYBO
 - [ ] Phase 0.1: Primary-source research & feasibility audit (per CONNECTOR-PLAYBOOK.md §Phase 0.1)
 - [ ] Phase 0.2: Present brief-template.md & run alignment interview (STOP GATE 1)
 - [ ] Implement: Load only the approved track guide(s) and build end-to-end (STOP GATE 2 if vendor app registration is needed)
-- [ ] Verify: Run brand checks, token gates, focused Vitest, and pnpm verify
+- [ ] Verify: Run brand checks, token gates, and focused Vitest
 - [ ] Live proof: Run isolated dev-box UI walk & Production Validation lifecycle (STOP GATE 3)
 - [ ] PR handoff: Prepare and submit PR via prepare-paperclip-pr
 ```
@@ -51,6 +51,6 @@ After STOP GATE 1 is approved, read **only** the matching track guide(s) alongsi
    - `node scripts/check-app-brand-assets.mjs`
    - `pnpm check:token-gates`
    - Focused Vitest suites for manifest, server/gateway/auth/SSRF/company-isolation, UI (`AppsConnect.test.tsx`, `Browse.test.tsx`), and your new connector tests
-   - `pnpm verify` (and `pnpm test:e2e` if routing, setup, or OAuth UI changed)
+   - `pnpm test:e2e` if routing, setup, or OAuth UI changed
 2. Complete the [Production Validation](../../../doc/connections/CONNECTOR-PLAYBOOK.md#step-9-align-with-production-validation) walk and record the evidence matrix.
 3. Hand off commit, checks, and PR creation to [prepare-paperclip-pr](../prepare-paperclip-pr/SKILL.md), including the Production Validation matrix and any `paperclip-cloud` broker deployment order notes in the PR body.

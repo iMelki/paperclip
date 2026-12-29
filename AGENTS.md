@@ -129,22 +129,18 @@ Follow "Schema change workflow" in `doc/DATABASE.md`: edit the schema, run
 Run the smallest check that proves the change. The default local and agent path is:
 
 ```sh
-pnpm verify
+pnpm test:run -- --related <changed files>
 ```
 
-This selects affected Vitest files with the same conservative dependency policy
-as CI. It includes committed, staged, unstaged, and untracked changes against the
-merge base with local `origin/master` (or `master`), and it reuses passing checks
-whose inputs are unchanged. Use `--base <ref>` for another base, `--explain` to
-inspect the selection, and `--no-cache` for fresh execution. See "Incremental
-local verification" in `doc/DEVELOPING.md` for how reuse and invalidation work.
+This runs the Vitest suites that import the changed files, closest first and up
+to a limit. The pre-commit hook runs the same selection on the staged files, and
+the pre-push hook runs the tests declared for what the push adds.
 
 Follow these rules:
 
-- **Exit 2 means the change needs broader verification.** Run focused checks and
-  let required CI supply that coverage, or explicitly use `pnpm verify --full`
-  for the full local Vitest suite. Do not automatically follow exit 2 with a full
-  local run.
+- **Some changes need broader verification.** When the related suites don't cover
+  the change, run focused checks and let required CI supply the rest. Do not
+  start a full local run by default.
 - **Do not default to repo-wide checks.** Do not run repo-wide typecheck, build,
   or test on every heartbeat when a narrower check is enough to prove the change.
   Use the broad checks below only when they resolve an actual remaining gap, such

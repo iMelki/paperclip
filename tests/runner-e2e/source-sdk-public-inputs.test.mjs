@@ -119,7 +119,7 @@ test.skipIf(pendingDependabotLock)("the committed SDK public source pins match t
   const stale = await staleSdkPublicInputs(root);
   assert.deepEqual(stale, [], staleSdkPublicInputsMessage(stale));
 });
-// pnpm verify reads the working tree, so an uncommitted or unpushed edit to a
+// The guard reads the working tree, so an uncommitted or unpushed edit to a
 // pinned input is reported locally instead of failing the Runner support suite in CI.
 test("the working-tree drift guard sees uncommitted and untracked pinned inputs", async () => {
   const { root, revision } = await fixture();
