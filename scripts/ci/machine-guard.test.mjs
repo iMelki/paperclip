@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { processTree, readMachine, runGuarded, shortage } from "./machine-guard.mjs";
+import { pauseMeter, processTree, readMachine, runGuarded, shortage } from "./machine-guard.mjs";
 
 const GB = 1024 ** 3;
 const room = { total: 16 * GB, available: 8 * GB, disk: 50 * GB };
@@ -27,6 +27,21 @@ test("names what ran short, and nothing while there is room", () => {
 test("finds descendants through their parents", () => {
   const stat = { 1: "1 (init) S 0", 5: "5 (a b) c) S 1", 6: "6 (sh) S 5", 7: "7 (pg) S 6", 8: "8 (x) S 1" };
   assert.deepEqual(processTree(5, { list: () => [...Object.keys(stat), "self"], stat: (pid) => stat[pid] }), [5, 6, 7]);
+});
+
+test("tells a paused machine from a slow one, and says so", async () => {
+  const clock = { date: 0, timer: 0 };
+  const paused = pauseMeter({ date: () => clock.date, timer: () => clock.timer });
+  Object.assign(clock, { date: 90_000, timer: 90_000 });
+  assert.equal(paused(), 0);
+  Object.assign(clock, { date: 390_000, timer: 95_000 });
+  assert.equal(paused(), 295);
+  assert.equal(paused(), 0);
+
+  const lines = [];
+  const pauses = [0, 295, 3];
+  await runGuarded(node, ["-e", "setTimeout(() => {}, 400)"], { read: () => room, intervalMs: 20, paused: () => pauses.shift() ?? 0, log: (line) => lines.push(line) });
+  assert.deepEqual(lines.filter((line) => line.includes("paused")), ["[machine-guard] The whole machine was paused for 295 seconds, from outside this step."]);
 });
 
 test("passes the step's own result through", async () => {

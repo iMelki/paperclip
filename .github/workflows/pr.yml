@@ -57,7 +57,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     needs: [secret-scan]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 5
+    timeout-minutes: 20
     outputs:
       lockfile_regenerated: ${{ steps.regen_lockfile.outputs.regenerated }}
 

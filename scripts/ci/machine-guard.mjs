@@ -7,6 +7,10 @@
 // falls under the floor, it ends the step and says why, so the job fails with a
 // reason and the machine stays reachable. With --needs, the step first waits for
 // that much free memory, since other work on the machine comes and goes.
+//
+// It also says when the whole machine was paused from outside. A paused machine
+// runs nothing, so its own timers stand still while the date moves on. Tests then
+// time out, or GitHub loses the runner, without anything being wrong in the code.
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -15,6 +19,8 @@ import { pathToFileURL } from "node:url";
 const GB = 1024 ** 3;
 export const MEMORY_FLOOR = 1 * GB;
 export const DISK_FLOOR = 2 * GB;
+// Less than this can be an ordinary clock correction.
+const PAUSE_SECONDS = 10;
 
 export function readMachine({ meminfo = () => readFileSync("/proc/meminfo", "utf8"), statfs = statfsSync, paths = [process.cwd(), os.tmpdir()] } = {}) {
   const kilobytes = (name, text) => Number(text.match(new RegExp(`^${name}:\\s+(\\d+) kB`, "m"))?.[1] ?? Number.NaN) * 1024;
@@ -36,6 +42,17 @@ export function shortage(machine, floors = {}) {
   if (machine.available < memory) return `only ${gb(machine.available)} GB of ${gb(machine.total)} GB memory is left`;
   if (machine.disk < disk) return `only ${gb(machine.disk)} GB of disk is left`;
   return null;
+}
+
+/** Seconds that the date moved on while the machine's own timers did not, since the last call. */
+export function pauseMeter({ date = Date.now, timer = () => performance.now() } = {}) {
+  let last = { date: date(), timer: timer() };
+  return () => {
+    const now = { date: date(), timer: timer() };
+    const seconds = Math.round((now.date - last.date - (now.timer - last.timer)) / 1000);
+    last = now;
+    return seconds;
+  };
 }
 
 /** The process and everything it started, also what left its process group. */
@@ -68,7 +85,7 @@ function signalAll(pids, signal) {
   }
 }
 
-export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, log = console.error } = {}) {
+export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), log = console.error } = {}) {
   const report = (machine) => `memory free ${(machine.available / GB).toFixed(1)} of ${(machine.total / GB).toFixed(1)} GB, disk free ${(machine.disk / GB).toFixed(1)} GB, load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} CPUs`;
   let first = read();
   log(`[machine-guard] start: ${report(first)}`);
@@ -112,6 +129,8 @@ export async function runGuarded(command, args, { read = readMachine, floors, ne
   };
   const timer = setInterval(() => {
     const machine = read();
+    const pause = paused();
+    if (pause >= PAUSE_SECONDS) log(`[machine-guard] The whole machine was paused for ${pause} seconds, from outside this step.`);
     if (Date.now() - reported >= reportMs) {
       reported = Date.now();
       log(`[machine-guard] ${report(machine)}`);

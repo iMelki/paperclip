@@ -520,11 +520,12 @@ test("shared acquisition cancellation aborts the metadata body before the lookup
 
 test("the short config and metadata deadline also covers a stalled real HTTP body", { timeout: 10_000 }, async () => {
   assert.equal(TARBALL_METADATA_TIMEOUT_MS, 5000);
-  const started = Date.now();
+  // Not the date: it jumps when the build machine is paused.
+  const started = performance.now();
   await stalledMetadata(async (options) => {
     assert.equal(await canRetryPublishedTarball404(tarballFailure(), exactCanary, options), false);
   });
-  assert.ok(Date.now() - started < 7000, "metadata must not consume the 120s acquisition budget");
+  assert.ok(performance.now() - started < 7000, "metadata must not consume the 120s acquisition budget");
 });
 
 test("a verified canary tarball404 retries acquisition and runs onboarding once", async () => {
