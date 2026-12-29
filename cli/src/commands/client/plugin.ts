@@ -760,7 +760,7 @@ function addPluginCompanySubGet(
       .command(name)
       .description(description)
       .argument("<pluginId>", "Plugin ID or key")
-      .requiredOption("-C, --company-id <id>", "Company ID")
+      .option("-C, --company-id <id>", "Company ID (overrides context default)")
       .action(async (pluginId: string, opts: PluginCompanyOptions) => {
         try {
           const ctx = resolveCommandContext(opts, { requireCompany: true });
@@ -847,7 +847,7 @@ function addPluginJobGet(parent: Command, name: string, description: string, suf
       .description(description)
       .argument("<pluginId>", "Plugin ID or key")
       .argument("<jobId>", "Job ID")
-      .requiredOption("-C, --company-id <id>", "Company ID")
+      .option("-C, --company-id <id>", "Company ID (overrides context default)")
       .action(async (pluginId: string, jobId: string, opts: PluginCompanyOptions) => {
         try {
           const ctx = resolveCommandContext(opts, { requireCompany: true });
