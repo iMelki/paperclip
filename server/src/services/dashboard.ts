@@ -8,6 +8,7 @@ import { budgetService } from "./budgets.js";
 import {
   ensureCostSpendReadCacheHooks,
   readCachedCompanyMonthlySpend,
+  readCachedCompanySpendRows,
 } from "./cost-spend-read-cache.js";
 import { executionIssueCondition } from "./issue-visibility.js";
 import { retryIdempotentDatabaseWave } from "../database-retry.js";
@@ -68,6 +69,7 @@ export function dashboardService(db: Db) {
       const monthStart = getUtcMonthStart(now);
       const runActivityDays = getRecentUtcDateKeys(now, DASHBOARD_RUN_ACTIVITY_DAYS);
       const runActivityStart = new Date(`${runActivityDays[0]}T00:00:00.000Z`);
+      const spendWindowStart = runActivityStart < monthStart ? runActivityStart : monthStart;
 
       const [
         companySettled,
@@ -77,6 +79,7 @@ export function dashboardService(db: Db) {
         monthSpendSettled,
         runActivitySettled,
         budgetCountsSettled,
+        spendRowsSettled,
       ] = await retryIdempotentDatabaseWave(
         [
           async () => {
@@ -143,6 +146,38 @@ export function dashboardService(db: Db) {
             count: number | string;
           }>>,
           () => budgets.dashboardCounts(companyId),
+          // One grouped read feeds the month tile, the 14-day spend chart and the
+          // agent/model breakdowns. Subscription rows (booked at costCents = 0,
+          // see normalizeBilledCostCents) are priced here at API list rates as a
+          // clearly separate estimate; nothing is written back, so budgets keep
+          // enforcing billed cents only. Grouping by adapter type lets token counts
+          // be normalized per producer (Codex input includes cache reads).
+          () => readCachedCompanySpendRows(db, companyId, spendWindowStart, () => db
+              .select({
+                date: sql<string>`to_char(${costEvents.occurredAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+                agentId: costEvents.agentId,
+                agentName: agents.name,
+                adapterType: agents.adapterType,
+                model: costEvents.model,
+                billingType: costEvents.billingType,
+                costStatus: costEvents.costStatus,
+                costCents: sql<number>`coalesce(sum(${costEvents.costCents}), 0)::double precision`,
+                inputTokens: sql<number>`coalesce(sum(${costEvents.inputTokens}), 0)::double precision`,
+                cachedInputTokens: sql<number>`coalesce(sum(${costEvents.cachedInputTokens}), 0)::double precision`,
+                outputTokens: sql<number>`coalesce(sum(${costEvents.outputTokens}), 0)::double precision`,
+              })
+              .from(costEvents)
+              .leftJoin(agents, eq(agents.id, costEvents.agentId))
+              .where(and(eq(costEvents.companyId, companyId), gte(costEvents.occurredAt, spendWindowStart)))
+              .groupBy(
+                sql`to_char(${costEvents.occurredAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+                costEvents.agentId,
+                agents.name,
+                agents.adapterType,
+                costEvents.model,
+                costEvents.billingType,
+                costEvents.costStatus,
+              )),
         ],
         {
           nonRetriedIndices: [6],
@@ -159,6 +194,7 @@ export function dashboardService(db: Db) {
       const monthSpend = unwrapSettled(monthSpendSettled);
       const runActivityRows = unwrapSettled(runActivitySettled);
       const budgetCounts = unwrapSettled(budgetCountsSettled);
+      const spendRows = unwrapSettled(spendRowsSettled);
 
       const agentCounts: Record<string, number> = {
         active: 0,
@@ -187,40 +223,6 @@ export function dashboardService(db: Db) {
       }
 
       const monthSpendCents = Number(monthSpend);
-
-      // One grouped read feeds the month tile, the 14-day spend chart and the
-      // agent/model breakdowns. Subscription rows (booked at costCents = 0,
-      // see normalizeBilledCostCents) are priced here at API list rates as a
-      // clearly separate estimate; nothing is written back, so budgets keep
-      // enforcing billed cents only. Grouping by adapter type lets token counts
-      // be normalized per producer (Codex input includes cache reads).
-      const spendWindowStart = runActivityStart < monthStart ? runActivityStart : monthStart;
-      const spendRows = await db
-        .select({
-          date: sql<string>`to_char(${costEvents.occurredAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
-          agentId: costEvents.agentId,
-          agentName: agents.name,
-          adapterType: agents.adapterType,
-          model: costEvents.model,
-          billingType: costEvents.billingType,
-          costStatus: costEvents.costStatus,
-          costCents: sql<number>`coalesce(sum(${costEvents.costCents}), 0)::double precision`,
-          inputTokens: sql<number>`coalesce(sum(${costEvents.inputTokens}), 0)::double precision`,
-          cachedInputTokens: sql<number>`coalesce(sum(${costEvents.cachedInputTokens}), 0)::double precision`,
-          outputTokens: sql<number>`coalesce(sum(${costEvents.outputTokens}), 0)::double precision`,
-        })
-        .from(costEvents)
-        .leftJoin(agents, eq(agents.id, costEvents.agentId))
-        .where(and(eq(costEvents.companyId, companyId), gte(costEvents.occurredAt, spendWindowStart)))
-        .groupBy(
-          sql`to_char(${costEvents.occurredAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
-          costEvents.agentId,
-          agents.name,
-          agents.adapterType,
-          costEvents.model,
-          costEvents.billingType,
-          costEvents.costStatus,
-        );
 
       const monthStartKey = formatUtcDateKey(monthStart);
       const spendDays = new Map<string, DashboardSpendDay>(

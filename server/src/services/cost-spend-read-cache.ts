@@ -52,6 +52,10 @@ type CachedCompanyMonthlySpendEntry = CachedEntryBase & {
   monthSpend: number;
 };
 
+type CachedCompanySpendRowsEntry = CachedEntryBase & {
+  rows: readonly unknown[];
+};
+
 type CachedAgentMonthlySpendEntry = CachedEntryBase & {
   spentMonthlyCents: number;
 };
@@ -71,6 +75,8 @@ type CostSpendReadCacheState = {
   companyMonthlySpendInFlight: Map<string, InFlightEntry<number>>;
   agentMonthlySpendByKey: Map<string, CachedAgentMonthlySpendEntry>;
   agentMonthlySpendInFlight: Map<string, InFlightEntry<number>>;
+  companySpendRowsByKey: Map<string, CachedCompanySpendRowsEntry>;
+  companySpendRowsInFlight: Map<string, InFlightEntry<readonly unknown[]>>;
 };
 
 let globalCostEventsPeerEpoch = 0;
@@ -193,6 +199,8 @@ function invalidateCostEventsState(cache: CostSpendReadCacheState, companyId?: s
     cache.companyMonthlySpendInFlight.clear();
     cache.agentMonthlySpendByKey.clear();
     cache.agentMonthlySpendInFlight.clear();
+    cache.companySpendRowsByKey.clear();
+    cache.companySpendRowsInFlight.clear();
     return;
   }
 
@@ -224,6 +232,9 @@ function invalidateCostEventsState(cache: CostSpendReadCacheState, companyId?: s
   }
   for (const [key, entry] of cache.agentMonthlySpendInFlight) {
     if (entry.companyId === companyId) cache.agentMonthlySpendInFlight.delete(key);
+  }
+  for (const map of [cache.companySpendRowsByKey, cache.companySpendRowsInFlight]) {
+    for (const [key, entry] of map) if (entry.companyId === companyId) map.delete(key);
   }
 }
 
@@ -267,6 +278,8 @@ function getCostSpendReadCache(db: unknown): CostSpendReadCacheState | null {
       companyMonthlySpendInFlight: new Map(),
       agentMonthlySpendByKey: new Map(),
       agentMonthlySpendInFlight: new Map(),
+      companySpendRowsByKey: new Map(),
+      companySpendRowsInFlight: new Map(),
     };
     costSpendReadCaches.set(dbObj, cache);
     installCostEventsSettlementHooksForHandle(dbObj, cache);
@@ -533,6 +546,45 @@ export async function readCachedCompanyMonthlySpend(
 
   flightEntry = { companyId, promise: pending, stamp };
   cache.companyMonthlySpendInFlight.set(key, flightEntry);
+  return pending;
+}
+
+/** Fork: the grouped rows behind the dashboard's spend chart, kept as long as the month total. */
+export async function readCachedCompanySpendRows<Row>(
+  db: Pick<Db, "select">,
+  companyId: string,
+  windowStart: Date,
+  query: () => PromiseLike<Row[]>,
+): Promise<readonly Row[]> {
+  const cache = getCostSpendReadCache(db);
+  if (!cache) return query();
+
+  const key = `${companyId}:${windowStart.toISOString()}`;
+  const cached = cache.companySpendRowsByKey.get(key);
+  if (cached && isEntryFresh(cached, Date.now())) return cached.rows as readonly Row[];
+  const inFlight = getFreshInFlight(cache, cache.companySpendRowsInFlight, key);
+  if (inFlight) return inFlight as Promise<readonly Row[]>;
+
+  const stamp = captureStamp(cache, companyId);
+  let flightEntry: InFlightEntry<readonly unknown[]>;
+  const pending = Promise.resolve(query())
+    .then((rows) => {
+      if (isStampCurrent(cache, companyId, stamp)) {
+        setBoundedLruEntry(cache.companySpendRowsByKey, key, {
+          companyId,
+          rows,
+          expiresAtMs: Date.now() + COST_SPEND_READ_CACHE_TTL_MS,
+          globalPeerEpoch: stamp.globalPeerEpoch,
+          companyPeerEpoch: stamp.companyPeerEpoch,
+        }, MAX_COMPANY_MONTHLY_SPEND_ENTRIES);
+      }
+      return rows;
+    })
+    .finally(() => {
+      if (cache.companySpendRowsInFlight.get(key) === flightEntry) cache.companySpendRowsInFlight.delete(key);
+    });
+  flightEntry = { companyId, promise: pending, stamp };
+  cache.companySpendRowsInFlight.set(key, flightEntry);
   return pending;
 }
 

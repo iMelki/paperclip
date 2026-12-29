@@ -54,6 +54,7 @@
   "originIdentityContextId": null,
   "continuationIdentityContextId": null,
   "originFingerprint": "default",
+  "coordinationGeneration": 1,
   "requestDepth": 0,
   "billingCode": null,
   "assigneeAdapterOverrides": null,

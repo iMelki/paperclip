@@ -179,8 +179,9 @@ describePostgres("issue PATCH response under PostgreSQL lock contention", () => 
       client.destroy();
       await expect.poll(() => logs.length, { timeout: 3_000 }).toBe(1);
       expect(receivedResponse).toBe(false);
+      // Fork: log lines name the whole path, not the part below the router.
       expect(logs).toMatchObject([{ level: 40,
-        msg: `PATCH /issues/${f.targetIssueId} — request aborted before response`, res: { statusCode: null } }]);
+        msg: `PATCH /api/issues/${f.targetIssueId} — request aborted before response`, res: { statusCode: null } }]);
       release.resolve();
       await blocker;
       await expect.poll(() => failed).toBe(true);

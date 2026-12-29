@@ -486,7 +486,8 @@ describeEmbeddedPostgres("dashboard service", () => {
     const companyId = randomUUID();
     const claudeAgentId = randomUUID();
     const codexAgentId = randomUUID();
-    const today = utcDay(0);
+    // Not later than now: the month total leaves out costs from the future.
+    const today = new Date(Math.min(utcDay(0).getTime(), Date.now()));
 
     await db.insert(companies).values({
       id: companyId,
@@ -584,7 +585,8 @@ describeEmbeddedPostgres("dashboard service", () => {
     const companyId = randomUUID();
     const claudeAgentId = randomUUID();
     const codexAgentId = randomUUID();
-    const today = utcDay(0);
+    // Not later than now: the month total leaves out costs from the future.
+    const today = new Date(Math.min(utcDay(0).getTime(), Date.now()));
 
     await db.insert(companies).values({
       id: companyId,

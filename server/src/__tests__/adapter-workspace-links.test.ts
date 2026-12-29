@@ -77,6 +77,8 @@ describe("a workspace full of links to a folder outside it", () => {
           instructionsFilePath: path.join(fixture.workspace, "instructions.md"),
           paperclipRuntimeSkills: [{ key: "example", runtimeName: "example", source: skill, required: false }],
           paperclipSkillSync: { desiredSkills: ["example"] },
+          // Fork: Hermes starts only with a named provider, and with the Paperclip skill unless a run says so.
+          ...(type === "hermes_local" ? { paperclipSkill: "disabled", provider: "openrouter" } : {}),
           env: {
             OPENAI_API_KEY: "example", ANTHROPIC_API_KEY: "example", GEMINI_API_KEY: "example", KIMI_API_KEY: "example", XAI_API_KEY: "example",
             CURSOR_API_KEY: "example", ...(managedAccount && type === "claude_local" ? { CLAUDE_CONFIG_DIR: path.join(fixture.root, "claude-config") } : {}),

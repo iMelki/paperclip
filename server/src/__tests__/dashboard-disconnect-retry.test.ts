@@ -11,6 +11,7 @@ vi.mock("../services/budgets.js", () => ({
 
 const companyId = "00000000-0000-4000-8000-000000000001";
 const dialect = new PgDialect();
+const SPEND_CHART = "cost_events by day";
 
 function disconnected(code = "CONNECTION_CLOSED") {
   const cause = Object.assign(new Error(`write ${code}`), { code });
@@ -29,11 +30,13 @@ function fixture(failures: Error[] = [], options: {
   let companyAttempts = 0;
   const select = vi.fn(() => ({
     from(table: Parameters<typeof getTableName>[0]) {
-      const name = getTableName(table);
+      let name = getTableName(table);
       let condition: SQL | undefined;
       const query = {
         where(value: SQL) { condition = value; return query; },
         groupBy() { return query; },
+        // Fork: the spend chart reads the same table, grouped and joined to agents.
+        leftJoin() { name = SPEND_CHART; return query; },
         then(resolve: (value: unknown[]) => unknown, reject: (error: unknown) => unknown) {
           return Promise.resolve().then(async () => {
             reads.push(name);
@@ -54,6 +57,7 @@ function fixture(failures: Error[] = [], options: {
             if (name === "agents") return [{ status: "idle", count: 2 }];
             if (name === "issues") return [{ status: "in_progress", count: 1 }];
             if (name === "approvals") return [{ count: 3 }];
+            if (name === SPEND_CHART) return [];
             if (name === "cost_events") return [{ monthSpend: 125 }];
             throw new Error(`Unexpected dashboard read: ${name}`);
           }).then(resolve, reject);
@@ -92,7 +96,7 @@ describe("dashboard read connection recovery", () => {
       });
       expect(test.companyParameters).toEqual([[companyId], [companyId]]);
       expect(test.reads.filter((entry) => entry === "companies")).toHaveLength(2);
-      expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", "issues"]);
+      expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", SPEND_CHART, "issues"]);
       expect(test.execute).toHaveBeenCalledTimes(1);
       expect(dashboardCounts).toHaveBeenCalledExactlyOnceWith(companyId);
     },
@@ -110,7 +114,7 @@ describe("dashboard read connection recovery", () => {
     const test = fixture(failures);
     await expect(test.service.summary(companyId)).rejects.toBe(failures[2]);
     expect(test.reads.filter((entry) => entry === "companies")).toHaveLength(3);
-    expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", "issues"]);
+    expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", SPEND_CHART, "issues"]);
     expect(test.execute).toHaveBeenCalledTimes(1);
     expect(dashboardCounts).toHaveBeenCalledExactlyOnceWith(companyId);
   });
@@ -120,7 +124,7 @@ describe("dashboard read connection recovery", () => {
       const test = fixture([error]);
       await expect(test.service.summary(companyId)).rejects.toBe(error);
       expect(test.reads.filter((entry) => entry === "companies")).toHaveLength(1);
-      expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", "issues"]);
+      expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", SPEND_CHART, "issues"]);
       expect(test.execute).toHaveBeenCalledTimes(1);
       expect(dashboardCounts).toHaveBeenCalledExactlyOnceWith(companyId);
     },
@@ -130,7 +134,7 @@ describe("dashboard read connection recovery", () => {
     const test = fixture([], { missingCompany: true });
     await expect(test.service.summary(companyId)).rejects.toMatchObject({ status: 404 });
     expect(test.reads.filter((entry) => entry === "companies")).toHaveLength(1);
-    expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", "issues"]);
+    expect(test.reads.filter((entry) => entry !== "companies").sort()).toEqual(["agents", "approvals", "cost_events", SPEND_CHART, "issues"]);
     expect(dashboardCounts).toHaveBeenCalledExactlyOnceWith(companyId);
   });
 
@@ -143,8 +147,8 @@ describe("dashboard read connection recovery", () => {
     expect(dashboardCounts).toHaveBeenCalledTimes(1);
   });
 
-  const tables = ["companies", "agents", "issues", "approvals", "cost_events"];
-  it.each(["agents", "issues", "approvals", "cost_events"])("retries only the failed %s read", async (table) => {
+  const tables = ["companies", "agents", "issues", "approvals", "cost_events", SPEND_CHART];
+  it.each(["agents", "issues", "approvals", "cost_events", SPEND_CHART])("retries only the failed %s read", async (table) => {
     const test = fixture([], { readFailures: { [table]: [disconnected()] } });
     await expect(test.service.summary(companyId)).resolves.toMatchObject({ companyId });
     for (const name of tables) {
@@ -179,7 +183,7 @@ describe("dashboard read connection recovery", () => {
     const result = await test.service.summary(companyId);
     expect(result.runActivity.at(-1)).toMatchObject({ succeeded: 2, total: 2 });
     expect(test.reads[0]).toBe("companies");
-    expect(test.reads.slice(1).sort()).toEqual(["agents", "approvals", "cost_events", "issues"]);
+    expect(test.reads.slice(1).sort()).toEqual(["agents", "approvals", "cost_events", SPEND_CHART, "issues"]);
     expect(test.select).toHaveBeenCalledTimes(tables.length);
     expect(test.execute).toHaveBeenCalledTimes(3);
     expect(new Set(test.activityQueries).size).toBe(3);
@@ -195,7 +199,7 @@ describe("dashboard read connection recovery", () => {
     const test = fixture([], { activityFailures: failures });
     await expect(test.service.summary(companyId)).rejects.toBe(failures[2]);
     expect(test.reads[0]).toBe("companies");
-    expect(test.reads.slice(1).sort()).toEqual(["agents", "approvals", "cost_events", "issues"]);
+    expect(test.reads.slice(1).sort()).toEqual(["agents", "approvals", "cost_events", SPEND_CHART, "issues"]);
     expect(test.execute).toHaveBeenCalledTimes(3);
     expect(dashboardCounts).toHaveBeenCalledExactlyOnceWith(companyId);
   });
@@ -288,6 +292,7 @@ describe("dashboard read connection recovery", () => {
         issues: outage(),
         approvals: outage(),
         cost_events: outage(),
+        [SPEND_CHART]: outage(),
       },
       activityFailures: outage(),
     });
