@@ -45,10 +45,14 @@ has_staged_match() {
 
 echo "✓ Checking pnpm lockfile consistency..."
 if [ "$RUN_ALL" = "1" ] || has_staged_match '^package\.json$|^pnpm-workspace\.yaml$'; then
-  if ! has_staged_match '^pnpm-lock\.yaml$'; then
-    fail "package.json or workspace config changed without pnpm-lock.yaml. Update the lockfile."
-  else
+  if has_staged_match '^pnpm-lock\.yaml$'; then
     pass
+  elif [ "$RUN_ALL" != "1" ] && ! has_staged_match '^pnpm-workspace\.yaml$' \
+    && node scripts/check-staged-lockfile.mjs; then
+    # Only package.json changed, and the lockfile already matches it.
+    pass
+  else
+    fail "package.json or workspace config changed without pnpm-lock.yaml. Update the lockfile."
   fi
 else
   pass

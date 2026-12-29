@@ -155,6 +155,7 @@ jobs:
       - name: Test deterministic pre-push selection and protocol
         run: >-
           node --test
+          ./scripts/check-staged-lockfile.test.mjs
           ./scripts/is-main-module.test.mjs
           ./scripts/pre-push-callers.test.mjs
           ./scripts/pre-push-test-selection.test.mjs
