@@ -40,6 +40,11 @@ if [ "${1:-}" = --inside ]; then
   }
   mount -t tmpfs -o mode=0755 owned-root "$new"
   fill /
+  # ssh refuses to start when someone else owns the files that its settings include.
+  if [ -d /etc/ssh/ssh_config.d ] && ! mine /etc/ssh/ssh_config.d; then
+    mount -t tmpfs -o mode=0755 owned-ssh "$new/etc/ssh/ssh_config.d"
+    cp -L /etc/ssh/ssh_config.d/* "$new/etc/ssh/ssh_config.d/" 2>/dev/null || true
+  fi
   mkdir "$new/.old-root"
   # pivot_root, not chroot: a process in a chroot can't make a namespace itself.
   pivot_root "$new" "$new/.old-root"

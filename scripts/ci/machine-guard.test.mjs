@@ -51,6 +51,12 @@ test("passes the step's own result through", async () => {
   assert.equal(await runGuarded("/no/such/command", [], options), 1);
 });
 
+test("gives the step the usual file permissions", async (t) => {
+  const before = process.umask(0o002);
+  t.after(() => process.umask(before));
+  assert.equal(await runGuarded(node, ["-e", "process.exit(process.umask())"], { read: () => room, log: () => {} }), 0o022);
+});
+
 test("waits for the memory a step needs, and tries anyway after the limit", async () => {
   const lines = [];
   let reads = 0;

@@ -104,6 +104,9 @@ export async function runGuarded(command, args, { read = readMachine, floors, ne
     return 1;
   }
 
+  // The usual default. The self-hosted runner also gives new files group write
+  // access, and tests that compare file modes expect this one.
+  process.umask(0o022);
   const child = spawn(command, args, { stdio: "inherit" });
   const ended = new Promise((resolve) => {
     child.once("error", (error) => { log(`[machine-guard] ${error.message}`); resolve(1); });

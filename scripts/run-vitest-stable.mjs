@@ -11,6 +11,8 @@ import { loadShardDurations, selectGeneralServerShard } from "./general-server-s
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
 import { stableRunRetryArgs } from "./ci/vitest-retry.mjs";
+import { runUnderSharedPostgres, shouldWrapWithSharedPostgres } from "./ci/vitest-shared-postgres.mjs";
+import { resolveServerParallelWorkers } from "./ci/vitest-workers.mjs";
 import { createTestRoot, removeTestRoot, sweepTestRoots } from "./vitest-temp-roots.mjs";
 import { DEFAULT_BASELINE_RELATIVE_PATH, evaluateReportFile } from "./vitest-baseline-gate.mjs";
 
@@ -73,6 +75,15 @@ const additionalSerializedServerTests = new Set([
   "server/src/__tests__/redaction.test.ts",
   "server/src/__tests__/routines-e2e.test.ts",
 ]);
+// Suite-specific external URLs can also name a shared mutable database.
+const hasSharedTestDatabase = Object.entries(process.env).some(([key, value]) =>
+  key.startsWith("PAPERCLIP_") && key.endsWith("_TEST_DATABASE_URL") && value?.trim(),
+);
+// How many test files run at once. A developer machine runs the server files one
+// by one unless PAPERCLIP_VITEST_MAX_WORKERS says otherwise, as the PR workflow does.
+const requestedWorkers = process.env.PAPERCLIP_VITEST_MAX_WORKERS?.trim()
+  ? resolveServerParallelWorkers("general")
+  : null;
 let invocationIndex = 0;
 // The local hook modes (--related for pre-commit, --files for pre-push) block only on failures
 // that are new versus the pinned base failures. Full, sharded and CI modes stay strict.
@@ -455,8 +466,9 @@ function runProjectGroup(projects, groupName, shardIndex = null, shardCount = nu
   const shardArgs =
     shardCount !== null && shardCount > 1 ? [`--shard=${shardIndex + 1}/${shardCount}`] : [];
   const shardSuffix = shardArgs.length > 0 ? ` shard ${shardIndex + 1}/${shardCount}` : "";
+  const workerArgs = requestedWorkers ? [`--maxWorkers=${requestedWorkers}`] : [];
   for (const project of projects) {
-    runVitest(["--project", project, ...shardArgs], `${groupName} project ${project}${shardSuffix}`);
+    runVitest(["--project", project, ...shardArgs, ...workerArgs], `${groupName} project ${project}${shardSuffix}`);
   }
 }
 
@@ -488,7 +500,11 @@ function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCount = 
         [
           "--project",
           "@paperclipai/server",
-          ...serializedServerVitestArgs,
+          // Files have their own process, home and database, so whole files can
+          // overlap. The cases inside one file stay serial.
+          ...(requestedWorkers > 1 && !hasSharedTestDatabase
+            ? ["--pool=forks", "--isolate", "--fileParallelism", `--maxWorkers=${requestedWorkers}`]
+            : serializedServerVitestArgs),
           ...shardFiles,
         ],
         `${groupName} shard ${shardIndex + 1}/${shardCount}`,
@@ -849,6 +865,23 @@ if (options.related) {
 if (options.exact) {
   runExactSuites(options.exactFiles);
   process.exit(0);
+}
+
+// One test PostgreSQL server for the whole run, with the migrations applied once.
+// Without it every server file starts a server and migrates it. Opt in, because the
+// server suites are the only ones that gain from it and it takes memory all along.
+if (
+  /^(?:1|true)$/i.test(process.env.PAPERCLIP_TEST_POSTGRES_SHARED?.trim() ?? "")
+  && shouldWrapWithSharedPostgres({
+    repoRoot,
+    dryRun: options.dryRun,
+    hasSharedTestDatabase,
+    usesPostgres: options.mode !== generalModeName || [null, generalServerGroupName].includes(options.group),
+    hasScheduledSuites: true,
+  })
+) {
+  await runUnderSharedPostgres({ repoRoot, runnerScriptPath: fileURLToPath(import.meta.url) });
+  process.exit();
 }
 
 if (options.mode === generalModeName || options.mode === allModeName) {

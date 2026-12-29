@@ -390,12 +390,16 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run grouped general test suites
+        env:
+          # The machine has 8 CPUs, but often less than 7 GB of free memory.
+          PAPERCLIP_VITEST_MAX_WORKERS: "3"
+          PAPERCLIP_TEST_POSTGRES_SHARED: "1"
         run: |
           if [ -n "${{ matrix.shard_count }}" ]; then
-            node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}' \
+            bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}' \
               --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
           else
-            node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}'
+            bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}'
           fi
 
   daytona_plugin_tests:
@@ -517,10 +521,8 @@ jobs:
 
       - name: Verify Paperclip Runner
         # The Runner refuses agent files that another user could change, so its tests
-        # need folders that are ours and that a group can't write to.
-        run: |
-          umask 022
-          bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm --filter @paperclipai/paperclip-runner check:all
+        # need folders that are ours.
+        run: bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm --filter @paperclipai/paperclip-runner check:all
 
       - name: Build
         env:
@@ -591,6 +593,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run serialized server test shard
+        env:
+          PAPERCLIP_TEST_POSTGRES_SHARED: "1"
         run: node scripts/ci/machine-guard.mjs pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
 
   canary_dry_run:
