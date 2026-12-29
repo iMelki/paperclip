@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   cloudReadinessWorkflowName,
   mergeQueueWorkflowName,
   prWorkflowName,
+  stableRunRetryArgs,
   vitestRetryCount,
 } from "./vitest-retry.mjs";
 
@@ -30,4 +32,13 @@ test("tagged release verification and local runs default to zero retries", () =>
   assert.equal(vitestRetryCount({}), 0);
   assert.equal(vitestRetryCount({ PAPERCLIP_VITEST_RETRY: "2" }), 2);
   assert.throws(() => vitestRetryCount({ PAPERCLIP_VITEST_RETRY: "invalid" }), /non-negative integer/);
+});
+
+test("the stable runner retries once and reports it in the PR workflow, and nowhere locally", () => {
+  const pr = { GITHUB_ACTIONS: "true", GITHUB_WORKFLOW: "PR" };
+  assert.deepEqual(stableRunRetryArgs("/r.mjs", pr), ["--retry=1", "--reporter=/r.mjs"]);
+  assert.deepEqual(stableRunRetryArgs("/r.mjs", { ...pr, PAPERCLIP_VITEST_RETRY: "0" }), ["--reporter=/r.mjs"]);
+  assert.deepEqual(stableRunRetryArgs("/r.mjs", { GITHUB_ACTIONS: "true", GITHUB_WORKFLOW: "Release" }), ["--reporter=/r.mjs"]);
+  assert.deepEqual(stableRunRetryArgs("/r.mjs", {}), []);
+  assert.match(readFileSync(new URL("../run-vitest-stable.mjs", import.meta.url), "utf8"), /\.\.\.stableRunRetryArgs\(/);
 });

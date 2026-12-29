@@ -32,3 +32,8 @@ export function vitestRetryArgs(env = process.env) {
 export function retryReporterEnabled(env = process.env) {
   return env.GITHUB_ACTIONS === "true" || vitestRetryCount(env) > 0;
 }
+
+/** What scripts/run-vitest-stable.mjs adds: it names its reporters itself, so the retry report must be one of them. */
+export function stableRunRetryArgs(reporterPath, env = process.env) {
+  return [...vitestRetryArgs(env), ...(retryReporterEnabled(env) ? [`--reporter=${reporterPath}`] : [])];
+}

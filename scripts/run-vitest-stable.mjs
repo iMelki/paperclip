@@ -10,6 +10,7 @@ import {
 import { loadShardDurations, selectGeneralServerShard } from "./general-server-shard.mjs";
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
+import { stableRunRetryArgs } from "./ci/vitest-retry.mjs";
 import { createTestRoot, removeTestRoot, sweepTestRoots } from "./vitest-temp-roots.mjs";
 import { DEFAULT_BASELINE_RELATIVE_PATH, evaluateReportFile } from "./vitest-baseline-gate.mjs";
 
@@ -95,6 +96,7 @@ const commonVitestArgs = [
   "--teardownTimeout=30000",
   "--reporter=default",
   "--reporter=hanging-process",
+  ...stableRunRetryArgs(path.join(scriptsDir, "ci", "retry-reporter.mjs")),
 ];
 const sourceOnlyVitestArgs = ["--exclude", "**/dist/**"];
 
