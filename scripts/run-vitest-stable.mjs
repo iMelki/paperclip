@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import {
 import { loadShardDurations, selectGeneralServerShard } from "./general-server-shard.mjs";
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
+import { createTestRoot, removeTestRoot, sweepTestRoots } from "./vitest-temp-roots.mjs";
 import { DEFAULT_BASELINE_RELATIVE_PATH, evaluateReportFile } from "./vitest-baseline-gate.mjs";
 
 const repoRoot = process.cwd();
@@ -385,7 +386,8 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
   console.log(`\n[test:run] ${label}`);
   invocationIndex += 1;
   const tempRootParent = process.platform === "win32" ? os.tmpdir() : "/tmp";
-  const testRoot = mkdtempSync(path.join(tempRootParent, `pcvt-${process.pid}-${invocationIndex}-`));
+  if (invocationIndex === 1) sweepTestRoots(tempRootParent);
+  const testRoot = createTestRoot(tempRootParent, invocationIndex);
   // Keep per-run paths compact so Unix socket fixtures stay under macOS path limits.
   const env = sanitizeGitLocalEnvironment({
     ...process.env,
@@ -438,6 +440,7 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     if (verdict.exitCode !== 0) process.exit(verdict.exitCode);
     console.error(`[test:run] Only known base failures in ${label}; continuing.`);
   }
+  removeTestRoot(testRoot);
 }
 
 function runGeneralSuites(routeTests) {
