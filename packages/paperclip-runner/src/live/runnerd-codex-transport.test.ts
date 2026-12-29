@@ -6379,6 +6379,7 @@ it.each([
   let jobPid: number | null = null;
   let providerPid: number | null = null;
   let orphanPid: number | null = null;
+  let orphanAdoptedByInit = false;
   try {
     await bundle.transport.request("initialize", {});
     await bundle.transport.request("thread/start", {
@@ -6445,6 +6446,7 @@ it.each([
         "process.stdout.write(String(orphan.pid));",
       ].join("\n")], { encoding: "utf8" }).trim());
       expect(processAlive(orphanPid)).toBe(true);
+      orphanAdoptedByInit = execFileSync("ps", ["-o", "ppid=", "-p", String(orphanPid)], { encoding: "utf8" }).trim() === "1";
     }
     const runnerState = () => readFile(join(stateDirectory, "runner", "runner-state.json"), "utf8")
       .then((text) => JSON.parse(text));
@@ -6452,7 +6454,10 @@ it.each([
       await bundle.transport.close();
       expect(processAlive(providerPid)).toBe(false);
       expect(processAlive(jobPid)).toBe(false);
-      if (foreignOrphan) expect(processAlive(orphanPid)).toBe(false);
+      // The proof waits for an orphan it cannot attribute, but it sees only
+      // orphans that PID 1 adopted. Where another process adopts them (a
+      // subreaper, as under some service managers), it cannot see this one.
+      if (orphanAdoptedByInit) expect(processAlive(orphanPid)).toBe(false);
       const report = diagnostics.find((message) => message.startsWith("native_session_runner_loss_lineage "));
       expect(JSON.parse(report!.slice("native_session_runner_loss_lineage ".length))).toMatchObject({
         verified: true, journals: 1, remaining: [],

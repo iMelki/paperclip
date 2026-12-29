@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyNativeAcpxInstallation } from "./installation-integrity.js";
 import { createNativeAcpxDistributionSnapshot, NATIVE_ACPX_STORE_ROOT_ENV, NativeAcpxStoreRootError, readNativeAcpxDistributionEntries, pruneNativeAcpxStores, scheduledNativeAcpxStorePrune, type NativeAcpxDistributionInput } from "./native-distribution-integrity.js";
-import { filePrototype, fixture, hash, output, roots, storeRoot, unsealAndRemove, useNativeStoreFixtures } from "./native-distribution-integrity.test-support.js";
+import { filePrototype, fixture, hash, nextFileClockTick, output, roots, storeRoot, unsealAndRemove, useNativeStoreFixtures } from "./native-distribution-integrity.test-support.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
@@ -20,6 +20,7 @@ describe("native ACPX verified store reuse", () => {
   const storeFiles = (declaration: NativeAcpxDistributionInput) => join(storeRoot, declaration.expectedClosureSha256, "distribution");
   const createdFiles = () => vi.mocked(open).mock.calls.filter(([, flags]) => typeof flags === "number" && (flags & constants.O_CREAT) !== 0).map(([path]) => String(path));
   async function tamper(path: string, bytes: string): Promise<void> {
+    await nextFileClockTick(path);
     await chmod(path, 0o700); await writeFile(path, bytes); await chmod(path, 0o500);
   }
 
@@ -108,6 +109,7 @@ describe("native ACPX verified store reuse", () => {
     await (await (await verifyNativeAcpxInstallation(declaration)).openCommand()).close();
     const storeBefore = await stat(join(storeFiles(declaration), "runtime"));
     const source = join(await realpath(declaration.distributionRoot), "runtime");
+    await nextFileClockTick(source);
     await writeFile(source, await readFile(source));
     const prototype = await filePrototype(source);
     const read = vi.spyOn(prototype, "read"); vi.mocked(open).mockClear();

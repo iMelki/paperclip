@@ -1,7 +1,7 @@
 // Shared fixtures for the native ACPX closure and verified-store tests.
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -97,6 +97,23 @@ export async function directoryFixture() {
 export async function filePrototype(path: string): Promise<FileHandle> {
   const probe = await open(path, "r"); const prototype = Object.getPrototypeOf(probe) as FileHandle;
   await probe.close(); return prototype;
+}
+/**
+ * Waits until a new write gets a later file time than `path` has now. The
+ * kernel stamps file times from a clock that moves only every few
+ * milliseconds, so two writes in one step carry the same time, and a check
+ * that compares file times cannot tell them apart.
+ */
+export async function nextFileClockTick(path: string): Promise<void> {
+  const current = (await stat(path, { bigint: true })).ctimeNs;
+  const directory = await mkdtemp(join(tmpdir(), "native-acpx-file-clock-"));
+  try {
+    const probe = join(directory, "probe");
+    do {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await writeFile(probe, "");
+    } while ((await stat(probe, { bigint: true })).ctimeNs <= current);
+  } finally { await rm(directory, { recursive: true, force: true }); }
 }
 export function gate() {
   let release!: () => void;

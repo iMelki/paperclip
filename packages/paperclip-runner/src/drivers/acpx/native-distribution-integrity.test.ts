@@ -11,7 +11,7 @@ import { openQualifiedAcpxRuntime } from "./acpx-runtime-adapter.js";
 import { createAcpxCommandLeaseOwner } from "./command-lease-owner.js";
 import { resolveQualifiedAcpxProfile } from "./qualified-profiles.js";
 import antigravityDistributions from "../../../antigravity-distributions.json" with { type: "json" };
-import { blockingCopilotPeer, directoryFixture, filePrototype, fixture, gate, hash, launchRootSince, listen, manyFileFixture, output, stagingRootSince, storeRoot, useNativeStoreFixtures } from "./native-distribution-integrity.test-support.js";
+import { blockingCopilotPeer, directoryFixture, filePrototype, fixture, gate, hash, launchRootSince, listen, manyFileFixture, nextFileClockTick, output, stagingRootSince, storeRoot, useNativeStoreFixtures } from "./native-distribution-integrity.test-support.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof import("node:fs/promises")>();
@@ -599,6 +599,7 @@ describe("native ACPX execution closure", () => {
     const rejected = expect(creating).rejects.toThrow("changed while read");
     try {
       await entered.promise;
+      await nextFileClockTick(join(declaration.distributionRoot, "file-00"));
       await writeFile(join(declaration.distributionRoot, "file-00"), Buffer.alloc(101, 7));
     } finally { hold.release(); }
     await rejected;

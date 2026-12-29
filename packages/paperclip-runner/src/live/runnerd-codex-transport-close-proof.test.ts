@@ -23,6 +23,24 @@ function identityFor(label: string) {
   };
 }
 
+/**
+ * Keeps a recovering session in startup: its startup waits for the first
+ * `runner.drain`, which reads as unanswered until `release()`. Without this, a
+ * fast machine finishes startup before the simulated failure arrives, and the
+ * test no longer covers a failure before startup completes.
+ */
+function holdRecoveryStartup() {
+  let probeId: string | null = null;
+  let held = true;
+  const originalGetCommand = DurablePrpControlPlane.prototype.getCommand;
+  const spy = vi.spyOn(DurablePrpControlPlane.prototype, "getCommand").mockImplementation(function (this: DurablePrpControlPlane, commandId) {
+    const command = originalGetCommand.call(this, commandId);
+    if (!held || command?.type !== "runner.drain" || (probeId ??= commandId) !== commandId) return command;
+    return { ...command, status: "pending" };
+  });
+  return { release: () => { held = false; }, restore: () => spy.mockRestore() };
+}
+
 function settlementOf(diagnostics: readonly string[]) {
   const line = diagnostics.find(message => message.startsWith("native_session_settlement_incomplete "));
   return line ? JSON.parse(line.slice("native_session_settlement_incomplete ".length)) as Record<string, unknown> : null;
@@ -237,6 +255,7 @@ it.each([
   first.transport.setServerRequestHandler(async () => ({ success: true, contentItems: [] }));
   let second: ReturnType<typeof createCapabilityRunnerdCodexTransport> | null = null;
   let queueSpy: ReturnType<typeof vi.spyOn> | null = null;
+  let startup: ReturnType<typeof holdRecoveryStartup> | null = null;
   try {
     const opened = (await first.transport.request("thread/start", { cwd: tmpdir(), dynamicTools: [] })).thread as {
       id: string;
@@ -303,6 +322,7 @@ it.each([
     }
 
     const diagnostics: string[] = [];
+    startup = holdRecoveryStartup();
     second = createCapabilityRunnerdCodexTransport({
       runnerBinary: defaultCapabilityRunnerdBinary(),
       codexCommand: fakeCodex,
@@ -329,6 +349,7 @@ it.each([
     await expect(
       second.transport.request("thread/read", {}),
     ).rejects.toThrow(/command_journal_full/);
+    startup.release();
     await expect(second.transport.close("recovery failed")).resolves.toBeUndefined();
     expect(second.evidence().runnerExited).toBe(true);
     expect(settlementOf(diagnostics)).toBeNull();
@@ -345,6 +366,7 @@ it.each([
     }
   } finally {
     queueSpy?.mockRestore();
+    startup?.restore();
     await second?.transport.close().catch(() => undefined);
     await first.transport.close().catch(() => undefined);
     await rm(stateDirectory, { recursive: true, force: true });
@@ -368,6 +390,7 @@ it("gives a pre-startup connected failure with remote options the 30s close grac
   first.transport.setServerRequestHandler(async () => ({ success: true, contentItems: [] }));
   let second: ReturnType<typeof createCapabilityRunnerdCodexTransport> | null = null;
   let queueSpy: ReturnType<typeof vi.spyOn> | null = null;
+  let startup: ReturnType<typeof holdRecoveryStartup> | null = null;
   let attachSpy: ReturnType<typeof vi.spyOn> | null = null;
   try {
     const opened = (await first.transport.request("thread/start", { cwd: tmpdir(), dynamicTools: [] })).thread as {
@@ -474,6 +497,7 @@ it("gives a pre-startup connected failure with remote options the 30s close grac
     });
 
     const runnerStatePath = join(stateDirectory, "runner", "runner-state.json");
+    startup = holdRecoveryStartup();
     second = createCapabilityRunnerdCodexTransport({
       runnerBinary: binary,
       codexCommand: fakeCodex,
@@ -509,6 +533,7 @@ it("gives a pre-startup connected failure with remote options the 30s close grac
     second.transport.setServerRequestHandler(async () => ({ success: true, contentItems: [] }));
 
     await expect(second.transport.request("thread/read", {})).rejects.toThrow(/command_journal_full/);
+    startup.release();
     const closeStartedAt = Date.now();
     await expect(second.transport.close("recovery failed")).resolves.toBeUndefined();
     const closeElapsedMs = Date.now() - closeStartedAt;
@@ -526,6 +551,7 @@ it("gives a pre-startup connected failure with remote options the 30s close grac
     expect(closeElapsedMs).toBeGreaterThanOrEqual(10_500);
   } finally {
     queueSpy?.mockRestore();
+    startup?.restore();
     attachSpy?.mockRestore();
     await second?.transport.close().catch(() => undefined);
     await first.transport.close().catch(() => undefined);
