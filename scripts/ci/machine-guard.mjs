@@ -1,11 +1,12 @@
 // Run a heavy CI step without letting it take the self-hosted machine down.
 //
-//   node scripts/ci/machine-guard.mjs <command> [args...]
+//   node scripts/ci/machine-guard.mjs [--needs <GB>] <command> [args...]
 //
 // The step runs at a lower CPU priority, and the kernel picks it first when
 // memory runs out. The guard stops it before that: when free memory or disk
 // falls under the floor, it ends the step and says why, so the job fails with a
-// reason and the machine stays reachable.
+// reason and the machine stays reachable. With --needs, the step first waits for
+// that much free memory, since other work on the machine comes and goes.
 import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -67,10 +68,19 @@ function signalAll(pids, signal) {
   }
 }
 
-export async function runGuarded(command, args, { read = readMachine, floors, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, log = console.error } = {}) {
+export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, log = console.error } = {}) {
   const report = (machine) => `memory free ${(machine.available / GB).toFixed(1)} of ${(machine.total / GB).toFixed(1)} GB, disk free ${(machine.disk / GB).toFixed(1)} GB, load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} CPUs`;
-  const first = read();
+  let first = read();
   log(`[machine-guard] start: ${report(first)}`);
+  if (first.available < needs * GB) {
+    log(`[machine-guard] Waiting for ${needs} GB of free memory, at most ${Math.round(waitMs / 60_000)} minutes.`);
+    const deadline = Date.now() + waitMs;
+    while (first.available < needs * GB && Date.now() < deadline) {
+      await new Promise((resolve) => { setTimeout(resolve, Math.min(intervalMs * 5, waitMs)); });
+      first = read();
+    }
+    log(`[machine-guard] ${first.available < needs * GB ? "Trying with less" : "There is room now"}: ${report(first)}`);
+  }
   const early = shortage(first, floors);
   if (early) {
     log(`[machine-guard] Not started: ${early}.`);
@@ -134,10 +144,12 @@ export async function runGuarded(command, args, { read = readMachine, floors, in
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [command, ...args] = process.argv.slice(2);
-  if (!command) {
-    console.error("Usage: node scripts/ci/machine-guard.mjs <command> [args...]");
+  const input = process.argv.slice(2);
+  const needs = input[0] === "--needs" ? Number(input.splice(0, 2)[1]) : 0;
+  const [command, ...args] = input;
+  if (!command || !Number.isFinite(needs)) {
+    console.error("Usage: node scripts/ci/machine-guard.mjs [--needs <GB>] <command> [args...]");
     process.exit(2);
   }
-  process.exit(await runGuarded(command, args));
+  process.exit(await runGuarded(command, args, { needs }));
 }

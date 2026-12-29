@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -54,6 +54,38 @@ test("fails with the missing source asset and expected dist path", () => {
     assert.match(result.stderr, /Missing server runtime asset\(s\) in dist/);
     assert.match(result.stderr, /source: server\/src\/built-ins\/agents\/default\.md/);
     assert.match(result.stderr, /expected dist: server\/dist\/built-ins\/agents\/default\.md/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("typechecks the server itself when its build only emits JavaScript", () => {
+  const root = createFixtureRepo();
+  try {
+    const bin = path.join(root, "bin");
+    const packages = { server: "node ../scripts/run-tsc.mjs -p tsconfig.build.json", ui: "vite build" };
+    for (const [name, build] of Object.entries(packages)) {
+      writeFixtureFile(root, `${name}/package.json`, JSON.stringify({ name: `@paperclipai/${name}`, scripts: { build, typecheck: "tsc" } }));
+    }
+    const list = Object.keys(packages).map((name) => ({ name: `@paperclipai/${name}`, path: path.join(root, name) }));
+    writeFixtureFile(root, "bin/pnpm", `#!/bin/sh
+if [ "$1" = ls ]; then echo '${JSON.stringify(list)}'; else echo "ran $* emit=$PAPERCLIP_TSC_EMIT_ONLY low=$PAPERCLIP_TYPECHECK_LOW_MEMORY"; fi
+`);
+    chmodSync(path.join(bin, "pnpm"), 0o755);
+    const typecheck = (extra) => spawnSync(process.execPath, [script], {
+      cwd: root,
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, PAPERCLIP_TYPECHECK_LOW_MEMORY: "1", ...extra },
+    });
+
+    const checked = typecheck({});
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.doesNotMatch(checked.stdout, /ran --filter @paperclipai\/server typecheck/);
+
+    const emitted = typecheck({ PAPERCLIP_TSC_EMIT_ONLY: "1" });
+    assert.equal(emitted.status, 0, emitted.stderr);
+    assert.match(emitted.stdout, /ran --filter @paperclipai\/server typecheck emit= low=1/);
+    assert.match(emitted.stdout, /ran --filter @paperclipai\/ui typecheck emit= low=1/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

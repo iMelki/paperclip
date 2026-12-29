@@ -36,6 +36,17 @@ test("passes the step's own result through", async () => {
   assert.equal(await runGuarded("/no/such/command", [], options), 1);
 });
 
+test("waits for the memory a step needs, and tries anyway after the limit", async () => {
+  const lines = [];
+  let reads = 0;
+  const options = { needs: 7, intervalMs: 10, log: (line) => lines.push(line) };
+  assert.equal(await runGuarded(node, ["-e", ""], { ...options, read: () => ({ ...room, available: (reads++ < 3 ? 5 : 8) * GB }) }), 0);
+  assert.match(lines.join("\n"), /Waiting for 7 GB[\s\S]*There is room now/);
+  lines.length = 0;
+  assert.equal(await runGuarded(node, ["-e", ""], { ...options, waitMs: 60, read: () => ({ ...room, available: 5 * GB }) }), 0);
+  assert.match(lines.join("\n"), /Trying with less/);
+});
+
 test("does not start when the machine is already short", async () => {
   const lines = [];
   assert.equal(await runGuarded(node, ["-e", ""], { read: () => ({ ...room, disk: 0 }), log: (line) => lines.push(line) }), 1);

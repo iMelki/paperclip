@@ -275,7 +275,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck workspaces whose build scripts skip TypeScript
-        run: node scripts/ci/machine-guard.mjs pnpm run typecheck:build-gaps
+        env:
+          # Checks the server in layers of under 6 GB. In one program it needs 10.
+          PAPERCLIP_TYPECHECK_LOW_MEMORY: "1"
+          PAPERCLIP_TSC_EMIT_ONLY: "1"
+        run: node scripts/ci/machine-guard.mjs --needs 7 pnpm run typecheck:build-gaps
 
       - name: Verify release registry test coverage
         run: |
@@ -492,10 +496,26 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Show who owns the folders around this job
+        # The Runner refuses an agent whose folders another user could change, so
+        # its tests depend on the machine's folder owners and modes.
+        run: |
+          id; umask; cat /proc/self/uid_map
+          for directory in "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "${TMPDIR:-/tmp}"; do
+            while :; do
+              stat -c '%u:%g %a %n' "$directory"
+              [ "$directory" = / ] && break
+              directory="$(dirname "$directory")"
+            done
+          done
+
       - name: Verify Paperclip Runner
         run: node scripts/ci/machine-guard.mjs pnpm --filter @paperclipai/paperclip-runner check:all
 
       - name: Build
+        env:
+          # The typecheck job checks the server's types.
+          PAPERCLIP_TSC_EMIT_ONLY: "1"
         run: node scripts/ci/machine-guard.mjs pnpm build
 
   verify_serialized_server:
@@ -611,6 +631,7 @@ jobs:
       - name: Release canary dry run via release.sh internal build
         env:
           USED_ARTIFACT_LOCKFILE: ${{ needs.policy.outputs.lockfile_regenerated || '0' }}
+          PAPERCLIP_TSC_EMIT_ONLY: "1"
         run: |
           git checkout -B master HEAD
           if [ "$USED_ARTIFACT_LOCKFILE" = "1" ]; then
