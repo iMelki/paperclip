@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkMigrationCompatibility, checkMigrationOrder, ORDER_EXEMPT_MIGRATIONS } from '../check-pr-migration-order.mjs';
+import { readFileSync } from 'node:fs';
+import {
+  checkMigrationCompatibility,
+  checkMigrationOrder,
+  COMPATIBILITY_EXEMPT_MIGRATIONS,
+  ORDER_EXEMPT_MIGRATIONS,
+} from '../check-pr-migration-order.mjs';
 
 const migration = (name) => `packages/db/src/migrations/${name}.sql`;
 
@@ -74,6 +80,37 @@ test('fails a new migration the classifier cannot prove safe under the running r
   assert.match(result.errors[0], /lock_hazard_create_index/);
   assert.match(result.errors[0], /-- paperclip:migration-compat online_compatible: </);
   assert.match(result.errors[0], /expand migration now and a contract migration in a later release/);
+});
+
+test('waives the running-release verdict only for the listed upstream migrations', async () => {
+  const files = [...COMPATIBILITY_EXEMPT_MIGRATIONS];
+  assert.equal(files.length, 116);
+  assert.ok(files[0].endsWith('/0231_remove_app_connection_wide_includes.sql'));
+  assert.ok(files.at(-1).endsWith('/0467_fair_human_torch.sql'));
+
+  const unsafe = 'CREATE INDEX "issues_note_idx" ON "issues" ("note");';
+  const waived = await checkMigrationCompatibility([{ fileName: files[0], sql: unsafe }]);
+  assert.equal(waived.passed, true);
+  assert.match(waived.notices.at(-1), /1 older upstream migrations are exempt by the owner/);
+
+  const mixed = await checkMigrationCompatibility([
+    { fileName: files[0], sql: unsafe },
+    { fileName: migration('0587_plain_index'), sql: unsafe },
+  ]);
+  assert.equal(mixed.passed, false);
+  assert.equal(mixed.errors.length, 1);
+  assert.match(mixed.errors[0], /0587_plain_index\.sql/);
+});
+
+test('still checks everything else in an exempt migration', async () => {
+  const [file] = COMPATIBILITY_EXEMPT_MIGRATIONS;
+  const result = await checkMigrationCompatibility(
+    [{ fileName: file, sql: 'CREATE INDEX CONCURRENTLY IF NOT EXISTS "issues_note_idx" ON "issues" ("note");' }],
+    { executorSource: readFileSync(new URL('../../../packages/db/src/client.ts', import.meta.url), 'utf8') },
+  );
+
+  assert.equal(result.passed, false);
+  assert.match(result.errors[0], /uses CONCURRENTLY/);
 });
 
 test('passes an unknown migration with a justified in-file override', async () => {
