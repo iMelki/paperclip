@@ -106,8 +106,10 @@ const serializedServerVitestArgs = [
   "--maxWorkers=1",
 ];
 const commonVitestArgs = [
-  "--testTimeout=30000",
-  "--hookTimeout=30000",
+  // Fork: 90s, as in server/vitest.config.ts. The first suite to load the server
+  // cold needs up to 40s on the shared self-hosted runner.
+  "--testTimeout=90000",
+  "--hookTimeout=90000",
   "--teardownTimeout=30000",
   "--reporter=default",
   "--reporter=hanging-process",
@@ -784,6 +786,9 @@ function runSerializedSuites(routeTests, shardIndex, shardCount, allowEmptyShard
         routeTest.repoPath,
         "--pool=forks",
         "--isolate",
+        // Every suite loads most of the server. Keep the translated modules, so
+        // that only the first suite of a shard has to translate them.
+        "--fsModuleCache=true",
       ],
       routeTest.repoPath,
       { nodeOptions: suiteMemoryOption(routeTest.repoPath) },

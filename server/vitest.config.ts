@@ -43,7 +43,10 @@ export default defineConfig({
     // the boot/teardown hooks generous headroom; 30s is far above the observed
     // worst-case teardown yet still catches a genuinely hung hook. teardownTimeout
     // mirrors it for the same reason.
-    hookTimeout: 30000,
+    //
+    // Fork: 90s for hooks and tests. The shared self-hosted runner needs up to
+    // 40s to translate and load the server for the first suite of a shard.
+    hookTimeout: 90000,
     teardownTimeout: 30000,
     // The route/authz suites import very large modules (for example
     // src/routes/issues.ts and its dependency graph). The first test in each
@@ -52,9 +55,9 @@ export default defineConfig({
     // transform server on 8-core runners, with --retry=0 on Cloud Readiness),
     // simultaneous cold transforms regularly cross 15s and fail the first test,
     // which also lets fire-and-forget wakes leak into the next test. Match
-    // hookTimeout/teardownTimeout at 30s so cold module loading never flakes
-    // while genuinely hung tests still fail well inside the 20 minute job limit.
-    testTimeout: 30000,
+    // hookTimeout so cold module loading never flakes while genuinely hung
+    // tests still fail well inside the job limit.
+    testTimeout: 90000,
     isolate: true,
     maxConcurrency: 1,
     maxWorkers: 1,
