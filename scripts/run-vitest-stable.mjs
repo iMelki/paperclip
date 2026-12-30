@@ -101,6 +101,7 @@ const generalGroupNames = [generalServerGroupName, generalWorkspacesAGroupName, 
 // Only on request: the chat suites alone. A full run already has them in general-server.
 const generalChatGroupName = "general-chat";
 const chatSuitesPrefix = "server/src/__tests__/chat-channels/";
+const serverLoadTest = "server/src/__tests__/server-modules-load.test.ts";
 const serializedServerVitestArgs = [
   "--no-file-parallelism",
   "--maxWorkers=1",
@@ -778,20 +779,20 @@ function runSerializedSuites(routeTests, shardIndex, shardCount, allowEmptyShard
     allowEmptyShard,
   });
 
-  for (const routeTest of shardTests) {
+  // Every suite loads most of the server, and some give that 20 or 30 seconds.
+  // Load it once before their clocks start and keep the translated modules.
+  for (const repoPath of [serverLoadTest, ...shardTests.map((routeTest) => routeTest.repoPath)]) {
     runVitest(
       [
         "--project",
         "@paperclipai/server",
-        routeTest.repoPath,
+        repoPath,
         "--pool=forks",
         "--isolate",
-        // Every suite loads most of the server. Keep the translated modules, so
-        // that only the first suite of a shard has to translate them.
         "--fsModuleCache=true",
       ],
-      routeTest.repoPath,
-      { nodeOptions: suiteMemoryOption(routeTest.repoPath) },
+      repoPath,
+      { nodeOptions: suiteMemoryOption(repoPath) },
     );
   }
 }

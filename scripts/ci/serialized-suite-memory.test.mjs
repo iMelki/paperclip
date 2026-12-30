@@ -21,5 +21,13 @@ test("lists only suites that exist and need more than usual", () => {
 test("the serialized lane passes the limit to every suite", () => {
   const runner = readFileSync(new URL("scripts/run-vitest-stable.mjs", root), "utf8");
   const lane = runner.slice(runner.indexOf("function runSerializedSuites("));
-  assert.match(lane.slice(0, lane.indexOf("\n}\n")), /nodeOptions: suiteMemoryOption\(routeTest\.repoPath\)/);
+  assert.match(lane.slice(0, lane.indexOf("\n}\n")), /nodeOptions: suiteMemoryOption\(repoPath\)/);
+});
+
+test("the serialized lane loads the server once before the suites", () => {
+  const runner = readFileSync(new URL("scripts/run-vitest-stable.mjs", root), "utf8");
+  const file = runner.match(/const serverLoadTest = "([^"]+)"/)?.[1];
+  assert.ok(existsSync(fileURLToPath(new URL(file, root))), file);
+  assert.match(runner, /of \[serverLoadTest, \.\.\.shardTests/);
+  assert.match(runner, /"--fsModuleCache=true"/);
 });

@@ -52,9 +52,8 @@ async function createApp() {
 }
 
 // This suite uses a stub db, so the embedded-Postgres budget does not apply; it
-// only borrows the shared value as a floor. It is the first suite of its shard,
-// so it also pays for loading the server cold: 40 s on the self-hosted runner.
-const SETUP_TIMEOUT_MS = Math.max(90_000, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
+// only borrows the shared value as a floor and never goes below the old 30 s.
+const SETUP_TIMEOUT_MS = Math.max(30_000, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
 
 describe("operator-hidden access admin floor", () => {
   let app: express.Express;
