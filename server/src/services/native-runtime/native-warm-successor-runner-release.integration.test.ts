@@ -11,7 +11,6 @@ import { createLocalDiskStorageProvider } from "../../storage/local-disk-provide
 import { createStorageService } from "../../storage/service.js";
 import { describeEmbeddedPostgres, nativeRestartFixture } from "../../__tests__/helpers/native-restart.js";
 import { CONTROL_PLANE_CONFORMANCE_RESULT, CONTROL_PLANE_CONFORMANCE_TERMINAL } from "../../vendor/paperclip-runner/testing.js";
-import { defaultCapabilityRunnerdBinary } from "../../vendor/paperclip-runner/index.js";
 import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED } from "../native-process-start-events.js";
 
 type ProviderTransport = ReturnType<NonNullable<NonNullable<Parameters<typeof import("../../vendor/paperclip-runner/index.js").createNativeSessionBackend>[1]>["codexTransportFactory"]>>;
@@ -105,7 +104,9 @@ describeEmbeddedPostgres("idle warm owner superseded by a successor's Runner", (
       .where(eq(heartbeatRuns.id, fixture.runId));
     const owner = await executePaperclipNativeSession({ db: fixture.db, execution, runnerInstanceId: fixture.native.runnerInstanceId,
       useRunnerd: true, runnerIngressAuthorized: true,
-      runnerRemoteBinaryPath: defaultCapabilityRunnerdBinary(), runnerRemoteCodexPath: defaultCapabilityRunnerdBinary(),
+      // Nothing here runs the staged files: only their platform is checked. Node
+      // itself stands in for them, because the server shards don't build Rust.
+      runnerRemoteBinaryPath: process.execPath, runnerRemoteCodexPath: process.execPath,
       runnerExecutionTarget: { kind: "remote", transport: "sandbox", remoteCwd: root, environmentId,
         leaseId: randomUUID(), providerKey: "fixture", effectiveCapabilities: { runnerWebSocketIngress: true },
         sandboxLeaseAcquisition: { outcome: "created", providerLeaseId },

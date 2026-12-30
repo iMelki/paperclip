@@ -8,13 +8,24 @@ import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { gzipSync, zstdCompressSync } from "node:zlib";
 import tar from "tar-stream";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { canonicalProviderPackJson } from "./remote-provider-pack-verification.js";
 import { uploadVerifiedProviderPack } from "./provider-pack-upload.js";
 import * as archiveOwner from "./provider-pack-archive.js";
+import { MAX_RETAINED_PACK_BYTES } from "./retained-provider-pack-oci.js";
 import { resolveProviderPackUploadSource } from "./retained-provider-pack-source.js";
 const archiveScript = pathToFileURL(path.resolve(import.meta.dirname, "../../../../scripts/create-provider-pack-archive.mjs")).href;
 const { createProviderPackLayers } = await import(archiveScript);
+
+// The import asks for 9 GB of free disk. These tests write a few megabytes, so
+// they set the free space themselves instead of failing on a full machine.
+const freeDisk = vi.hoisted(() => ({ bytes: 0n }));
+vi.mock("node:fs/promises", async original => ({
+  ...await original<typeof import("node:fs/promises")>(),
+  statfs: async () => ({ bavail: freeDisk.bytes, bsize: 1n }),
+}));
+const requiredDisk = BigInt(2 * MAX_RETAINED_PACK_BYTES + 1024 ** 3);
+beforeEach(() => { freeDisk.bytes = requiredDisk; });
 
 const exec = promisify(execFile);
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
@@ -475,6 +486,14 @@ it("refuses an oversized historical layer specification before any target effect
   expect(input.runner.execute).not.toHaveBeenCalled();
   expect(input.runner.syncIn).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(input.targetPath, "marker"), "utf8")).toBe("untouched");
+});
+
+it("asks for enough free disk before it contacts the registry", async () => {
+  const input = await fixture();
+  freeDisk.bytes = requiredDisk - 1n;
+  await expect(upload(input)).rejects.toThrow("runner_remote_provider_source_disk_headroom_required");
+  expect(input.requests).toEqual([]);
+  expect(input.runner.syncIn).not.toHaveBeenCalled();
 });
 
 it("refuses a historical archive-only pack before clearing the target when runner lacks syncIn", async () => {

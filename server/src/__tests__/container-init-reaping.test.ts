@@ -142,22 +142,23 @@ describe("orphan-reaping probe", () => {
     expect(source).toContain("scripts/assert-orphan-reaping.sh");
   });
 
-  it("probes each pushed platform digest before it can be published or signed", () => {
-    // The probe runs in every native build leg, before that leg exports the
-    // digest merge-and-push assembles. Publication then signs only an index
-    // whose Linux images are those probed digests, instead of pulling the
-    // image again after the exact-source gate.
-    const leg = dockerWorkflow.split("\n  build-and-push:\n")[1].split("\n  publication_verification:\n")[0];
-    const probe = leg.indexOf("- name: Verify PID 1 reaps orphaned processes");
-    expect(probe).toBeGreaterThan(leg.indexOf("- name: Build and push by digest"));
-    expect(probe).toBeLessThan(leg.indexOf("- name: Export digest"));
-    expect(leg).toContain("bash scripts/docker-pid1-prewarm.sh verify-entrypoint");
+  it("probes the image that the fork's workflow pushed, by its own entrypoint", () => {
+    // The fork builds both platforms in one step and pushes them together, so
+    // nothing is loaded locally: the probe pulls the pushed image. It keeps the
+    // image's entrypoint, because that is what makes tini PID 1.
+    const job = dockerWorkflow.split("\n  build-and-push:\n")[1].split("\n  build-and-push-cloud:\n")[0];
+    const push = job.indexOf("- name: Build and push\n");
+    const probe = job.indexOf("- name: Verify PID 1 reaps orphaned processes\n");
+    expect(push).toBeGreaterThan(-1);
+    expect(probe).toBeGreaterThan(push);
+    expect(job.slice(probe)).toContain("IMAGE_TAGS: ${{ steps.meta.outputs.tags }}");
+    expect(job.slice(probe)).toContain('docker run --rm -i --pull always "$image" sh -s < scripts/assert-orphan-reaping.sh');
+    expect(job.slice(probe)).not.toContain("--entrypoint");
+  });
+
+  it("expects tini as the pushed image's entrypoint when it warms the probe", () => {
     expect(prewarmScript).toContain('docker buildx imagetools inspect "$IMAGE_NAME@$IMAGE_DIGEST" --format \'{{json .Image}}\'');
     expect(prewarmScript).toContain('const expected = ["/usr/bin/tini", "-s", "--", "docker-entrypoint.sh"];');
-    expect(leg).toContain('"$probe_image" -s -- docker-entrypoint.sh sh -s < scripts/assert-orphan-reaping.sh');
-    const publisher = dockerWorkflow.split("\n  merge-and-push:\n")[1].split("\n  promote_canary_channel:\n")[0];
-    expect(publisher).toContain('standard-image-contract.mjs --resolve "$GITHUB_SHA" --verified-digests /tmp/digests');
-    expect(publisher).not.toContain("docker run");
   });
 
   it("fails closed when the orphan is never adopted by PID 1", () => {

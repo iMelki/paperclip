@@ -201,7 +201,9 @@ describeDb("upstream run & control-plane amplification fixes", () => {
   });
 
   it("scopes remote workspace snapshot retention to hinted workspaceIds instead of scanning all committed snapshots", async () => {
-    const now = new Date("2026-12-22T15:00:00.000Z");
+    // The registered work reads the real clock, so a fixed date here would turn
+    // the snapshot's seven days of grace into an overdue deadline later on.
+    const now = new Date();
     const targetWsId = randomUUID();
     const otherWsIds: string[] = [];
 

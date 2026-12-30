@@ -10,8 +10,8 @@ import { BUNDLED_PLUGIN_CATALOG } from "../services/bundled-plugins.js";
  * The preview image builds the sandbox-provider plugins named in the
  * CLOUD_BUNDLED_PLUGINS build arg so managed instances can auto-install
  * them from the bundled catalog at boot. The Dockerfile default and
- * BUNDLED_PLUGIN_CATALOG must agree even after the recurring public cloud
- * publisher is retired. Explicit previews still use this build target.
+ * BUNDLED_PLUGIN_CATALOG must agree. Upstream retired its public cloud image,
+ * but the fork's docker.yml still publishes one, with its own build arg.
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -32,7 +32,17 @@ const dockerfileDefault = parseList(
   "Dockerfile",
 );
 
+const workflowArg = parseList(
+  workflow,
+  /^\s*CLOUD_BUNDLED_PLUGINS=(.*)$/m,
+  "docker workflow",
+);
+
 describe("cloud image bundled plugins", () => {
+  it("keeps the Dockerfile default and the workflow build-arg in sync", () => {
+    expect(workflowArg).toEqual(dockerfileDefault);
+  });
+
   it.each(dockerfileDefault)(
     "plugin %s is buildable and resolvable by the auto-installer",
     (name) => {
@@ -64,26 +74,47 @@ describe("cloud image bundled plugins", () => {
     expect(workflow).toMatch(/^\s*target: production$/m);
   });
 
-  it("throttles the docker workflow with cancel-in-progress: false at the workflow level", () => {
-    // Workflow-level concurrency keeps cancel-in-progress: false so an
-    // admitted in-flight image build always finishes. Canonical master pushes
-    // use a per-SHA group gated by the lightweight `admit` job (which shares
-    // `docker-master-admit` with cancel-in-progress: true to coalesce waiting
-    // commits), while tags, forks, and workflow_dispatch keep `docker-<ref>`.
-    const topConcurrency = workflow.slice(workflow.indexOf("\nconcurrency:\n"), workflow.indexOf("\njobs:\n"));
-    expect(topConcurrency).toMatch(/^concurrency:$/m);
-    expect(topConcurrency).toContain(
-      "group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && format('docker-master-{0}', github.sha) || format('docker-{0}', github.ref) }}",
-    );
-    expect(topConcurrency).toContain("cancel-in-progress: false");
-    expect(topConcurrency).not.toContain("cancel-in-progress: true");
+  it("publishes the cloud image in its own job with no needs coupling", () => {
+    // The cloud publish runs as its own top-level job so the stock/production
+    // publish can never gate, delay, or skip it. Both jobs share only the
+    // single top-level concurrency slot; there is deliberately no `needs:`
+    // between them, so a failure in one is never coupled to the other.
+    const jobsSection = workflow.slice(workflow.indexOf("\njobs:\n"));
+    const headers = [...jobsSection.matchAll(/^ {2}([\w-]+):[^\n]*$/gm)];
+    expect(
+      headers.length,
+      "docker.yml must declare at least two jobs under jobs:",
+    ).toBeGreaterThanOrEqual(2);
 
-    // Only the lightweight `admit` job may cancel-in-progress; build and
-    // publish jobs must never cancel an active run.
-    const cancelTrueMatches = workflow.match(/cancel-in-progress:\s*true/g) ?? [];
-    expect(cancelTrueMatches).toHaveLength(1);
-    const admitJob = workflow.slice(workflow.indexOf("\n  admit:\n"), workflow.indexOf("\n  macos_runner_runtime:\n"));
-    expect(admitJob).toContain("group: docker-master-admit");
-    expect(admitJob).toContain("cancel-in-progress: true");
+    // Locate the job block that carries the cloud build (target: cloud) and
+    // assert it declares no `needs:` — coupling it to another job would
+    // reintroduce the shared failure the split job exists to remove.
+    const cloudHeaderIdx = headers.findIndex((header, i) => {
+      const start = header.index ?? 0;
+      const end = headers[i + 1]?.index ?? jobsSection.length;
+      return jobsSection.slice(start, end).includes("target: cloud");
+    });
+    expect(cloudHeaderIdx, "one job must build the cloud target").toBeGreaterThanOrEqual(0);
+    const start = headers[cloudHeaderIdx].index ?? 0;
+    const end = headers[cloudHeaderIdx + 1]?.index ?? jobsSection.length;
+    const cloudJobBlock = jobsSection.slice(start, end);
+    expect(
+      cloudJobBlock,
+      "the cloud job must not couple to another job via needs:",
+    ).not.toMatch(/^\s*needs:/m);
+  });
+
+  it("throttles the docker workflow with cancel-in-progress: false", () => {
+    // Concurrency is declared at the workflow (top) level so a single group
+    // spans the whole run, and cancel-in-progress is false so an in-flight
+    // image build always finishes — a newer push only supersedes the pending
+    // slot instead of killing the build that is already publishing.
+    expect(workflow).toMatch(/^concurrency:$/m);
+    // Pin the per-ref group key: without it the block could keep
+    // cancel-in-progress: false yet lose the group that scopes serialization
+    // to a single ref, silently changing which builds queue behind each other.
+    expect(workflow).toContain("group: docker-${{ github.ref }}");
+    expect(workflow).toContain("cancel-in-progress: false");
+    expect(workflow).not.toContain("cancel-in-progress: true");
   });
 });
