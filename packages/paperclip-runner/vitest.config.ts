@@ -39,6 +39,10 @@ export default defineConfig({
     ...(ciReporters.length > 0 ? { reporters: [...configDefaults.reporters, ...ciReporters] } : {}),
     ...(retry > 0 ? { retry } : {}),
     environment: "node",
+    // Many files start several real processes one after another. That takes most
+    // of vitest's default 5 seconds on a busy self-hosted runner, and more at times.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
     ...(process.env.GITHUB_ACTIONS === "true"
       ? { maxWorkers: resolveRunnerCiMaxWorkers() }
       : {}),
