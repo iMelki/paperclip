@@ -275,6 +275,8 @@ test("an empty server shard exits non-zero unless it is explicitly allowed", () 
     const allowedByFlag = runScript([...args, "--allow-empty-shard"]);
     assert.equal(allowedByFlag.status, 0, allowedByFlag.stderr);
     assert.match(allowedByFlag.stdout, /empty shard explicitly allowed/);
+    // Nor may it start vitest: the policy job runs this test with no packages installed.
+    assert.doesNotMatch(allowedByFlag.stdout, /server-modules-load/);
 
     const allowedByEnv = runScript(args, { PAPERCLIP_ALLOW_EMPTY_SERVER_SHARD: "1" });
     assert.equal(allowedByEnv.status, 0, allowedByEnv.stderr);

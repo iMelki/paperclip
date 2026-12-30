@@ -781,7 +781,9 @@ function runSerializedSuites(routeTests, shardIndex, shardCount, allowEmptyShard
 
   // Every suite loads most of the server, and some give that 20 or 30 seconds.
   // Load it once before their clocks start and keep the translated modules.
-  for (const repoPath of [serverLoadTest, ...shardTests.map((routeTest) => routeTest.repoPath)]) {
+  const repoPaths = shardTests.map((routeTest) => routeTest.repoPath);
+  if (repoPaths.length > 0) repoPaths.unshift(serverLoadTest);
+  for (const repoPath of repoPaths) {
     runVitest(
       [
         "--project",
