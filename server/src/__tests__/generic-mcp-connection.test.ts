@@ -42,6 +42,7 @@ import {
   toolProfiles,
   toolRuntimeSlots,
 } from "@paperclipai/db";
+import { refuseReservedNames } from "./helpers/reserved-names.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { APP_DEFINITIONS, MCP_CONFIG_HELP_PROMPT, createToolConnectionSchema } from "@paperclipai/shared";
 import {
@@ -425,6 +426,8 @@ function createRouteApp(
 }
 
 describeEmbeddedPostgres("generic remote MCP connections", () => {
+  const restoreNames = refuseReservedNames();
+  afterAll(restoreNames);
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   const restoreCatalogEndpoints: (() => void)[] = [];

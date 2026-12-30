@@ -393,8 +393,9 @@ jobs:
 
       - name: Run grouped general test suites
         env:
-          # The machine has 8 CPUs, but often less than 7 GB of free memory.
-          PAPERCLIP_VITEST_MAX_WORKERS: "3"
+          # The machine has 8 CPUs, but often less than 7 GB of free memory. Three
+          # server suites at once took 7.8 GB and left it 1 GB.
+          PAPERCLIP_VITEST_MAX_WORKERS: ${{ matrix.group == 'general-server' && '2' || '3' }}
           PAPERCLIP_TEST_POSTGRES_SHARED: "1"
         run: |
           if [ -n "${{ matrix.shard_count }}" ]; then
