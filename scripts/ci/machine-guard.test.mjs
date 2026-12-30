@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { lowMemoryMeter, pauseMeter, processTree, readMachine, runGuarded, shortage, usageMeter } from "./machine-guard.mjs";
+import { lateMeter, lowMemoryMeter, pauseMeter, processTree, readMachine, runGuarded, shortage, usageMeter } from "./machine-guard.mjs";
 
 const GB = 1024 ** 3;
 const room = { total: 16 * GB, available: 8 * GB, disk: 50 * GB };
@@ -28,12 +28,12 @@ test("gives a step that runs low a moment, and stops one that stays low", async 
   let time = 0;
   const low = lowMemoryMeter({ date: () => time });
   const at = (seconds, gigabytes) => { time = seconds * 1000; return low({ ...room, available: gigabytes * GB }); };
-  assert.equal(at(0, 1.2), null);
-  assert.equal(at(40, 1.4), null);
-  assert.equal(at(50, 1.6), null);
-  assert.equal(at(60, 1.2), null);
-  assert.equal(at(100, 1.2), null);
-  assert.equal(at(105, 1.2), "less than 1.5 GB memory has been left for 45 seconds");
+  // One reading every 2 seconds, as the guard does; the last answer counts.
+  const from = (start, end, gigabytes) => { let answer = null; for (let second = start; second <= end; second += 2) answer = at(second, gigabytes); return answer; };
+  assert.equal(from(0, 40, 1.2), null);
+  assert.equal(at(42, 1.6), null);
+  assert.equal(from(44, 88, 1.4), null);
+  assert.equal(at(90, 1.4), "less than 1.5 GB memory has been left for 46 seconds");
 
   const lines = [];
   const code = await runGuarded(node, ["-e", "setInterval(() => {}, 1000)"], {
@@ -41,6 +41,16 @@ test("gives a step that runs low a moment, and stops one that stays low", async 
   });
   assert.equal(code, 1);
   assert.match(lines.at(-1), /Stopping the step: less than 1\.5 GB/);
+});
+
+test("doesn't count the time that the machine stood still as low memory", () => {
+  let time = 0;
+  const low = lowMemoryMeter({ date: () => time });
+  const at = (seconds) => { time = seconds * 1000; return low({ ...room, available: 1.4 * GB }); };
+  assert.equal(at(0), null);
+  assert.equal(at(94), null);
+  for (let second = 96; second < 94 + 40; second += 2) assert.equal(at(second), null);
+  assert.equal(at(134), "less than 1.5 GB memory has been left for 45 seconds");
 });
 
 test("finds descendants through their parents", () => {
@@ -61,6 +71,22 @@ test("tells a paused machine from a slow one, and says so", async () => {
   const pauses = [0, 295, 3];
   await runGuarded(node, ["-e", "setTimeout(() => {}, 400)"], { read: () => room, intervalMs: 20, paused: () => pauses.shift() ?? 0, log: (line) => lines.push(line) });
   assert.deepEqual(lines.filter((line) => line.includes("paused")), ["[machine-guard] The whole machine was paused for 295 seconds, from outside this step."]);
+});
+
+test("says when its own reading came late, although the machine's timers went on", async () => {
+  let time = 0;
+  const late = lateMeter({ intervalMs: 2_000, timer: () => time });
+  time = 2_300;
+  assert.equal(late(), 0);
+  time = 97_300;
+  assert.equal(late(), 93);
+  time = 99_300;
+  assert.equal(late(), 0);
+
+  const lines = [];
+  const delays = [500, 0, 93, 4]; // The first answer covers the time before the step.
+  await runGuarded(node, ["-e", "setTimeout(() => {}, 400)"], { read: () => room, intervalMs: 20, late: () => delays.shift() ?? 0, log: (line) => lines.push(line) });
+  assert.deepEqual(lines.filter((line) => line.includes("late")), ["[machine-guard] This reading came 93 seconds late: the machine stood still, or it was too busy for anything else."]);
 });
 
 test("splits memory and CPU use between the step and the rest, naming programs only", () => {

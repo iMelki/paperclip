@@ -28,6 +28,8 @@ const LOW_SECONDS = 45;
 export const DISK_FLOOR = 2 * GB;
 // Less than this can be an ordinary clock correction.
 const PAUSE_SECONDS = 10;
+// The guard reads every 2 seconds. A longer gap counts as this much.
+const GAP_SECONDS = 5;
 
 export function readMachine({ meminfo = () => readFileSync("/proc/meminfo", "utf8"), statfs = statfsSync, paths = [process.cwd(), os.tmpdir()] } = {}) {
   const kilobytes = (name, text) => Number(text.match(new RegExp(`^${name}:\\s+(\\d+) kB`, "m"))?.[1] ?? Number.NaN) * 1024;
@@ -51,14 +53,36 @@ export function shortage(machine, floors = {}) {
   return null;
 }
 
-/** The reason to stop once memory has stayed low for a while, or null. */
-export function lowMemoryMeter({ low = MEMORY_LOW, seconds = LOW_SECONDS, date = Date.now } = {}) {
-  let since = null;
+/**
+ * The reason to stop once memory has stayed low for a while, or null. It counts
+ * only the time that the guard watched: while the machine stands still, nothing
+ * uses more memory and nothing gives any back, so that time says nothing.
+ */
+export function lowMemoryMeter({ low = MEMORY_LOW, seconds = LOW_SECONDS, gapSeconds = GAP_SECONDS, date = Date.now } = {}) {
+  let last = null;
+  let watched = 0;
   return (machine) => {
-    if (machine.available >= low) since = null;
-    else since ??= date();
-    if (since === null || date() - since < seconds * 1000) return null;
-    return `less than ${(low / GB).toFixed(1)} GB memory has been left for ${Math.round((date() - since) / 1000)} seconds`;
+    const now = date();
+    if (machine.available >= low) {
+      last = null;
+      watched = 0;
+      return null;
+    }
+    watched += last === null ? 0 : Math.min(now - last, gapSeconds * 1000);
+    last = now;
+    if (watched < seconds * 1000) return null;
+    return `less than ${(low / GB).toFixed(1)} GB memory has been left for ${Math.round(watched / 1000)} seconds`;
+  };
+}
+
+/** Seconds that the guard's own reading came late, although the machine's timers went on. */
+export function lateMeter({ intervalMs = 2_000, timer = () => performance.now() } = {}) {
+  let last = timer();
+  return () => {
+    const now = timer();
+    const seconds = Math.round((now - last - intervalMs) / 1000);
+    last = now;
+    return seconds;
   };
 }
 
@@ -150,7 +174,7 @@ function signalAll(pids, signal) {
   }
 }
 
-export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), usage = usageMeter(), lowMemory = lowMemoryMeter(), log = console.error } = {}) {
+export async function runGuarded(command, args, { read = readMachine, floors, needs = 0, waitMs = 20 * 60_000, intervalMs = 2_000, reportMs = 60_000, graceMs = 10_000, paused = pauseMeter(), late = lateMeter({ intervalMs }), usage = usageMeter(), lowMemory = lowMemoryMeter(), log = console.error } = {}) {
   const report = (machine) => `memory free ${(machine.available / GB).toFixed(1)} of ${(machine.total / GB).toFixed(1)} GB, disk free ${(machine.disk / GB).toFixed(1)} GB, load ${os.loadavg()[0].toFixed(1)} on ${os.cpus().length} CPUs`;
   let first = read();
   log(`[machine-guard] start: ${report(first)}`);
@@ -202,10 +226,13 @@ export async function runGuarded(command, args, { read = readMachine, floors, ne
     signalAll(told, signal);
     kill ??= setTimeout(() => signalAll([...new Set([...told, ...processTree(child.pid)])], "SIGKILL"), graceMs);
   };
+  late(); // Start counting here, not before the wait for memory.
   const timer = setInterval(() => {
     const machine = read();
     const pause = paused();
     if (pause >= PAUSE_SECONDS) log(`[machine-guard] The whole machine was paused for ${pause} seconds, from outside this step.`);
+    const delay = late();
+    if (delay >= PAUSE_SECONDS) log(`[machine-guard] This reading came ${delay} seconds late: the machine stood still, or it was too busy for anything else.`);
     if (Date.now() - reported >= reportMs) {
       reported = Date.now();
       log(`[machine-guard] ${report(machine)}`);
