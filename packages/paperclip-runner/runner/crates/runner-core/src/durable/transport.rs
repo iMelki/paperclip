@@ -1832,6 +1832,17 @@ mod tests {
 
     use super::*;
 
+    /// Linux keeps a socket timeout in whole kernel ticks of up to 10 ms and
+    /// rounds up, so 250 ms reads back as 252 ms where a tick is 4 ms.
+    fn assert_runtime_read_timeout(transport: &AuthenticatedTransport) {
+        let timeout = transport.socket.read_timeout().unwrap().unwrap();
+        assert!(
+            timeout >= RUNTIME_READ_TIMEOUT
+                && timeout < RUNTIME_READ_TIMEOUT + Duration::from_millis(10),
+            "{timeout:?}"
+        );
+    }
+
     fn config(port: u16) -> DurableRunnerConfig {
         DurableRunnerConfig {
             connect_url: format!("ws://127.0.0.1:{port}/api/runner/v1/connect/run_1"),
@@ -2546,10 +2557,7 @@ mod tests {
         server.join().unwrap();
         let (transport, greeting) = result.unwrap().unwrap();
         assert_eq!(greeting.lease.unwrap().expose().unwrap(), "lease-secret");
-        assert_eq!(
-            transport.socket.read_timeout().unwrap(),
-            Some(RUNTIME_READ_TIMEOUT)
-        );
+        assert_runtime_read_timeout(&transport);
     }
 
     #[test]
@@ -2732,10 +2740,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(
-            transport.socket.read_timeout().unwrap(),
-            Some(RUNTIME_READ_TIMEOUT)
-        );
+        assert_runtime_read_timeout(&transport);
         assert_eq!(welcome.connection.lease_id, "lease_1");
         assert_eq!(welcome.lease.unwrap().expose().unwrap(), "lease-secret");
         handle.join().unwrap();

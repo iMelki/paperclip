@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   getShutdownPromise,
   installSignalHandlers,
+  reportUnfinished,
   runCommand,
   uninstallSignalHandlers,
 } from "./run-check-static.mjs";
@@ -31,6 +32,10 @@ const LPT_PRIORITY = new Map([
   ["stdio_mcp", 40],
 ]);
 
+// The slowest test binary takes under a minute. One that hangs is stopped and
+// named here, long before the CI job's own limit would end it without a word.
+const TEST_BINARY_TIMEOUT_MS = 10 * 60_000;
+
 const SINGLE_THREAD_BINARIES = new Set(["acpx_sidecar_stopped_time"]);
 
 export function buildRunnerCheckPlan({ cpus = availableParallelism() } = {}) {
@@ -39,6 +44,7 @@ export function buildRunnerCheckPlan({ cpus = availableParallelism() } = {}) {
     binaryConcurrency: Math.min(6, Math.max(2, safeCpus)),
     heavyTestThreads: Math.max(2, safeCpus),
     defaultTestThreads: Math.max(2, Math.floor(safeCpus / 2)),
+    testTimeoutMs: TEST_BINARY_TIMEOUT_MS,
     compilePhase: [
       { label: "check:acpx-profiles", command: node, args: ["scripts/generate-acpx-profiles.mjs", "--check"], cwd: packageRoot },
       { label: "cargo:fmt", command: "cargo", args: ["fmt", "--manifest-path", "runner/Cargo.toml", "--all", "--", "--check"], cwd: packageRoot },
@@ -235,7 +241,7 @@ async function executeRunnerCheck(plan) {
       if (getShutdownPromise()) {
         return { label: step.label, code: 143, durationMs: 0, stdout: "", stderr: "" };
       }
-      const raw = await runCommand(step, { bufferOutput: true, env: step.env });
+      const raw = await runCommand(step, { bufferOutput: true, env: step.env, timeoutMs: plan.testTimeoutMs });
       const { stdout, stderr } = splitOutput(raw.chunks);
       const result = { ...raw, stdout, stderr };
       const summary = stdout.match(/test result: .*/)?.[0] ?? "";
@@ -250,6 +256,7 @@ async function executeRunnerCheck(plan) {
         if (stderr) process.stderr.write(stderr);
         if (result.error) console.error(`[check:runner] ${result.label} spawn error: ${result.error.message}`);
       }
+      reportUnfinished(result, "[check:runner]");
       return result;
     });
 

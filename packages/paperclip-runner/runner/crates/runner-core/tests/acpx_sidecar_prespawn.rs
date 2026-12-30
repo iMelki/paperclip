@@ -13,6 +13,10 @@ use paperclip_runner_core::durable::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "support/executable_file.rs"]
+mod executable_file;
+use executable_file::{copy_executable, write_executable};
+
 const PROFILE_DIGEST: &str =
     "sha256:0f3911a0170d62ed16b20eaecd3b75f398b750a6ce9a68f07a3c10f3ef9654df";
 
@@ -80,21 +84,18 @@ fn prepare_prespawns_sidecar_reused_by_cold_session_open_and_retires_on_close_or
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let real_sidecar = fixture.0.join("fake-sidecar-bin");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &real_sidecar).unwrap();
-    fs::set_permissions(&real_sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &real_sidecar);
 
     let spawn_log = fixture.0.join("spawns.log");
     let wrapper = fixture.0.join("sidecar-wrapper");
-    fs::write(
+    write_executable(
         &wrapper,
         format!(
             "#!/bin/sh\necho \"$$\" >> \"{}\"\nexec \"{}\" \"$@\"\n",
             spawn_log.display(),
             real_sidecar.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let wrapper_sha = format!("sha256:{:x}", Sha256::digest(fs::read(&wrapper).unwrap()));
     let args = vec![
         "--mode".to_owned(),

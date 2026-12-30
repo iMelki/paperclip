@@ -14,6 +14,10 @@ use paperclip_runner_core::provider_bridge::{authorized_tool_catalog_digest, Aut
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "support/executable_file.rs"]
+mod executable_file;
+use executable_file::{copy_executable, write_executable};
+
 #[path = "support/acpx_turn_end_restart.rs"]
 mod turn_end_restart;
 
@@ -87,10 +91,9 @@ impl Harness {
         fs::create_dir_all(&fixture.0).unwrap();
         fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
         let native = fixture.0.join("native-sidecar");
-        fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &native).unwrap();
-        fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+        copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &native);
         let sidecar = fixture.0.join("sidecar");
-        fs::write(
+        write_executable(
             &sidecar,
             format!(
                 "#!/bin/sh\nexec '{}' --mode source-reconcile --emit-process --journal '{}' --source-fault '{}' --background-tasks '{}' \"$@\"\n",
@@ -99,9 +102,7 @@ impl Harness {
                 fixture.0.join("fault").display(),
                 fixture.0.join("background-tasks").display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let args = vec!["--profile-digest".to_owned(), digest.to_owned()];
         let mut config = DurableRunnerConfig {
             connect_url: "ws://127.0.0.1/runner".to_owned(),

@@ -191,7 +191,20 @@ export function getShutdownPromise() {
   return shutdownPromise;
 }
 
-export function runCommand(step, { bufferOutput = false, env = process.env, shell = false } = {}) {
+export const TIMED_OUT_EXIT_CODE = 124;
+
+/**
+ * Runs one command. A process that the command leaves behind can hold the
+ * output pipes open, so once the command itself has exited, its output gets
+ * `drainMs` more to end; the command's own exit code still counts, and
+ * `outputHeldOpen` says that something was left. `timeoutMs` bounds the
+ * command itself: past it the command is stopped and fails with
+ * `TIMED_OUT_EXIT_CODE`.
+ */
+export function runCommand(
+  step,
+  { bufferOutput = false, env = process.env, shell = false, drainMs = 10_000, timeoutMs = 0 } = {},
+) {
   if (cancelSignal) {
     return Promise.resolve({
       label: step.label,
@@ -216,9 +229,14 @@ export function runCommand(step, { bufferOutput = false, env = process.env, shel
     });
     const chunks = [];
     let settled = false;
+    let timedOut = false;
+    let drainTimer;
+    let timeoutTimer;
     const finish = (payload) => {
       if (settled) return;
       settled = true;
+      clearTimeout(drainTimer);
+      clearTimeout(timeoutTimer);
       activeChildren.delete(child);
       resolveDone();
       resolvePromise(payload);
@@ -246,14 +264,31 @@ export function runCommand(step, { bufferOutput = false, env = process.env, shel
         error,
       });
     });
-    child.once("close", (code, signal) => {
-      finish({
-        label: step.label,
-        code: signal ? (SIGNAL_EXIT_CODES[signal] ?? 128) : (code ?? 1),
-        durationMs: Date.now() - startedAt,
-        chunks,
-      });
+    const finishExited = (code, signal, extra = {}) => finish({
+      label: step.label,
+      code: timedOut ? TIMED_OUT_EXIT_CODE : signal ? (SIGNAL_EXIT_CODES[signal] ?? 128) : (code ?? 1),
+      durationMs: Date.now() - startedAt,
+      chunks,
+      ...(timedOut ? { timedOut } : {}),
+      ...extra,
     });
+    child.once("close", (code, signal) => finishExited(code, signal));
+    if (bufferOutput) {
+      child.once("exit", (code, signal) => {
+        if (settled) return;
+        drainTimer = setTimeout(() => {
+          finishExited(code, signal, { outputHeldOpen: true });
+          killProcessTree(child, "SIGKILL", detached);
+          destroyPipes(child);
+        }, drainMs);
+      });
+    }
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killProcessTree(child, "SIGKILL", detached);
+      }, timeoutMs);
+    }
   });
 }
 
@@ -263,6 +298,16 @@ function flushResult(result, prefix) {
   }
   if (result.error) {
     console.error(`${prefix} ${result.label} failed to spawn: ${result.error.message}`);
+  }
+  reportUnfinished(result, prefix);
+}
+
+export function reportUnfinished(result, prefix) {
+  if (result.timedOut) {
+    console.error(`${prefix} ${result.label} was stopped at its time limit after ${(result.durationMs / 1000).toFixed(1)}s`);
+  }
+  if (result.outputHeldOpen) {
+    console.error(`${prefix} ${result.label} exited, but a process that it left running still held its output open`);
   }
 }
 

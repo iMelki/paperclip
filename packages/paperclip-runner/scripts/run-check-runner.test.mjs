@@ -15,6 +15,7 @@ test("buildRunnerCheckPlan overlaps acpx-profiles, cargo fmt, and cargo test --r
   assert.equal(plan.binaryConcurrency, 6);
   assert.equal(plan.heavyTestThreads, 8);
   assert.equal(plan.defaultTestThreads, 4);
+  assert.equal(plan.testTimeoutMs, 600_000);
   const labels = plan.compilePhase.map((step) => step.label);
   assert.deepEqual(labels, ["check:acpx-profiles", "cargo:fmt", "cargo:test-no-run"]);
   const cargoStep = plan.compilePhase[2];

@@ -18,6 +18,10 @@ use paperclip_runner_core::durable::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "support/executable_file.rs"]
+mod executable_file;
+use executable_file::{copy_executable, write_executable};
+
 const PROFILE_DIGEST: &str =
     "sha256:0f3911a0170d62ed16b20eaecd3b75f398b750a6ce9a68f07a3c10f3ef9654df";
 const INCOMPATIBLE: &str = "ANTIGRAVITY_SAVED_STATE_INCOMPATIBLE";
@@ -40,21 +44,18 @@ impl Fixture {
         fs::create_dir_all(&directory).unwrap();
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         let native = directory.join("native-sidecar");
-        fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &native).unwrap();
-        fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+        copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &native);
         // The launch profile authenticates every absolute argument, so the
         // rejection file is named inside the authenticated wrapper.
         let sidecar = directory.join("sidecar");
-        fs::write(
+        write_executable(
             &sidecar,
             format!(
                 "#!/bin/sh\nexec '{}' --open-rejection '{}' \"$@\"\n",
                 native.display(),
                 directory.join("open-rejection").display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let ports = unused_fence_ports();
         let args = vec![
             "--mode".to_owned(),

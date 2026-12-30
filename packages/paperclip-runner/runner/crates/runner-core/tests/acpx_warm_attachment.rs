@@ -13,6 +13,10 @@ use paperclip_runner_core::native_provider_backend::NativeProviderCommandExecuto
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[path = "support/executable_file.rs"]
+mod executable_file;
+use executable_file::copy_executable;
+
 const PROFILE_DIGEST: &str =
     "sha256:0f3911a0170d62ed16b20eaecd3b75f398b750a6ce9a68f07a3c10f3ef9654df";
 
@@ -42,8 +46,7 @@ fn checkpoints_the_sidecar_and_rebinds_consecutive_warm_runs_before_accepting_wo
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let args = vec![
         "--mode".to_owned(),
         "suspend".to_owned(),
@@ -200,8 +203,7 @@ fn reopens_the_conversation_for_a_turn_after_a_suspension_stop() {
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let ports = unused_fence_ports();
     let args = vec![
         "--mode".to_owned(),
@@ -319,8 +321,7 @@ fn only_a_restored_session_with_an_active_turn_polls_as_live() {
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let ports = unused_fence_ports();
     let args = vec![
         "--mode".to_owned(),
@@ -405,8 +406,7 @@ fn restores_the_conversation_after_losing_an_active_turn_to_a_runner_restart() {
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let ports = unused_fence_ports();
     let args = vec![
         "--mode".to_owned(),
@@ -549,8 +549,7 @@ fn restores_a_turn_lost_to_a_runner_upgrade_under_the_new_launch_profile() {
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let ports = unused_fence_ports();
     let args = vec![
         "--mode".to_owned(),
@@ -680,8 +679,7 @@ fn continues_a_settled_conversation_in_the_next_run_after_a_runner_upgrade() {
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let args = vec![
         "--mode".to_owned(),
         "suspend".to_owned(),
@@ -810,8 +808,7 @@ fn a_lost_cancellation_reply_still_settles_the_turn_and_suspends_the_runner() {
     fs::create_dir_all(&fixture.0).unwrap();
     fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
     let sidecar = fixture.0.join("sidecar");
-    fs::copy(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar).unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o700)).unwrap();
+    copy_executable(env!("CARGO_BIN_EXE_fake-acpx-sidecar"), &sidecar);
     let args = vec![
         "--mode".to_owned(),
         "turns".to_owned(),

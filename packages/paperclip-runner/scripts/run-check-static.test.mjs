@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { API_AUTHORITY_VITEST_ARGS, planApiAuthority } from "./check-api-authority.mjs";
-import { buildStaticCheckPlan, runCommand, stopActiveChildren } from "./run-check-static.mjs";
+import { buildStaticCheckPlan, runCommand, stopActiveChildren, TIMED_OUT_EXIT_CODE } from "./run-check-static.mjs";
 import { planPrepCommands, PREP_TEST_FILES } from "./run-prep-tests.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -121,7 +121,8 @@ test("stopActiveChildren terminates nested child process trees and settles buffe
   assert.ok(elapsedMs < 3_000, `expected bounded shutdown, took ${elapsedMs}ms`);
 
   let alive = true;
-  for (let i = 0; i < 20; i += 1) {
+  // A stopped process stays visible until init collects it, which can take seconds.
+  for (let i = 0; i < 200; i += 1) {
     try {
       process.kill(grandchildPid, 0);
       await new Promise((r) => setTimeout(r, 25));
@@ -133,4 +134,64 @@ test("stopActiveChildren terminates nested child process trees and settles buffe
     }
   }
   assert.equal(alive, false, `grandchild process ${grandchildPid} should be terminated`);
+});
+
+for (const exitCode of [0, 7]) {
+  test(`runCommand keeps exit code ${exitCode} when a process left behind holds the output open`, async (t) => {
+    if (process.platform === "win32") return;
+    const dir = mkdtempSync(join(tmpdir(), "run-check-static-held-"));
+    const pidFile = join(dir, "left-behind.pid");
+    t.after(() => {
+      if (existsSync(pidFile)) {
+        try {
+          process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+        } catch {
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    });
+    // The process leaves the command's group, so stopping the group misses it.
+    const script = `
+      const { spawn } = require("node:child_process");
+      const { writeFileSync } = require("node:fs");
+      const left = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "inherit" });
+      left.unref();
+      writeFileSync(${JSON.stringify(pidFile)}, String(left.pid));
+      console.log("command output");
+      process.exitCode = ${exitCode};
+    `;
+    const startedAt = Date.now();
+    const result = await runCommand(
+      { label: "left-behind", command: process.execPath, args: ["-e", script], cwd: packageRoot },
+      { bufferOutput: true, drainMs: 250 },
+    );
+    assert.ok(Date.now() - startedAt < 20_000);
+    assert.equal(result.code, exitCode);
+    assert.equal(result.outputHeldOpen, true);
+    assert.equal(result.timedOut, undefined);
+    assert.equal(Buffer.concat(result.chunks.map(({ chunk }) => chunk)).toString("utf8"), "command output\n");
+  });
+}
+
+test("runCommand stops a command at its time limit and keeps what it printed", async () => {
+  if (process.platform === "win32") return;
+  const startedAt = Date.now();
+  const result = await runCommand(
+    { label: "hangs", command: "/bin/sh", args: ["-c", "echo started; sleep 60"], cwd: packageRoot },
+    { bufferOutput: true, timeoutMs: 1_000 },
+  );
+  assert.ok(Date.now() - startedAt < 20_000);
+  assert.equal(result.code, TIMED_OUT_EXIT_CODE);
+  assert.equal(result.timedOut, true);
+  assert.equal(Buffer.concat(result.chunks.map(({ chunk }) => chunk)).toString("utf8"), "started\n");
+});
+
+test("runCommand reports neither for a command that ends by itself", async () => {
+  const result = await runCommand(
+    { label: "ends", command: process.execPath, args: ["-e", "console.log('done')"], cwd: packageRoot },
+    { bufferOutput: true, timeoutMs: 30_000 },
+  );
+  assert.equal(result.code, 0);
+  assert.equal(result.outputHeldOpen, undefined);
+  assert.equal(result.timedOut, undefined);
 });
