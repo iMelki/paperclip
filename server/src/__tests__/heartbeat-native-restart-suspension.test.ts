@@ -33,7 +33,7 @@ import type { NativeSessionBackend } from "@paperclipai/paperclip-runner";
 import { PaperclipControlPlanePort } from "../services/native-runtime/paperclip-control-plane-port.js";
 import { CONTROL_PLANE_CONFORMANCE_OPEN, CONTROL_PLANE_CONFORMANCE_RESULT, CONTROL_PLANE_CONFORMANCE_TERMINAL } from "../vendor/paperclip-runner/testing.js";
 import { describeEmbeddedPostgres, nativeRestartFixture } from "./helpers/native-restart.js";
-import { currentControllerBootId, currentProcessSpaceHash } from "../services/controller-process-identity.js";
+import { currentControllerBootId, currentProcessSpaceHash, observedProcessStartedAt } from "../services/controller-process-identity.js";
 import { createOwnershipReportState, runOwnershipReconciliationPass, settleOwnableKind, type OwnershipReport } from "../services/recovery/ownership-invariant-report.js";
 import { createDeliveryWorkCoordinator } from "../services/delivery-work-coordinator.js";
 import { reconcileNativeFinalizations, registerOwnershipReconciliationWork } from "../services/native-runtime/native-finalization-reconciler.js";
@@ -45,6 +45,11 @@ import fs from "node:fs/promises";
 import { detachNativeSessionsForRestart } from "../services/native-runtime/native-session-executor.js";
 
 import { createNativeRestartSuspensionHarness, deadController } from "./helpers/heartbeat-native-restart-suspension-harness.js";
+
+// The start time of this process as the OS reports it now. The server caches
+// its own, and on Linux the reported one moves when the system clock is set,
+// for example after a virtual machine was paused.
+const liveProcessStart = async () => new Date((await observedProcessStartedAt(process.pid))!);
 
 const preparationFault = vi.hoisted(() => ({
   current: null as null | { runId: string; phase: string; act: () => Promise<void> },
@@ -773,8 +778,8 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
     // Another live server (or an orphaned controller of an earlier boot) can
     // still be finalizing. Age and boot ID alone never prove that it stopped.
     const f = await seedAcceptedResult("ACCEPTED-LIVE-FOREIGN", () => `native-finalizer:${randomUUID()}`);
-    const self = await currentNativeControllerIdentity();
-    await killedController(f, { bootId: randomUUID(), pid: process.pid, processStartedAt: self.processStartedAt });
+    const startedAt = await liveProcessStart();
+    await killedController(f, { bootId: randomUUID(), pid: process.pid, processStartedAt: startedAt });
     const { run, owner } = await restart(f);
     expect({ status: run.status, phase: owner.phase, leaseExpiresAt: owner.leaseExpiresAt })
       .toEqual({ status: "running", phase: "workspace_finalizing", leaseExpiresAt: f.leaseExpiresAt });
@@ -933,8 +938,8 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
 
   it("keeps a live earlier-boot controller's result lease in the reconciler pass", async () => {
     const f = await seedAcceptedResult("ACCEPTED-RECONCILER-LIVE", (runner) => `${runner}:${randomUUID()}`);
-    const self = await currentNativeControllerIdentity();
-    await killedController(f, { bootId: randomUUID(), pid: process.pid, processStartedAt: self.processStartedAt,
+    const startedAt = await liveProcessStart();
+    await killedController(f, { bootId: randomUUID(), pid: process.pid, processStartedAt: startedAt,
       hostHash: currentProcessSpaceHash() });
     const report = await runOwnershipReconciliationPass(f.db, { kinds: acceptedRunKinds(f), state: createOwnershipReportState() });
     expect(report.kinds.find(kind => kind.kind === "native_accepted_result_lease"))
@@ -970,9 +975,9 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
     // The set stays unchanged across passes, so only the settle watch keeps a
     // re-check due. The controller then dies without writing anything.
     const f = await seedAcceptedResult("ACCEPTED-DIES-AFTER-QUIET", (runner) => `${runner}:${randomUUID()}`);
-    const self = await currentNativeControllerIdentity();
+    const startedAt = await liveProcessStart();
     const liveBoot = randomUUID();
-    await killedController(f, { bootId: liveBoot, pid: process.pid, processStartedAt: self.processStartedAt,
+    await killedController(f, { bootId: liveBoot, pid: process.pid, processStartedAt: startedAt,
       hostHash: currentProcessSpaceHash() });
     const reports: OwnershipReport[] = [];
     const coordinator = createDeliveryWorkCoordinator({ owner: f.db, canRun: () => true, onError: () => undefined });
@@ -1000,8 +1005,8 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
     // its grace window ends. While a live result-lease owner keeps the worker
     // on light re-checks, that deadline must still trigger a full pass.
     const f = await seedAcceptedResult("ACCEPTED-WATCH-WITH-GRACE", (runner) => `${runner}:${randomUUID()}`);
-    const self = await currentNativeControllerIdentity();
-    await killedController(f, { bootId: randomUUID(), pid: process.pid, processStartedAt: self.processStartedAt,
+    const startedAt = await liveProcessStart();
+    await killedController(f, { bootId: randomUUID(), pid: process.pid, processStartedAt: startedAt,
       hostHash: currentProcessSpaceHash() });
     // Grace (5 min) ends about 50 s from now: after the worker turns watch-only.
     await f.db.insert(issues).values({ id: randomUUID(), companyId: fixture.current.companyId, title: "Idle in progress",
@@ -1090,7 +1095,7 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
   it.each([
     { label: "live earlier-boot holder", proof: { verdict: "alive", reason: "pid_alive" }, holder: async (): Promise<Holder> => ({ bootId: randomUUID(),
       pid: process.pid, hostHash: currentProcessSpaceHash(),
-      processStartedAt: (await currentNativeControllerIdentity()).processStartedAt.toISOString() }) },
+      processStartedAt: (await liveProcessStart()).toISOString() }) },
     { label: "current boot", proof: { verdict: "alive", reason: "current_process" }, holder: async (): Promise<Holder> => ({ bootId: currentControllerBootId(),
       pid: process.pid, hostHash: currentProcessSpaceHash(), processStartedAt: null }) },
     { label: "dead PID in another PID space", proof: { verdict: "unprovable", reason: "different_process_space" }, holder: async () => deadHolder("another-pid-space") },

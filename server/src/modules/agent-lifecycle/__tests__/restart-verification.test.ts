@@ -11,7 +11,7 @@ import { createOwnershipReportState, runOwnershipReconciliationPass } from "../.
 import {
   currentControllerProcessStamp,
   currentProcessSpaceHash,
-  currentProcessStartedAtMs,
+  observedProcessStartedAt,
 } from "../../../services/controller-process-identity.js";
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -75,7 +75,7 @@ const support = await getEmbeddedPostgresTestSupport();
 
   it("never takes over a verification whose process is alive", async () => {
     const id = await verifyingHeldBy({ ...currentControllerProcessStamp(), bootId: randomUUID(), pid: process.pid,
-      processStartedAt: new Date((await currentProcessStartedAtMs())!).toISOString() });
+      processStartedAt: new Date((await observedProcessStartedAt(process.pid))!).toISOString() });
     const before = await current(id);
     const { verify } = await restart();
     expect(verify).not.toHaveBeenCalled();

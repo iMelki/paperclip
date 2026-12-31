@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, createDb, heartbeatRuns } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
-import { currentProcessSpaceHash, currentProcessStartedAtMs } from "./controller-process-identity.js";
+import { currentProcessSpaceHash, observedProcessStartedAt } from "./controller-process-identity.js";
 import { appendHeartbeatRunEvent } from "./heartbeat-run-events.js";
 import { PROCESS_IDENTITY_RECORDED, recordedLocalExecutionStopped } from "./native-local-process-stop.js";
 
@@ -38,7 +38,7 @@ const support = await getEmbeddedPostgresTestSupport();
   }
   const deadPid = 2_000_000_001;
   const minuteAgo = () => new Date(Date.now() - 60_000);
-  const ownStart = async () => new Date((await currentProcessStartedAtMs())!);
+  const ownStart = async () => new Date((await observedProcessStartedAt(process.pid))!);
 
   it("is stopped when its dead PID was recorded in this PID space", async () => {
     expect(await recordedLocalExecutionStopped(db, await execution({ pid: deadPid, startedAt: minuteAgo(),
