@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { nextFileTime } from "../../__tests__/helpers/next-file-time.js";
 import type { Db } from "@paperclipai/db";
 import type { StorageService } from "../../storage/types.js";
 import {
@@ -79,6 +80,7 @@ describe("cold-pod skill materialization & asset verification optimizations", ()
 
     // Tampering with a file (same byte length, different bytes) changes ctimeNs -> cache misses and fails closed
     const tamperedPath = path.join(published, "SKILL.md");
+    await nextFileTime();
     await fs.chmod(tamperedPath, 0o644);
     await fs.writeFile(tamperedPath, Buffer.from("# Tampered  skill!!\n", "utf8"));
     await fs.chmod(tamperedPath, 0o444);

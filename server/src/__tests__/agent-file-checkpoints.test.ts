@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextFileTime } from "./helpers/next-file-time.js";
 import { captureAgentFiles } from "../services/scripts/agent-file-checkpoint.mjs";
 import { captureAgentFileCheckpoint, validateAgentFileCheckpoint } from "../services/agent-file-checkpoints.js";
 
@@ -15,6 +16,7 @@ describe("incremental managed file checkpoints", () => {
     await fs.writeFile(path.join(live(), "image.bin"), image);
     await fs.writeFile(path.join(live(), "note.txt"), "one");
     const first = await captureAgentFiles(live());
+    await nextFileTime();
     await fs.writeFile(path.join(live(), "note.txt"), "two");
     const delta = await captureAgentFileCheckpoint({ runId: "fixture", localRoot: live(), executionRoot: live(), previous: first.manifest });
     try {
@@ -42,6 +44,7 @@ describe("incremental managed file checkpoints", () => {
     await fs.writeFile(file, "aaaa");
     const before = await fs.stat(file);
     const first = await captureAgentFiles(live());
+    await nextFileTime();
     await fs.writeFile(file, "bbbb");
     await fs.utimes(file, before.atime, before.mtime);
     const next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta"));
@@ -123,6 +126,7 @@ describe("incremental managed file checkpoints", () => {
   it("does not acknowledge a write made after the captured generation", async () => {
     await fs.writeFile(path.join(live(), "note"), "one");
     const first = await captureAgentFiles(live(), undefined, path.join(root, "first"));
+    await nextFileTime();
     await fs.writeFile(path.join(live(), "note"), "two");
     const second = await captureAgentFiles(live(), first.manifest, path.join(root, "second"));
     expect(second.stats.copiedFiles).toBe(1);

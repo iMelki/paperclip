@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import { nextFileTime } from "../../__tests__/helpers/next-file-time.js";
 import type { CommandManagedRuntimeRunner } from "@paperclipai/adapter-utils/command-managed-runtime";
 import { readProviderPackArchive, stageProviderPackArchive } from "./provider-pack-archive.js";
 import { uploadVerifiedProviderPack } from "./provider-pack-upload.js";
@@ -111,6 +112,7 @@ it("hashes an unchanged verified archive once per server process and again after
     const original = await fs.readFile(archivePath);
     const corrupted = Buffer.from(original);
     corrupted[corrupted.length - 1] ^= 0xff;
+    await nextFileTime();
     await fs.writeFile(archivePath, corrupted);
     await expect(readProviderPackArchive(pack, digest)).rejects.toThrow("sha256_mismatch");
     expect(streaming).toHaveBeenCalledOnce();
@@ -510,6 +512,7 @@ it.skipIf(!tar || !hasZstd).each(["v1", "v2"])("names the failed %s archive chec
   await fs.appendFile(archive, "x");
   await expect(readProviderPackArchive(pack, digest)).rejects.toThrow("runner_remote_provider_archive_invalid: size_mismatch");
   bytes[bytes.length - 1] ^= 1;
+  await nextFileTime();
   await fs.writeFile(archive, bytes);
   await expect(readProviderPackArchive(pack, digest)).rejects.toThrow("runner_remote_provider_archive_invalid: sha256_mismatch");
   const receipt = JSON.parse(await fs.readFile(`${pack}.archive.json`, "utf8"));

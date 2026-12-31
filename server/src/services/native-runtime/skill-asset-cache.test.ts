@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextFileTime } from "../../__tests__/helpers/next-file-time.js";
 import * as locks from "@paperclipai/adapter-utils/workspace-restore-merge";
 import { materializeAsset, materializeSelectedSkills } from "./runtime-context.js";
 import { removeRuntimeAssetTree, runtimeAssetPaths, runtimeAssetRetention, withRuntimeAssetUse } from "./runtime-asset-retention.js";
@@ -168,6 +169,7 @@ describe("skill-asset-cache", () => {
     const initial = await materializeSelectedSkills(config, [entry], true);
     expect(await cachedSkillAsset(skillDir)).toEqual(initial[0]!.bundle);
 
+    await nextFileTime();
     await writeFile(path.join(skillDir, "empty-sub", "injected.md"), "extra file\n");
     expect(await cachedSkillAsset(skillDir)).toBeNull();
 
@@ -175,6 +177,7 @@ describe("skill-asset-cache", () => {
     expect(withExtra[0]!.bundle.digest).not.toBe(initial[0]!.bundle.digest);
     expect(await cachedSkillAsset(skillDir)).toEqual(withExtra[0]!.bundle);
 
+    await nextFileTime();
     await writeFile(path.join(skillDir, "SKILL.md"), "# Modified\n");
     expect(await cachedSkillAsset(skillDir)).toBeNull();
 
@@ -192,6 +195,7 @@ describe("skill-asset-cache", () => {
     expect(await cachedSkillAsset(skillDir)).toEqual(modified[0]!.bundle);
 
     await chmod(manifestPath, 0o600);
+    await nextFileTime();
     await writeFile(manifestPath, "{\"corrupted\":true}\n");
     expect(await cachedSkillAsset(skillDir)).toBeNull();
 
@@ -225,6 +229,7 @@ describe("skill-asset-cache", () => {
     readFileSpy.mockRestore();
 
     const target = path.join(cold.rootPath, "AGENTS.md");
+    await nextFileTime();
     await chmod(target, 0o644);
     await writeFile(target, "# Tampered\n");
     expect(await verifyCachedPublishedAsset(cold.digest, cold.manifestDigest)).toBeNull();
@@ -233,6 +238,7 @@ describe("skill-asset-cache", () => {
     expect(repaired.digest).toBe(cold.digest);
     expect(await fs.readFile(target, "utf8")).toBe("# Instructions\n");
 
+    await nextFileTime();
     await chmod(repaired.rootPath, 0o755);
     await mkdir(path.join(repaired.rootPath, "extra-dir"));
     await chmod(repaired.rootPath, 0o555);
@@ -240,6 +246,7 @@ describe("skill-asset-cache", () => {
     const refreshed = await materializeAsset(files);
     expect(refreshed.digest).toBe(cold.digest);
 
+    await nextFileTime();
     await chmod(path.join(refreshed.rootPath, "extra-dir"), 0o755);
     await writeFile(path.join(refreshed.rootPath, "extra-dir", "smuggled.txt"), "bad\n");
     await chmod(path.join(refreshed.rootPath, "extra-dir"), 0o555);
