@@ -286,7 +286,7 @@ jobs:
       - name: Verify release registry test coverage
         run: |
           node scripts/ci/machine-guard.mjs pnpm run test:release-registry
-          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
+          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/build-runner-test-programs.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
 
   general_tests:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
@@ -390,6 +390,13 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Build the Runner programs that these suites use
+        # Built beside the suites, they took 3 GB more memory than the machine has left.
+        if: matrix.group == 'general-server'
+        run: |
+          bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs \
+            node scripts/ci/build-runner-test-programs.mjs --group '${{ matrix.group }}' --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
 
       - name: Run grouped general test suites
         env:
