@@ -4,6 +4,7 @@ import {
   DEDICATED_CONNECTION_IDLE_MAX,
   DEFAULT_DATABASE_POOL_MAX,
   DEFAULT_DEDICATED_CONNECTION_MAX,
+  DEFAULT_DEDICATED_CONNECTION_WAIT_MS,
   PRIVATE_POOL_MAX_CONNECTIONS,
   accountingDb,
   checkpointDb,
@@ -26,7 +27,7 @@ import {
   type DatabaseClientOptions,
   type Db,
 } from "./client.js";
-import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./test-embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase, withPauseAllowance } from "./test-embedded-postgres.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 const APPLICATION_NAME = "paperclip-workspace-finalization-lock";
@@ -47,7 +48,7 @@ describe.skipIf(!support.supported)("withDedicatedDbConnection admission", () =>
     observer = createDb(temporary.connectionString, { maxConnections: 1, applicationName: "dedicated-admission-observer" });
     await observer.execute(sql`create table admission_rows (id int primary key)`);
     await observer.execute(sql`insert into admission_rows values (1)`);
-  }, 90_000);
+  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
   afterEach(async () => {
     for (const db of owners.splice(0)) {
       await closeDedicatedDbConnections(db, 1);
@@ -123,14 +124,15 @@ describe.skipIf(!support.supported)("withDedicatedDbConnection admission", () =>
 
   it.each([200, 1_000])("bounds the sessions of a %i-run restart burst whose source lock nests a lifecycle lock", async runs => {
     const limit = DEFAULT_DEDICATED_CONNECTION_MAX;
-    const db = owner();
+    // On an overloaded CI machine, 1,000 runs can wait longer than a caller's normal limit.
+    const db = owner({ dedicatedConnectionWaitMs: withPauseAllowance(DEFAULT_DEDICATED_CONNECTION_WAIT_MS) });
     const result = await restartBurst(db, runs, 40);
     console.info(JSON.stringify({ metric: "dedicated_connection_restart_burst", limit, ...result }));
     expect(result.failures).toBe(0);
     expect(result.peakInUse).toBeLessThanOrEqual(2 * limit);
     expect(result.peakSessions).toBeLessThanOrEqual(2 * limit + DEDICATED_CONNECTION_IDLE_MAX);
     expect(dedicatedDbConnectionStats(db)).toMatchObject({ inUse: 0, waiting: 0, overLimit: 0 });
-  }, 120_000);
+  }, withPauseAllowance(120_000));
 
   it("admits queued callers in arrival order as slots free one at a time", async () => {
     const db = owner({ dedicatedConnectionMax: 1 });

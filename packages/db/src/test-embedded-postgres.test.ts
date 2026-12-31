@@ -17,6 +17,7 @@ import {
   EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
+  withPauseAllowance,
 } from "./test-embedded-postgres.js";
 
 const originalAdminUrl = process.env.PAPERCLIP_TEST_POSTGRES_ADMIN_URL;
@@ -70,6 +71,14 @@ function makeFakeCtor(failFirst: number) {
 
   return { ctor: FakeEmbeddedPostgres, constructed };
 }
+
+describe("withPauseAllowance", () => {
+  it("adds the time that CI allows for a pause, and nothing without it", () => {
+    expect(withPauseAllowance(90_000, {})).toBe(90_000);
+    expect(withPauseAllowance(90_000, { PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "" })).toBe(90_000);
+    expect(withPauseAllowance(90_000, { PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000" })).toBe(210_000);
+  });
+});
 
 describe("startEmbeddedPostgresWithRetry", () => {
   afterEach(() => {

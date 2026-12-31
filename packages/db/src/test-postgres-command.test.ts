@@ -6,7 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
-import { getEmbeddedPostgresTestSupport } from "./test-embedded-postgres.js";
+import { EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, getEmbeddedPostgresTestSupport, withPauseAllowance } from "./test-embedded-postgres.js";
 
 const previousAdmin = process.env.PAPERCLIP_TEST_POSTGRES_ADMIN_URL;
 delete process.env.PAPERCLIP_TEST_POSTGRES_ADMIN_URL;
@@ -39,7 +39,7 @@ it.skipIf(!supported).each(["SIGTERM", "SIGINT"] as const)("drains the test comm
     wrapper.once("exit", (code) => resolve(code));
   });
   try {
-    for (let i = 0; i < 1200 && !fs.existsSync(ready) && wrapper.exitCode === null; i++) await setTimeout(25);
+    for (let i = 0; i < withPauseAllowance(30_000) / 25 && !fs.existsSync(ready) && wrapper.exitCode === null; i++) await setTimeout(25);
     expect(fs.existsSync(ready), output).toBe(true);
     const descendants = JSON.parse(fs.readFileSync(ready, "utf8")) as { root: number; grandchild: number };
     wrapper.kill(signal);
@@ -54,7 +54,7 @@ it.skipIf(!supported).each(["SIGTERM", "SIGINT"] as const)("drains the test comm
     if (wrapper.exitCode === null && wrapper.signalCode === null) { wrapper.kill("SIGTERM"); await exited; }
     fs.rmSync(directory, { recursive: true, force: true });
   }
-}, 90_000);
+}, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
 
 // A VACUUM can't mark rows of an asynchronous commit visible to all, which gives
 // the query plan tests of the server package other plans.
@@ -80,4 +80,4 @@ it.skipIf(!supported)("commits synchronously on the shared server, without flush
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
-}, 90_000);
+}, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);

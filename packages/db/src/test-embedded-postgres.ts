@@ -24,13 +24,18 @@ import {
   testPostgresAdminUrl,
 } from "./test-postgres-admin.js";
 
+/** A test's time limit, plus the time that CI allows for a pause of its machine. See scripts/ci/test-time-limit.mjs. */
+export function withPauseAllowance(limitMs: number, env: NodeJS.ProcessEnv = process.env): number {
+  return limitMs + (Number(env.PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS?.trim()) || 0);
+}
+
 // Time budget (ms) for a vitest test in the embedded-Postgres cost class: a
 // test that starts an embedded Postgres cluster and runs migrations. Measured
 // evidence: this cost class normally finishes in well under 10s. Under a
 // contended CI runner the same test took up to 4.9x longer. This budget
 // gives about 10x headroom over the clean time, so a contended run still
 // passes while a genuine hang still fails fast.
-export const EMBEDDED_POSTGRES_TEST_TIMEOUT_MS = 90_000;
+export const EMBEDDED_POSTGRES_TEST_TIMEOUT_MS = withPauseAllowance(90_000);
 
 type EmbeddedPostgresInstance = ReturnType<typeof ownTestPostgres>;
 
