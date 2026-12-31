@@ -25,6 +25,11 @@ vi.mock("node:fs/promises", async original => ({
   statfs: async () => ({ bavail: freeDisk.bytes, bsize: 1n }),
 }));
 const requiredDisk = BigInt(2 * MAX_RETAINED_PACK_BYTES + 1024 ** 3);
+const nodeZstd = `if (process.argv[2] !== "-d") process.exit(2);
+require("node:stream").pipeline(process.stdin, require("node:zlib").createZstdDecompress(), process.stdout,
+  error => { if (error) process.exitCode = 1; });
+`;
+
 beforeEach(() => { freeDisk.bytes = requiredDisk; });
 
 const exec = promisify(execFile);
@@ -182,6 +187,11 @@ async function fixture(options: { wrongCode?: boolean; unsafeOverlay?: boolean; 
   await fs.mkdir(bin);
   const tarCommand = (await exec("sh", ["-c", "command -v gtar || command -v tar"])).stdout.trim();
   await fs.symlink(tarCommand, path.join(bin, "tar"));
+  // The remote host needs the zstd program, and tar starts it as "zstd -d". On a
+  // machine without it, Node decompresses in its place.
+  if (!(await exec("sh", ["-c", "command -v zstd || true"])).stdout.trim()) {
+    await fs.writeFile(path.join(bin, "zstd"), `#!${process.execPath}\n${nodeZstd}`, { mode: 0o755 });
+  }
   const execute = vi.fn(async (input: { command: string; args?: string[] }) => {
     try {
       const result = await exec(input.command, input.args ?? [], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
