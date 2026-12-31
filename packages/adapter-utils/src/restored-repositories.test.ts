@@ -1467,7 +1467,8 @@ describe("a settings file that changes during the check", () => {
     await expect(planRestoredRepositories({
       sourceDir: local, targetDir: local, source: entries, local: entries, isRemoved: () => false,
       isChanged: async (relative) => {
-        if (relative === "project/.git/HEAD") await fs.writeFile(file, `[example]\n\tunknown = ${changes += 1}\n`);
+        // A longer value each time, because file times alone can stay the same on older kernels.
+        if (relative === "project/.git/HEAD") await fs.writeFile(file, `[example]\n\tunknown = ${"1".repeat(changes += 1)}\n`);
         return false;
       },
     })).rejects.toMatchObject({ code: "WORKSPACE_RESTORE_INVALID_GIT_METADATA" });
