@@ -4,6 +4,7 @@ import { admitOpenFileOnTrustedLaunchRoot } from "./trusted-launch-root.js";
 export type { NativeAcpxDistributionInput } from "./native-distribution-integrity.js";
 import { createHash } from "node:crypto";
 import { executableDigestCache, type ExecutableFileIdentity } from "../../executable-digest-cache.js";
+import { settledFileState } from "../../settled-file-state.js";
 import {
   spawn as spawnChildProcess,
   type ChildProcess,
@@ -1259,7 +1260,7 @@ export async function openVerifiedRuntimeExecutable(
   expectedDigest: string,
   agent: string,
 ): Promise<{ handle: FileHandle; identity: VerifiedAcpxCommandIdentity }> {
-  const lexicalBefore = await lstat(executablePath, { bigint: true }).catch(
+  const lexicalBefore = await settledFileState(() => lstat(executablePath, { bigint: true })).catch(
     () => null,
   );
   if (

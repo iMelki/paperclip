@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const MAX_FILE = 256 * 1024 * 1024;
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;
@@ -10,6 +11,22 @@ const MAX_ENTRIES = 100_000;
 const stamp = s => [s.dev, s.ino, s.size, s.mode, s.mtimeNs, s.ctimeNs].map(String).join(":");
 const sameContent = (a, b) => a?.kind === b?.kind && (a?.kind === "dir" || a?.hash === b?.hash && a?.mode === b?.mode);
 const fail = (code) => { throw Object.assign(new Error(code), { code }); };
+
+/** The file's state, once its change time is older than a step of the file clock.
+ * Older Linux kernels move that clock only every few milliseconds, so a same-size
+ * rewrite in the same step looks unchanged. A write after this returns can't. */
+async function settledStat(filename) {
+  let s = await fs.lstat(filename, { bigint: true });
+  for (let i = 0; i < 5; i++) {
+    const age = BigInt(Date.now()) * 1_000_000n - s.ctimeNs;
+    // The clock can be a little behind a finer file time. A file time from
+    // further ahead comes from another machine's clock, and waiting won't help.
+    if (age >= 20_000_000n || age < -2_000_000n) break;
+    await sleep(20);
+    s = await fs.lstat(filename, { bigint: true });
+  }
+  return s;
+}
 
 export function checkpointPath(name) {
   if (typeof name !== "string" || !name || name.includes("\\") || name.includes("\0") || name.startsWith("/") ||
@@ -53,7 +70,7 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
     for (const name of names) {
       const relative = checkpointPath(dir ? `${dir}/${name}` : name);
       const filename = path.join(root, relative);
-      const s = await fs.lstat(filename, { bigint: true });
+      const s = await settledStat(filename);
       stats.scannedEntries++;
       if (enforceLimits && stats.scannedEntries > MAX_ENTRIES) fail("AGENT_FILES_LIMIT_EXCEEDED");
       if (s.isDirectory()) {

@@ -14,17 +14,6 @@ afterEach(async () => {
   await Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 
-/**
- * Changes the file so that its times change too. Older Linux kernels move the
- * time of a file only every few milliseconds, so a write of the same size right
- * after the last one can leave the whole file identity as it was.
- */
-async function rewrite(path: string, content: string | Buffer) {
-  const before = (await lstat(path, { bigint: true })).ctimeNs;
-  do await writeFile(path, content);
-  while ((await lstat(path, { bigint: true })).ctimeNs === before);
-}
-
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "runner-executable-digest-cache-"));
   temporary.push(root);
@@ -114,7 +103,7 @@ describe.skipIf(!["linux", "darwin"].includes(process.platform))("descriptor adm
   it("rehashes changed contents and rejects corruption despite a previous valid entry", async () => {
     const f = await executable();
     await (await openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).handle.close();
-    await rewrite(f.path, "corrupted native fixture");
+    await writeFile(f.path, "corrupted native fixture");
     await expect(openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).rejects.toThrow("digest mismatch");
   });
 
@@ -183,7 +172,7 @@ describe.skipIf(!["linux", "darwin"].includes(process.platform))("descriptor adm
 
     // Flip 1 byte in the trailing short chunk to prove buffer-swap boundary integrity.
     payload[totalBytes - 1] = payload[totalBytes - 1]! ^ 0xff;
-    await rewrite(f.path, payload);
+    await writeFile(f.path, payload);
     await expect(openVerifiedRuntimeExecutable(f.path, expectedDigest, "fixture")).rejects.toThrow("digest mismatch");
   });
 });

@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nextFileTime } from "./helpers/next-file-time.js";
 import { captureAgentFiles } from "../services/scripts/agent-file-checkpoint.mjs";
 import { captureAgentFileCheckpoint, validateAgentFileCheckpoint } from "../services/agent-file-checkpoints.js";
 
@@ -16,7 +15,6 @@ describe("incremental managed file checkpoints", () => {
     await fs.writeFile(path.join(live(), "image.bin"), image);
     await fs.writeFile(path.join(live(), "note.txt"), "one");
     const first = await captureAgentFiles(live());
-    await nextFileTime();
     await fs.writeFile(path.join(live(), "note.txt"), "two");
     const delta = await captureAgentFileCheckpoint({ runId: "fixture", localRoot: live(), executionRoot: live(), previous: first.manifest });
     try {
@@ -44,7 +42,6 @@ describe("incremental managed file checkpoints", () => {
     await fs.writeFile(file, "aaaa");
     const before = await fs.stat(file);
     const first = await captureAgentFiles(live());
-    await nextFileTime();
     await fs.writeFile(file, "bbbb");
     await fs.utimes(file, before.atime, before.mtime);
     const next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta"));
@@ -123,10 +120,37 @@ describe("incremental managed file checkpoints", () => {
     const captured = await captureAgentFiles(live(), undefined, undefined, true, true);
     expect(captured.manifest.entries.map(([name]) => name)).toEqual(["note"]);
   });
+  it("notices a same-size write right after a capture, although file times move in steps", async () => {
+    // As on older Linux kernels, whose file clock moves only every few milliseconds.
+    const coarse = <T extends { mtimeNs: bigint; ctimeNs: bigint }>(stats: T) => {
+      const step = 10_000_000n;
+      return Object.assign(stats, { mtimeNs: stats.mtimeNs / step * step, ctimeNs: stats.ctimeNs / step * step });
+    };
+    const lstat = fs.lstat.bind(fs), open = fs.open.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation((async (file: string, options: { bigint: true }) => {
+      const stats = await lstat(file, options);
+      return options?.bigint ? coarse(stats) : stats;
+    }) as typeof fs.lstat);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      const stat = handle.stat.bind(handle);
+      handle.stat = (async (options: { bigint: true }) => coarse(await stat(options))) as typeof handle.stat;
+      return handle;
+    });
+    const file = path.join(live(), "note");
+    let previous = (await (async () => { await fs.writeFile(file, "000"); return captureAgentFiles(live()); })()).manifest;
+    for (let round = 1; round <= 20; round += 1) {
+      const text = String(round).padStart(3, "0"), output = path.join(root, `round-${round}`);
+      await fs.writeFile(file, text);
+      const next = await captureAgentFiles(live(), previous, output);
+      expect(next.stats.copiedFiles, text).toBe(1);
+      expect(await fs.readFile(path.join(output, "files", "note"), "utf8")).toBe(text);
+      previous = next.manifest;
+    }
+  });
   it("does not acknowledge a write made after the captured generation", async () => {
     await fs.writeFile(path.join(live(), "note"), "one");
     const first = await captureAgentFiles(live(), undefined, path.join(root, "first"));
-    await nextFileTime();
     await fs.writeFile(path.join(live(), "note"), "two");
     const second = await captureAgentFiles(live(), first.manifest, path.join(root, "second"));
     expect(second.stats.copiedFiles).toBe(1);
