@@ -1296,8 +1296,13 @@ export async function openVerifiedRuntimeExecutable(
         `ACPX ${agent} runtime executable must be a bounded executable file`,
       );
     }
+    // The cache is keyed by stat metadata (device, inode, size, mtime, ctime).
+    // A same-size rewrite can leave all of those unchanged on a coarse file
+    // clock, so a cache hit never proves the current bytes. Read the entry for
+    // diagnostics/bookkeeping only; admission always hashes the open file
+    // unless an immutable trusted launch root proves the bytes.
     const cachedDigest = await executableDigestCache.read(fileIdentity(before));
-    let digest = cachedDigest;
+    let digest: string | null = null;
     let position = 0;
     let trustedRomAdmitted = false;
     if (digest === null && (await admitOpenFileOnTrustedLaunchRoot(handle, before, executablePath))) {
@@ -1352,7 +1357,7 @@ export async function openVerifiedRuntimeExecutable(
       }
       digest = `sha256:${hash.digest("hex")}`;
     }
-    if (cachedDigest === null && !trustedRomAdmitted && position === Number(before.size) && digest === expectedDigest) {
+    if (cachedDigest !== digest && !trustedRomAdmitted && position === Number(before.size) && digest === expectedDigest) {
       await executableDigestCache.write(fileIdentity(before), digest);
     }
     const after = await handle.stat({ bigint: true });
@@ -1362,7 +1367,7 @@ export async function openVerifiedRuntimeExecutable(
     const beforeIdentity = fileIdentity(before);
     const afterIdentity = fileIdentity(after);
     if (
-      (cachedDigest === null && !trustedRomAdmitted && position !== Number(before.size)) ||
+      (!trustedRomAdmitted && position !== Number(before.size)) ||
       lexicalAfter === null ||
       lexicalAfter.isSymbolicLink() ||
       !lexicalAfter.isFile() ||

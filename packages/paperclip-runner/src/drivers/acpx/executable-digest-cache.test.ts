@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import fsp, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -149,13 +151,80 @@ describe.skipIf(!["linux", "darwin"].includes(process.platform))("descriptor adm
     await expect(openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).rejects.toThrow("digest mismatch");
   });
 
-  it("trusts a digest planted by the same operating-system user for current metadata", async () => {
+  it("does not admit a planted digest for current metadata when the bytes differ", async () => {
     const f = await executable();
     await writeFile(f.path, "content changed by the same user");
     const metadata = await lstat(f.path, { bigint: true });
     await f.cache.write({ device: metadata.dev.toString(), inode: metadata.ino.toString(), size: metadata.size.toString(),
       modifiedNanoseconds: metadata.mtimeNs.toString(), changedNanoseconds: metadata.ctimeNs.toString() }, f.digest);
+    // Stat metadata alone never proves content, so admission rehashes the open file.
+    await expect(openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).rejects.toThrow("digest mismatch");
+  });
+
+  it("rejects a same-size in-place rewrite with restored mtime even when the cached identity still matches", async () => {
+    const f = await executable();
     await (await openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).handle.close();
+    const before = await lstat(f.path, { bigint: true });
+    await writeFile(f.path, "corrupted native fixture");
+    await utimes(f.path, Number(before.atimeNs) / 1e9, Number(before.mtimeNs) / 1e9);
+    // Simulate a coarse file clock: report the original mtime and ctime.
+    const pin = <T>(s: T): T => {
+      if (s && typeof s === "object" && typeof (s as { mtimeNs?: unknown }).mtimeNs === "bigint") {
+        (s as unknown as { mtimeNs: bigint; ctimeNs: bigint }).mtimeNs = before.mtimeNs;
+        (s as unknown as { mtimeNs: bigint; ctimeNs: bigint }).ctimeNs = before.ctimeNs;
+      }
+      return s;
+    };
+    const realLstat = fsp.lstat;
+    fsp.lstat = (async (...args: unknown[]) => pin(await (realLstat as (...a: unknown[]) => Promise<unknown>)(...args))) as typeof fsp.lstat;
+    const realOpen = fsp.open;
+    fsp.open = (async (...args: unknown[]) => {
+      const h = await (realOpen as (...a: unknown[]) => Promise<FileHandle>)(...args);
+      const hs = h.stat.bind(h);
+      h.stat = (async (...b: unknown[]) => pin(await (hs as (...a: unknown[]) => Promise<unknown>)(...b))) as typeof h.stat;
+      return h;
+    }) as typeof fsp.open;
+    syncBuiltinESMExports();
+    try {
+    const now = await lstat(f.path, { bigint: true });
+    expect(now.ino).toBe(before.ino);
+    expect(now.size).toBe(before.size);
+    expect(now.mtimeNs).toBe(before.mtimeNs);
+    expect(now.ctimeNs).toBe(before.ctimeNs);
+    await expect(openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).rejects.toThrow("digest mismatch");
+    } finally {
+      fsp.lstat = realLstat;
+      fsp.open = realOpen;
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("rejects an executable swapped by rename with the same size and different bytes", async () => {
+    const f = await executable();
+    await (await openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).handle.close();
+    const before = await lstat(f.path, { bigint: true });
+    const replacement = join(f.root, "native.replacement");
+    await writeFile(replacement, "corrupted native fixture", { mode: 0o700 });
+    await utimes(replacement, Number(before.atimeNs) / 1e9, Number(before.mtimeNs) / 1e9);
+    await rename(replacement, f.path);
+    const after = await lstat(f.path, { bigint: true });
+    expect(after.size).toBe(before.size);
+    expect(after.ino).not.toBe(before.ino);
+    await expect(openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).rejects.toThrow("digest mismatch");
+  });
+
+  it("still admits an unchanged executable and keeps its cached digest entry", async () => {
+    const f = await executable();
+    await (await openVerifiedRuntimeExecutable(f.path, f.digest, "fixture")).handle.close();
+    const metadata = await lstat(f.path, { bigint: true });
+    const identityNow = { device: metadata.dev.toString(), inode: metadata.ino.toString(), size: metadata.size.toString(),
+      modifiedNanoseconds: metadata.mtimeNs.toString(), changedNanoseconds: metadata.ctimeNs.toString() };
+    expect(await f.cache.read(identityNow)).toBe(f.digest);
+    const verified = await openVerifiedRuntimeExecutable(f.path, f.digest, "fixture");
+    await verified.handle.close();
+    expect(verified.identity.inode).toBe(identityNow.inode);
+    expect(await f.cache.read(identityNow)).toBe(f.digest);
+    expect(executableDigestCache.write).toHaveBeenCalledOnce();
   });
 
   it("hashes multi-chunk executables larger than 4 MiB with a short final chunk in exact byte order", async () => {

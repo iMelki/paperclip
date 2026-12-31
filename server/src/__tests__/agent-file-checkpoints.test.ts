@@ -10,13 +10,23 @@ describe("incremental managed file checkpoints", () => {
   beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "agent-checkpoint-"))); await fs.mkdir(path.join(root, "live")); });
   afterEach(async () => { vi.restoreAllMocks(); await fs.rm(root, { recursive: true, force: true }); });
   const live = () => path.join(root, "live");
+  // Capture as if the files' timestamps had settled before the checkpoint began.
+  const captureLater = async (previous?: Parameters<typeof captureAgentFiles>[1]) => {
+    const later = Date.now() + 10_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    try { return await captureAgentFiles(live(), previous); }
+    finally { clock.mockRestore(); }
+  };
   it("does not read or copy a large unchanged binary when only a note changes", async () => {
     const image = Buffer.alloc(64 * 1024 * 1024, 0x93);
     await fs.writeFile(path.join(live(), "image.bin"), image);
     await fs.writeFile(path.join(live(), "note.txt"), "one");
-    const first = await captureAgentFiles(live());
+    const first = await captureLater();
     await fs.writeFile(path.join(live(), "note.txt"), "two");
-    const delta = await captureAgentFileCheckpoint({ runId: "fixture", localRoot: live(), executionRoot: live(), previous: first.manifest });
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
+    let delta: Awaited<ReturnType<typeof captureAgentFileCheckpoint>>;
+    try { delta = await captureAgentFileCheckpoint({ runId: "fixture", localRoot: live(), executionRoot: live(), previous: first.manifest }); }
+    finally { vi.restoreAllMocks(); }
     try {
       expect(delta.stats.hashedBytes).toBe(3);
       expect(delta.stats.copiedBytes).toBe(3);
@@ -29,13 +39,24 @@ describe("incremental managed file checkpoints", () => {
   it("records deletions and empty directories without resending unchanged data", async () => {
     await fs.writeFile(path.join(live(), "deleted"), "gone");
     await fs.writeFile(path.join(live(), "kept"), "keep");
-    const first = await captureAgentFiles(live());
+    const first = await captureLater();
     await fs.rm(path.join(live(), "deleted"));
     await fs.mkdir(path.join(live(), "empty"));
-    const next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta"));
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 20_000);
+    let next: Awaited<ReturnType<typeof captureAgentFiles>>;
+    try { next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta")); }
+    finally { vi.restoreAllMocks(); }
     expect(next.stats.hashedBytes).toBe(0);
     expect(next.stats.copiedBytes).toBe(0);
+    expect(next.stats.copiedFiles).toBe(0);
     expect(next.manifest.entries.map(([p]) => p)).toEqual(["empty", "kept"]);
+  });
+  it("rehashes an unchanged file when the current clock moved behind the previous checkpoint", async () => {
+    await fs.writeFile(path.join(live(), "note"), "same");
+    const first = await captureLater();
+    const next = await captureAgentFiles(live(), first.manifest);
+    expect(next.stats.hashedBytes).toBe(4);
+    expect(next.manifest.entries[0]![1].hash).toBe(first.manifest.entries[0]![1].hash);
   });
   it("detects same-size writes with a restored mtime", async () => {
     const file = path.join(live(), "note");
@@ -47,6 +68,53 @@ describe("incremental managed file checkpoints", () => {
     const next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta"));
     expect(next.stats.copiedBytes).toBe(4);
     expect(next.manifest.entries[0]![1].hash).not.toBe(first.manifest.entries[0]![1].hash);
+  });
+  it("detects a same-size rewrite whose mtime is restored even when ctime does not advance", async () => {
+    const file = path.join(live(), "note");
+    await fs.writeFile(file, "one");
+    const before = await fs.stat(file);
+    const original = await fs.lstat(file, { bigint: true });
+    const first = await captureAgentFiles(live());
+    await fs.writeFile(file, "two");
+    await fs.utimes(file, before.atime, before.mtime);
+    // Coarse file clocks can report the same mtime and ctime after a rewrite.
+    // Pin every reported mtimeNs/ctimeNs to the first observation.
+    const frozen = original;
+    const pin = <T extends { mtimeNs: bigint; ctimeNs: bigint }>(s: T): T =>
+      Object.assign(Object.create(Object.getPrototypeOf(s)), s, { mtimeNs: frozen.mtimeNs, ctimeNs: frozen.ctimeNs });
+    const realLstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
+      const s = await realLstat(...args);
+      return typeof s === "object" && "mtimeNs" in s && String(args[0]) === file ? pin(s as never) : s;
+    }) as typeof fs.lstat);
+    const probe = await fs.open(file, "r");
+    const handleProto = Object.getPrototypeOf(probe) as { stat: (...a: unknown[]) => Promise<unknown> };
+    await probe.close();
+    const realHandleStat = handleProto.stat;
+    vi.spyOn(handleProto, "stat").mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const s = await (realHandleStat as (...a: unknown[]) => Promise<unknown>).apply(this, args);
+      return typeof s === "object" && s !== null && "mtimeNs" in s ? pin(s as never) : s;
+    } as typeof handleProto.stat);
+    const pinned = await fs.lstat(file, { bigint: true });
+    expect(pinned.ctimeNs).toBe(frozen.ctimeNs);
+    const next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta"));
+    vi.restoreAllMocks();
+    expect(next.stats.copiedFiles).toBe(1);
+    expect(next.manifest.entries[0]![1].hash).not.toBe(first.manifest.entries[0]![1].hash);
+    expect(await fs.readFile(path.join(root, "delta", "files", "note"), "utf8")).toBe("two");
+  });
+  it("keeps an unchanged file out of the delta and preserves its cached hash", async () => {
+    await fs.writeFile(path.join(live(), "note"), "same");
+    const first = await captureLater();
+    const later = Date.now() + 20_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    const next = await captureAgentFiles(live(), first.manifest, path.join(root, "delta"));
+    vi.restoreAllMocks();
+    expect(next.stats.hashedBytes).toBe(0);
+    expect(next.stats.copiedFiles).toBe(0);
+    expect(next.stats.copiedBytes).toBe(0);
+    expect(next.manifest.entries[0]![1].hash).toBe(first.manifest.entries[0]![1].hash);
+    await expect(fs.stat(path.join(root, "delta", "files", "note"))).rejects.toMatchObject({ code: "ENOENT" });
   });
   it.each(["symlink", "hardlink"])("refuses a %s without publishing a manifest", async kind => {
     const outside = path.join(root, "outside"); await fs.writeFile(outside, "private");

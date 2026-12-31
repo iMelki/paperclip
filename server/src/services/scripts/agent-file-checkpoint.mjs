@@ -34,10 +34,16 @@ async function assertRoot(root) {
   return absolute;
 }
 
-/** Metadata is a hash cache, never a dirty-file journal. ctime also detects
- * same-size edits whose mtime was restored. Every checkpoint enumerates paths. */
+/** Metadata is a hash cache, never a dirty-file journal. A file changed shortly
+ * before the previous checkpoint started is rehashed: a same-size rewrite can
+ * otherwise keep the same timestamps on a coarse file clock. Every checkpoint
+ * enumerates paths. */
+const RACY_TIMESTAMP_NS = 2_000_000_000n;
 export async function captureAgentFiles(root, previous = { entries: [] }, output, enforceLimits = true, excludeTransportRuntime = false, options = undefined) {
   root = await assertRoot(root);
+  const capturedAtMs = Date.now();
+  const previousCapturedAt = Number.isSafeInteger(previous.capturedAtMs) && previous.capturedAtMs <= capturedAtMs
+    ? BigInt(previous.capturedAtMs) * 1_000_000n : null;
   const cache = new Map(previous.entries);
   const entries = [];
   const observed = new Map();
@@ -65,7 +71,9 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
         total += size;
         if (enforceLimits && (size > MAX_FILE || total > MAX_BYTES)) fail("AGENT_FILES_LIMIT_EXCEEDED");
         const old = cache.get(relative);
-        let hash = old?.kind === "file" && old.stamp === fingerprint ? old.hash : null;
+        const settled = previousCapturedAt !== null && s.ctimeNs > 0n &&
+          s.ctimeNs + RACY_TIMESTAMP_NS < previousCapturedAt;
+        let hash = settled && old?.kind === "file" && old.stamp === fingerprint ? old.hash : null;
         if (!hash) {
           const h = createHash("sha256");
           const f = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -123,7 +131,7 @@ export async function captureAgentFiles(root, previous = { entries: [] }, output
     if (entry.kind === "dir" ? !s.isDirectory() : stamp(s) !== entry.stamp || !s.isFile() || s.nlink !== 1n) fail("AGENT_FILES_CHANGED_DURING_CHECKPOINT");
   }
   await assertRoot(root);
-  const manifest = { version: 1, entries, totalBytes: total };
+  const manifest = { version: 1, entries, totalBytes: total, capturedAtMs };
   let inlineManifest = false;
   if (output) {
     const serialized = JSON.stringify(manifest);

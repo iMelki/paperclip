@@ -16,7 +16,8 @@ export function gradeWarmManagedFiles(input: {
     { id: "managed-save-receipt", passed: save.state === "saved" && save.contract === "agent_files" && !save.errorCode },
     ...(input.native ? [{ id: "incremental-payload", passed: typeof stats.copiedFiles === "number" &&
       (input.turn === 1 ? stats.copiedFiles === 3 && stats.copiedBytes === expectedBinary.length + Buffer.byteLength(expected) + 9
-        : stats.copiedFiles === 1 && stats.copiedBytes === Buffer.byteLength(expected) && stats.hashedBytes === Buffer.byteLength(expected)) }] : []),
+        : stats.copiedFiles === 1 && stats.copiedBytes === Buffer.byteLength(expected) && (stats.hashedBytes === Buffer.byteLength(expected) ||
+          stats.hashedBytes === Buffer.byteLength(expected) + expectedBinary.length)) }] : []),
   ];
   return { passed: checks.every(c => c.passed), checks, expected, binaryBytes: input.binary.length,
     binarySha256: createHash("sha256").update(input.binary).digest("hex"), save };
