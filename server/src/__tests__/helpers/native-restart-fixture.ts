@@ -154,6 +154,7 @@ export function nativeRestartFixture(options: { dedicatedDatabaseUrl?: string } 
     else process.env.PAPERCLIP_HOME = originalPaperclipHome;
   });
 
+  const seededLabels = new Map<string, number>();
   async function seedRun(
     label: string,
     existingDb?: ReturnType<typeof createDb>,
@@ -163,10 +164,13 @@ export function nativeRestartFixture(options: { dedicatedDatabaseUrl?: string } 
     const runAgentId = seedOptions.agentId ?? agentId;
     const issueId = randomUUID();
     const runId = randomUUID();
+    // A test that ran out of time and starts again finds its first task still there.
+    const attempt = (seededLabels.get(label) ?? 0) + 1;
+    seededLabels.set(label, attempt);
     await db.insert(issues).values({
       id: issueId,
       companyId,
-      identifier: `NRR-${label}`,
+      identifier: attempt === 1 ? `NRR-${label}` : `NRR-${label}-TRY-${attempt}`,
       title: `Recover ${label}`,
       status: "in_progress",
       priority: "medium",
