@@ -15,12 +15,17 @@ test("adds the time that CI allows for a pause, and nothing elsewhere", () => {
   }
 });
 
-test("the pull request workflow allows longer than the usual pause, and the test projects use it", () => {
-  const allowance = Number(read(".github/workflows/pr.yml").match(new RegExp(`^  ${pauseAllowanceEnvName}: "(\\d+)"$`, "m"))?.[1]);
-  assert.ok(allowance > 90_000, String(allowance));
+test("the steps that run these tests allow longer than the usual pause, and the test projects use it", () => {
+  const steps = read(".github/workflows/pr.yml").split(/^ {6}- name: /m);
+  for (const command of ["pnpm test:run:general", "pnpm test:run:serialized", "paperclip-runner check:all"]) {
+    const step = steps.find((text) => text.includes(command));
+    const allowance = Number(step?.match(new RegExp(`^ {10}${pauseAllowanceEnvName}: "(\\d+)"$`, "m"))?.[1]);
+    assert.ok(allowance > 90_000, `${command}: ${allowance}`);
+  }
   for (const config of ["server/vitest.config.ts", "packages/paperclip-runner/vitest.config.ts"]) {
     const text = read(config);
     assert.match(text, /testTimeout: testTimeLimit\(/, config);
     assert.match(text, /hookTimeout: testTimeLimit\(/, config);
   }
+  assert.match(read("packages/db/vitest.config.ts"), /hookTimeout: testTimeLimit\(/);
 });
