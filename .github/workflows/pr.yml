@@ -14,6 +14,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Room for one of the pauses that the machine gets from outside, most of them
+  # about 90 seconds long. See scripts/ci/test-time-limit.mjs.
+  PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000"
+
 # One self-hosted machine runs these jobs, one after another. The heavy steps go
 # through scripts/ci/machine-guard.mjs, which ends a step before it uses up the
 # machine's memory or disk, and their time limits fit that machine.
@@ -286,7 +291,7 @@ jobs:
       - name: Verify release registry test coverage
         run: |
           node scripts/ci/machine-guard.mjs pnpm run test:release-registry
-          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/build-runner-test-programs.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
+          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/build-runner-test-programs.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/test-time-limit.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
 
   general_tests:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
@@ -404,6 +409,8 @@ jobs:
           # server suites at once took 7.8 GB and left it 1 GB.
           PAPERCLIP_VITEST_MAX_WORKERS: ${{ matrix.group == 'general-server' && '2' || '3' }}
           PAPERCLIP_TEST_POSTGRES_SHARED: "1"
+          # A longer pause of the machine isn't a stuck test file.
+          PAPERCLIP_VITEST_FILE_STALL_MS: "1800000"
         run: |
           if [ -n "${{ matrix.shard_count }}" ]; then
             bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}' \
@@ -605,6 +612,8 @@ jobs:
       - name: Run serialized server test shard
         env:
           PAPERCLIP_TEST_POSTGRES_SHARED: "1"
+          # A longer pause of the machine isn't a stuck test file.
+          PAPERCLIP_VITEST_FILE_STALL_MS: "1800000"
         run: node scripts/ci/machine-guard.mjs pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
 
   canary_dry_run:

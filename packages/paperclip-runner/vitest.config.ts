@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { configDefaults, defineConfig } from "vitest/config";
 import { RunnerSequencer } from "./scripts/vitest-sequencer.mjs";
+import { testTimeLimit } from "../../scripts/ci/test-time-limit.mjs";
 import { retryReporterEnabled, vitestRetryCount } from "../../scripts/ci/vitest-retry.mjs";
 
 const packageRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -41,8 +42,8 @@ export default defineConfig({
     environment: "node",
     // Many files start several real processes one after another. That takes most
     // of vitest's default 5 seconds on a busy self-hosted runner, and more at times.
-    testTimeout: 30_000,
-    hookTimeout: 30_000,
+    testTimeout: testTimeLimit(30_000),
+    hookTimeout: testTimeLimit(30_000),
     ...(process.env.GITHUB_ACTIONS === "true"
       ? { maxWorkers: resolveRunnerCiMaxWorkers() }
       : {}),

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
+import { testTimeLimit } from "../scripts/ci/test-time-limit.mjs";
 
 function loadAdditionalExcludes(): string[] {
   const excludeFile = process.env.PAPERCLIP_VITEST_EXCLUDE_FILE;
@@ -46,7 +47,7 @@ export default defineConfig({
     //
     // Fork: 90s for hooks and tests. The shared self-hosted runner needs up to
     // 40s to translate and load the server for the first suite of a shard.
-    hookTimeout: 90000,
+    hookTimeout: testTimeLimit(90000),
     teardownTimeout: 30000,
     // The route/authz suites import very large modules (for example
     // src/routes/issues.ts and its dependency graph). The first test in each
@@ -57,7 +58,7 @@ export default defineConfig({
     // which also lets fire-and-forget wakes leak into the next test. Match
     // hookTimeout so cold module loading never flakes while genuinely hung
     // tests still fail well inside the job limit.
-    testTimeout: 90000,
+    testTimeout: testTimeLimit(90000),
     isolate: true,
     maxConcurrency: 1,
     maxWorkers: 1,
