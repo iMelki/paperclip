@@ -54,6 +54,12 @@ test("leaves every other number alone", () => {
     "it('a', () => {}, testTimeLimit(60_000));",
     "schedule(() => {}, 60_000);",
     "vi.setSystemTime(60_000);",
+    "waitForCondition(() => true, 400, 50);",
+    "waitForReal(() => {}, { timeout: 120 });",
+    "vi.waitFor(() => {}, { timeout: 500 });",
+    "expect(waitForReal(() => {}, { timeout: 8_000 })).rejects.toThrow();",
+    "expect(() => vi.waitFor(() => {}, 8_000)).rejects.toThrow();",
+    "vi.waitFor(() => {}, { timeout: 8_000 }).catch(() => {});",
   ]) assert.equal(longer(code), code);
 });
 

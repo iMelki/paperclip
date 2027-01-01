@@ -33,15 +33,36 @@ const waits = new Set(["vi.waitFor", "vi.waitUntil", "expect.poll"]);
 // A number below this is an interval there, or a wait that is short on purpose.
 const ownWait = /^waitFor\w*$/;
 const ownWaitMinimumMs = 5_000;
+const waitMinimumMs = 1_000;
+
+/** Whether the call is a wait, and whether it is one of a suite's own. */
+function waitKind(call) {
+  if (call?.type !== "CallExpression") return null;
+  if (call.callee.type === "Identifier" && ownWait.test(call.callee.name)) return "own";
+  return waits.has(memberName(call.callee)) ? "vitest" : null;
+}
+
+/**
+ * The wait in `expect(wait).rejects` and `wait.catch(…)`. It is one that may run
+ * out, and with more time the test would only sit there for longer.
+ */
+function waitThatMayRunOut(node) {
+  if (node.type !== "MemberExpression" || node.computed) return null;
+  if (node.property.name === "catch") return node.object;
+  const { object } = node;
+  if (node.property.name !== "rejects" || object.type !== "CallExpression" || object.callee.name !== "expect") return null;
+  const [argument] = object.arguments;
+  return argument?.type === "ArrowFunctionExpression" ? argument.body : argument ?? null;
+}
 
 /** The parts of one call that state a time limit. */
 function limitNodes(call) {
-  const ownWaiting = call.callee.type === "Identifier" && ownWait.test(call.callee.name);
-  const waiting = ownWaiting || waits.has(memberName(call.callee));
-  if (!waiting && !registersTest.test(rootName(call.callee) ?? "")) return [];
+  const wait = waitKind(call);
+  if (!wait && !registersTest.test(rootName(call.callee) ?? "")) return [];
   const callback = call.arguments.findIndex((argument) => functionTypes.has(argument.type));
   // A limit can only follow the test itself: the number in `it.each([1, 2])` is not one.
   if (callback < 0) return [];
+  const minimumMs = wait === "own" ? ownWaitMinimumMs : wait ? waitMinimumMs : 1;
   return call.arguments.flatMap((argument, index) => {
     if (argument.type === "ObjectExpression") {
       return argument.properties
@@ -50,18 +71,21 @@ function limitNodes(call) {
         .map((property) => property.value);
     }
     if (index <= callback || functionTypes.has(argument.type) || argument.type === "SpreadElement") return [];
-    if (ownWaiting && !(argument.type === "Literal" && argument.value >= ownWaitMinimumMs)) return [];
     return [argument];
-  });
+  }).filter((limit) => limit.type === "Literal" ? limit.value >= minimumMs : wait !== "own");
 }
 
 /** The code with `allowanceMs` more in every time limit that a test, hook or wait states itself. */
 export function addPauseAllowance(code, program, allowanceMs) {
   const limits = [];
+  const mayRunOut = new Set();
   const visit = (node) => {
     if (Array.isArray(node)) return node.forEach(visit);
     if (!node || typeof node.type !== "string") return;
-    if (node.type === "CallExpression") limits.push(...limitNodes(node));
+    // A call is always visited after the expression around it.
+    const wait = waitThatMayRunOut(node);
+    if (waitKind(wait)) mayRunOut.add(wait);
+    if (node.type === "CallExpression" && !mayRunOut.has(node)) limits.push(...limitNodes(node));
     for (const key in node) if (key !== "parent" && typeof node[key] === "object") visit(node[key]);
   };
   visit(program);
@@ -70,7 +94,7 @@ export function addPauseAllowance(code, program, allowanceMs) {
     const text = code.slice(start, end);
     if (text.includes("testTimeLimit")) continue;
     const longer = type === "Literal"
-      ? (typeof value === "number" && value > 0 ? String(value + allowanceMs) : text)
+      ? (typeof value === "number" ? String(value + allowanceMs) : text)
       // A named limit may also be an options object or undefined: those pass as they are.
       : `((limit) => typeof limit === "number" && limit > 0 ? limit + ${allowanceMs} : limit)(${text})`;
     result = result.slice(0, start) + longer + result.slice(end);
