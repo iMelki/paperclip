@@ -766,6 +766,7 @@ jobs:
           PAPERCLIP_PLAYWRIGHT_CHANNEL: "chrome"
           # Four browsers at once left the shared machine 1.6 GB of memory.
           PAPERCLIP_E2E_MAX_WORKERS: "2"
+          PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000"
         run: |
           # Playwright's own --shard balances by test count, and one spec
           # (smoke-lab) is ~40% of the lane's wall clock. Partition by recorded

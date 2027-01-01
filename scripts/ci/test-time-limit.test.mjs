@@ -17,7 +17,7 @@ test("adds the time that CI allows for a pause, and nothing elsewhere", () => {
 
 test("the steps that run these tests allow longer than the usual pause, and the test projects use it", () => {
   const steps = read(".github/workflows/pr.yml").split(/^ {6}- name: /m);
-  for (const command of ["pnpm test:run:general", "pnpm test:run:serialized", "paperclip-runner check:all"]) {
+  for (const command of ["pnpm test:run:general", "pnpm test:run:serialized", "paperclip-runner check:all", "pnpm run test:e2e $specs"]) {
     const step = steps.find((text) => text.includes(command));
     const allowance = Number(step?.match(new RegExp(`^ {10}${pauseAllowanceEnvName}: "(\\d+)"$`, "m"))?.[1]);
     assert.ok(allowance > 90_000, `${command}: ${allowance}`);
@@ -28,6 +28,9 @@ test("the steps that run these tests allow longer than the usual pause, and the 
     assert.match(text, /hookTimeout: testTimeLimit\(/, config);
   }
   assert.match(read("packages/db/vitest.config.ts"), /hookTimeout: testTimeLimit\(/);
+  const browserTests = read("tests/e2e/playwright.config.ts");
+  assert.match(browserTests, /^ {2}timeout: testTimeLimit\(/m);
+  assert.match(browserTests, /expect: \{ timeout: testTimeLimit\(/);
   // The suites' own script passes limits that win over those in a config.
   const runner = read("scripts/run-vitest-stable.mjs");
   for (const option of ["testTimeout", "hookTimeout"]) {
