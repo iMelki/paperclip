@@ -13,7 +13,7 @@ import { idleBackupArchiveNames, observeIdleBackupCheckpoint } from './helpers/m
 import { stabilizeEarlyDiagnostics } from './helpers/maintenance/early-diagnostic-stabilization.js';
 import { createMaintenanceS3Boundary } from './helpers/maintenance/s3-boundary.js';
 import { managedSleepConfiguration, managedSleepServerOptions, provisionManagedSleepCompany } from './helpers/maintenance/managed-profile.js';
-import { prepareMaintenanceRuntime } from './helpers/maintenance/runtime-build.js';
+import { MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS, prepareMaintenanceRuntime } from './helpers/maintenance/runtime-build.js';
 import { produceCompletedToolReview } from './helpers/maintenance/configuration-producers.js';
 import { observeMaintenanceBrowser } from './helpers/maintenance/browser-observation.js';
 import { startMaintenanceServer, withMaintenanceProvider } from './helpers/maintenance/server-harness.js';
@@ -30,7 +30,7 @@ const quietMs = 90_000, apiCooldownMs = 600_000;
 if (enabled && process.env.PAPERCLIP_MAINTENANCE_KEEP_ARTIFACTS !== '1') throw new Error('Configured qualification requires retained raw evidence');
 
 describe.skipIf(!enabled)('configured assembled sleep qualification (explicit owned external PostgreSQL only)', () => {
-  beforeAll(async () => { await prepareMaintenanceRuntime(); }, 210_000);
+  beforeAll(async () => { await prepareMaintenanceRuntime(); }, MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS);
   it('retains normal credentials, completed work and a future routine through a real cooldown and quiet window', async () => {
     const phase = (name: string) => console.info(JSON.stringify({ qualificationPhase: name, at: new Date().toISOString() }));
     phase('starting-owned-fixtures');

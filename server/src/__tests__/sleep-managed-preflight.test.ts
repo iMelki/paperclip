@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@paperclipai/db';
 import { resolveExternalTestDatabaseUrl } from './helpers/external-test-database.js';
-import { prepareMaintenanceRuntime } from './helpers/maintenance/runtime-build.js';
+import { MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS, prepareMaintenanceRuntime } from './helpers/maintenance/runtime-build.js';
 import { startMaintenanceServer, withMaintenanceProvider } from './helpers/maintenance/server-harness.js';
 import { managedSleepConfiguration, managedSleepServerOptions, managedTenantActor, provisionManagedSleepCompany } from './helpers/maintenance/managed-profile.js';
 import { createMaintenanceS3Boundary } from './helpers/maintenance/s3-boundary.js';
@@ -22,7 +22,7 @@ const cloudCheckout = process.env.PAPERCLIP_SLEEP_CLOUD_CHECKOUT, cloudSha = pro
 if (requested && (!cloudCheckout || !/^[a-f0-9]{40}$/.test(cloudSha ?? ''))) throw new Error('Managed preflight requires the exact reviewed private Cloud checkout/SHA');
 
 describe.skipIf(!requested)('actual managed fixture preflight (no browser, cooldown or quiet claim)', () => {
-  beforeAll(async () => { await prepareMaintenanceRuntime(); }, 210_000);
+  beforeAll(async () => { await prepareMaintenanceRuntime(); }, MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS);
   it('provisions through real managed auth and completes a process run before strict activity diagnostics', async () => {
     if (execFileSync('git', ['-C', cloudCheckout!, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() !== cloudSha) throw new Error('Cloud source does not match the reviewed preflight SHA');
     const { startQualificationBroker } = await import(pathToFileURL(path.join(cloudCheckout!, 'scripts/sleep-qualification-broker.mjs')).href);

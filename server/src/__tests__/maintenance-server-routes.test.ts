@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { beforeAll } from "vitest";
 import { ATTENTION_RETENTION_PASS_INTERVAL_MS } from "../services/attention-retention.js";
 import { CLOUD_RUNTIME_IDENTITY_AUDIENCE, CLOUD_RUNTIME_IDENTITY_ISSUER, CLOUD_RUNTIME_IDENTITY_JWS_TYPE } from "../services/cloud-runtime-identity.js";
-import { prepareMaintenanceRuntime } from "./helpers/maintenance/runtime-build.js";
+import { MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS, prepareMaintenanceRuntime } from "./helpers/maintenance/runtime-build.js";
 import { createMaintenanceS3Boundary } from "./helpers/maintenance/s3-boundary.js";
 import { startMaintenanceServer, withMaintenanceProvider } from "./helpers/maintenance/server-harness.js";
 import {
@@ -22,7 +22,7 @@ import {
 describeMaintenanceDatabase("assembled maintenance server production wiring", () => {
   beforeAll(async () => {
     await prepareMaintenanceRuntime();
-  }, 150_000);
+  }, MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS);
 
   maintenanceTest.concurrent("releases an ordinary held task Retry into one real process execution", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { clock: true });

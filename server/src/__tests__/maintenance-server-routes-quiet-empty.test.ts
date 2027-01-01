@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { beforeAll } from "vitest";
-import { prepareMaintenanceRuntime } from "./helpers/maintenance/runtime-build.js";
+import { MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS, prepareMaintenanceRuntime } from "./helpers/maintenance/runtime-build.js";
 import { startMaintenanceServer } from "./helpers/maintenance/server-harness.js";
 import {
   describeMaintenanceDatabase,
@@ -16,7 +16,7 @@ import {
 describeMaintenanceDatabase("assembled maintenance server production wiring (quiet empty)", () => {
   beforeAll(async () => {
     await prepareMaintenanceRuntime();
-  }, 150_000);
+  }, MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS);
 
   maintenanceTest("keeps enabled empty quiet for 90 real seconds and two qualified hourly windows", { timeout: 240_000 }, async ({ databaseUrl, expect }) => {
     const fixture = createDb(databaseUrl, { maxConnections: 1 });
