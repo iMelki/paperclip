@@ -16,7 +16,8 @@ permissions:
 
 jobs:
   secret-scan:
-    runs-on: ubuntu-latest
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -50,8 +51,9 @@ jobs:
           "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
 
   policy:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     needs: [secret-scan]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 5
     outputs:
       lockfile_regenerated: ${{ steps.regen_lockfile.outputs.regenerated }}
@@ -227,9 +229,10 @@ jobs:
           if-no-files-found: error
 
   typecheck_release_registry:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Typecheck + Release Registry
     needs: [policy]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
 
     steps:
@@ -268,9 +271,10 @@ jobs:
           node --test scripts/check-forbidden-tokens-core.test.mjs
 
   general_tests:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: General tests (${{ matrix.group_label }})
     needs: [policy]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -360,7 +364,7 @@ jobs:
     name: Daytona plugin tests
     needs: [policy]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     permissions:
       contents: read
     timeout-minutes: 20
@@ -418,9 +422,9 @@ jobs:
   verify:
     # Preserve the legacy required-check name while the underlying work runs in parallel.
     name: verify
-    if: ${{ always() }}
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (always())"
     needs: [typecheck_release_registry, general_tests, build, daytona_plugin_tests]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 5
 
     steps:
@@ -437,9 +441,10 @@ jobs:
           test "$DAYTONA_PLUGIN_TESTS_RESULT" = "success"
 
   build:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Build
     needs: [policy]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
 
     steps:
@@ -476,9 +481,10 @@ jobs:
         run: pnpm build
 
   verify_serialized_server:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Verify serialized server suites (${{ matrix.shard_label }})
     needs: [policy]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -537,9 +543,10 @@ jobs:
         run: pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
 
   canary_dry_run:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Canary Dry Run
     needs: [policy]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
 
     steps:
@@ -594,9 +601,10 @@ jobs:
           ./scripts/release.sh canary --skip-verify --dry-run
 
   e2e_shards:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: e2e shard (${{ matrix.shard_label }})
     needs: [policy]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -694,9 +702,9 @@ jobs:
     # Preserve the legacy required-check name while the specs run sharded
     # across the matrix above (same pattern as the `verify` aggregate).
     name: e2e
-    if: ${{ always() }}
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) && (always())"
     needs: [e2e_shards]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 5
 
     steps:
