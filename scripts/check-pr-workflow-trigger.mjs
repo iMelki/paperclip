@@ -291,11 +291,30 @@ function validateJobs(workflow, failures) {
   }
   validateSecretJob(jobsBlock, failures);
   validatePolicyJob(jobsBlock, failures);
+  validateJobGuards(jobsBlock, jobKeys.keys, failures);
 }
 
 // Same-repo guard: the job runs unless the event is a pull request from a fork.
 const SAME_REPO_GUARD =
   `"((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
+
+// The repository is public and the machine is the fork's own. Every job must carry
+// one of these exact guards, so a pull request from another repository never starts one.
+const ACCEPTED_GUARD_LINES = new Set([
+  `    if: ${SAME_REPO_GUARD}`,
+  `    if: ${SAME_REPO_GUARD.slice(0, -1)} && (always())"`,
+  "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository",
+]);
+
+function validateJobGuards(jobsBlock, jobNames, failures) {
+  for (const jobName of jobNames) {
+    const job = extractEventBlock(jobsBlock, jobName) ?? "";
+    const ifLines = job.match(/^    (?:if|"if"|'if')\s*:.*$/gm) ?? [];
+    if (ifLines.length !== 1 || !ACCEPTED_GUARD_LINES.has(ifLines[0])) {
+      failures.push(`${jobName} job must carry the same-repo guard`);
+    }
+  }
+}
 
 function readRequiredJob(jobsBlock, jobName, failures) {
   const job = extractEventBlock(jobsBlock, jobName) ?? "";

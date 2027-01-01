@@ -382,11 +382,29 @@ test("self-hosted rf-paperclip runners with the exact same-repo guard pass", () 
     assert.ok(realWorkflow.includes(`  ${job}:\n${SAME_REPO_GUARD_LINE}\n`), `${job} carries the same-repo guard`);
   }
   assert.deepEqual(validatePrWorkflowTrigger(realWorkflow), []);
-  // Dropping the guard entirely leaves the jobs unconditional, which is also safe.
-  let unguarded = realWorkflow;
-  for (const job of ["secret-scan", "policy"]) unguarded = replaceJobGuard(unguarded, job, null);
-  assert.notEqual(unguarded, realWorkflow);
-  assert.deepEqual(validatePrWorkflowTrigger(unguarded), []);
+});
+
+test("every pull request job must carry the same-repo guard", () => {
+  const jobsText = realWorkflow.slice(realWorkflow.indexOf("\njobs:\n"));
+  const jobs = [...jobsText.matchAll(/^  ([a-z0-9_-]+):$/gm)].map((match) => match[1]);
+  assert.ok(jobs.length >= 11, `found only ${jobs.length} jobs`);
+  for (const job of jobs) {
+    const guard = new RegExp(`^(  ${job}:\\n(?:    .*\\n)*?)    if: .*\\n`, "m");
+    for (const [name, line] of [
+      ["removed", ""],
+      ["weakened", "    if: ${{ always() }}\n"],
+      ["head repository ignored", "    if: github.event_name == 'pull_request'\n"],
+    ]) {
+      const broken = realWorkflow.replace(guard, (_, before) => `${before}${line}`);
+      assert.notEqual(broken, realWorkflow, `negative fixture must change the ${job} guard: ${name}`);
+      assert.ok(
+        validatePrWorkflowTrigger(broken).includes(`${job} job must carry the same-repo guard`),
+        `${job}: ${name}`,
+      );
+    }
+  }
+  const added = `${realWorkflow.trimEnd()}\n\n  extra_job:\n    runs-on: [self-hosted, rf-paperclip]\n    steps:\n      - run: "true"\n`;
+  assert.ok(validatePrWorkflowTrigger(added).includes("extra_job job must carry the same-repo guard"));
 });
 
 test("GitHub-hosted runners are rejected on the secret-scan and policy jobs", () => {
