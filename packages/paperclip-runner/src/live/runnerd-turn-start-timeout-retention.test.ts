@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { testTimeLimit } from "../../../../scripts/ci/test-time-limit.mjs";
 import { createRunnerdNativeSessionBackend } from "../backends/codex-native-backend.js";
 import type { NativeExecutionInputV1 } from "../contracts/native-execution.js";
 import type * as durableControlPlane from "../control-plane/durable-prp-control-plane.js";
@@ -99,4 +100,4 @@ it("keeps the remote Runner alive for the same-run reattachment when the turn.st
     kill(bundle.evidence().codexPid);
     await rm(root, { recursive: true, force: true });
   }
-}, 60_000);
+}, testTimeLimit(60_000));

@@ -7,6 +7,7 @@ import { access, mkdir, readdir, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { beforeAll } from "vitest";
+import { testTimeLimit } from "../../../scripts/ci/test-time-limit.mjs";
 import { ATTENTION_RETENTION_PASS_INTERVAL_MS } from "../services/attention-retention.js";
 import { CLOUD_RUNTIME_IDENTITY_AUDIENCE, CLOUD_RUNTIME_IDENTITY_ISSUER, CLOUD_RUNTIME_IDENTITY_JWS_TYPE } from "../services/cloud-runtime-identity.js";
 import { MAINTENANCE_RUNTIME_HOOK_TIMEOUT_MS, prepareMaintenanceRuntime } from "./helpers/maintenance/runtime-build.js";
@@ -81,7 +82,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         requestId: retry.requestId, waiting, grace, parked, executed, count: count!.count, parkedRealMs: 30_000, parkedQueries: 0, settledClockMs: 120_000, settledQueries: 0,
         boundary: "actual Retry and subtree release HTTP, wakeAgents false, real clock through process/controller authority, real local process, no outcome seeded", frames: server.proxy.frames }, null, 2));
     } finally { await server.stop(); await fixture.$client.end(); }
-  }, 300_000);
+  }, testTimeLimit(300_000));
 
   maintenanceTest.concurrent("reconstructs residual work from a normal scheduler-admission change after suppression", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { clock: true, suppressed: true });
@@ -113,7 +114,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         boundary: "actual suppressed runtime, committed environment-cleanup ingress, normal operator activation; no direct worker wake or safety-gate bypass",
       }, null, 2));
     } finally { await server.stop(); await fixture.$client.end(); }
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("isolates a real goal-startup write failure and still registers residual and attention owners", async ({ databaseUrl, expect }) => {
     const fixture = createDb(databaseUrl, { maxConnections: 1 });
@@ -175,7 +176,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
     }
     if (server!.retainedDirectory) await access(server!.retainedDirectory);
     else await expect(access(server!.directory)).rejects.toMatchObject({ code: "ENOENT" });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("exposes readiness while real deferred housekeeping is held and settles its work after release", async ({ databaseUrl, expect }) => {
     const fixture = createDb(databaseUrl, { maxConnections: 1 });
@@ -214,7 +215,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
       await fixture.$client.unsafe("drop function if exists maintenance_hold_startup_archive()").catch(() => {});
       await fixture.$client.end(); await server?.stop();
     }
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("does not advance the child clock over an actual driver socket whose startup write is held", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { clock: true, suppressed: true });
@@ -258,7 +259,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
       await Promise.allSettled([query, advancing]);
       await client.$client.end(); socket.destroy(); await server.stop();
     }
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("keeps the disabled-heartbeat boot quiet across two former hourly windows with a qualified child clock", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { enabled: false, clock: true });
@@ -303,7 +304,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         postResumeClockMs: 2 * 60 * 60_000, measuredQueries: server.proxy.queries.length - resumed,
         frames: server.proxy.frames, outgoingHttpRequests: 0 }, null, 2));
     } finally { await server.stop(); }
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("settles an in-flight provider claim on shutdown and reconstructs its unfinished object after restart", async ({ databaseUrl, expect }) => {
     let arrived!: () => void, cancelled = false;
@@ -351,7 +352,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         try { await server?.stop(); } finally { await fixture.$client.end(); }
       }
     });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("processes the first ordinary external-object producer committed during idle drain and becomes quiet again", async ({ databaseUrl, expect }) => {
     const providerRequests: string[] = [];
@@ -452,7 +453,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         try { await fixture.$client.end(); } finally { await runtime?.stop(); }
       }
     });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("discovers and acknowledges a sealed GitHub event after the first ordinary connection activation", async ({ databaseUrl, expect }) => {
     const signing = generateKeyPairSync("ed25519"), sealing = generateKeyPairSync("x25519");
@@ -530,7 +531,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         try { await fixture.$client.end(); } finally { await runtime?.stop(); }
       }
     });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("expires an ordinarily published backup after its ordinary task close without losing run history", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { enabled: false, clock: true });
@@ -574,7 +575,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
       await fixture.$client.unsafe("drop function if exists maintenance_age_close()").catch(() => {});
       await fixture.$client.end(); await server.stop();
     }
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("archives the first ordinary overdue attention source through the assembled retention worker", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { clock: true, suppressed: true });
@@ -611,7 +612,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
       await fixture.$client.unsafe("drop function if exists maintenance_age_attention()").catch(() => {});
       await fixture.$client.end(); await server.stop();
     }
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("accepts the first ordinary merge confirmation through the assembled provider worker", async ({ databaseUrl, expect }) => {
     const providerRequests: string[] = [];
@@ -651,7 +652,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         try { await fixture.$client.end(); } finally { await runtime?.stop(); }
       }
     });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("projects the first ordinary routine completion in the actual suppressed Cloud runtime", async ({ databaseUrl, expect }) => {
     const companyId = randomUUID(), agentId = randomUUID();
@@ -735,7 +736,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         try { await runtime?.stop(); } finally { await fixture.$client.end(); }
       }
     });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
   maintenanceTest.concurrent("keeps an actual Cloud warm standby quiet and activates after a normally signed durable claim", async ({ databaseUrl, expect }) => {
     const pair = generateKeyPairSync("ed25519");
@@ -808,6 +809,6 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         await runtime?.stop();
       }
     });
-  }, 150_000);
+  }, testTimeLimit(150_000));
 
 });

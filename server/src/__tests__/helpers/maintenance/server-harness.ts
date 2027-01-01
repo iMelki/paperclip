@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { startMaintenancePostgresProxy } from "./postgres-proxy.js";
 import { createMaintenanceArtifacts } from "./environment.js";
+import { testTimeLimit } from "../../../../../scripts/ci/test-time-limit.mjs";
 import { writeQualificationConnectorPlugin } from "./qualification-connector-plugin.js";
 import { BUNDLED_CATALOG_ROOT_ENV_VAR } from "../../../services/bundled-plugins.js";
 import { cloudTenantPrimaryCompanyId } from "../../../services/cloud-instance.js";
@@ -21,10 +22,11 @@ import {
   WEBHOOK_BROKER_EVENT_JWKS_ENV_KEY,
 } from "../../../services/webhook-broker-event-auth.js";
 
-async function withDeadline<T>(promise: Promise<T>, ms: number, message: () => string): Promise<T> {
+/** Waits for the promise for `ms`, plus the time that CI allows for a pause of its machine. */
+export async function withDeadline<T>(promise: Promise<T>, ms: number, message: () => string): Promise<T> {
   const controller = new AbortController();
   try {
-    return await Promise.race([promise, delay(ms, undefined, { signal: controller.signal }).then(() => { throw new Error(message()); })]);
+    return await Promise.race([promise, delay(testTimeLimit(ms), undefined, { signal: controller.signal }).then(() => { throw new Error(message()); })]);
   } finally { controller.abort(); }
 }
 
@@ -294,7 +296,7 @@ export async function startMaintenanceServer(databaseUrl: string, options: Maint
       async api<T>(method: string, route: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
         if (options.clock) await request("realtime");
         try {
-          const response = await fetch(`http://127.0.0.1:${port}/api${route}`, { method, signal: AbortSignal.timeout(30_000),
+          const response = await fetch(`http://127.0.0.1:${port}/api${route}`, { method, signal: AbortSignal.timeout(testTimeLimit(30_000)),
             headers: { "Content-Type": "application/json", ...(Object.keys(headers ?? {}).some(key => ["authorization", "x-paperclip-cloud-control"].includes(key.toLowerCase())) ? {} : tenantHeaders), ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
           const value = await response.json();
           if (!response.ok) throw new Error(`Maintenance API ${method} ${route}: ${response.status} ${JSON.stringify(value)}`);
@@ -341,7 +343,7 @@ export async function startMaintenanceServer(databaseUrl: string, options: Maint
       drain: () => request<Snapshot>("drain"), resume: () => request<Snapshot>("resume"),
       realtime: () => request<Snapshot>("realtime"),
       async advance(ms: number) {
-        const deadline = performance.now() + 30_000;
+        const deadline = performance.now() + testTimeLimit(30_000);
         while (proxy.starting > 0) {
           if (proxy.errors.length) throw new AggregateError(proxy.errors, "PostgreSQL observer failed");
           if (performance.now() >= deadline) throw new Error("Maintenance database startup did not finish before clock advance");
@@ -359,10 +361,10 @@ export async function startMaintenanceServer(databaseUrl: string, options: Maint
         // A successful managed health check self-notifies, then reconciles its
         // future deadline on the next existing 30s pass. Observe both passes +
         // 500ms quiet + 500ms margin without changing worker timing/admission.
-        const settleTimeoutMs = Math.max(
+        const settleTimeoutMs = testTimeLimit(Math.max(
           settleOptions.managedSetupRecovery ? 61_000 : 30_000,
           settleOptions.retentionPassMs === undefined ? 0 : settleOptions.retentionPassMs + quietMs + 1_000,
-        );
+        ));
         const diagnostic = options.captureIdleWork ? (await import('./idle-work-capture.js')).createSettledWorkSamples(
           () => [...captureSources!].map(([id, callers]) => ({ id, callers }))) : undefined;
         const diagnosticId = diagnostic ? ++settledDiagnosticId : undefined;
