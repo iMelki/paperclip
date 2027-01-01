@@ -11,6 +11,7 @@ import { loadShardDurations, selectGeneralServerShard } from "./general-server-s
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
 import { suiteMemoryOption } from "./ci/serialized-suite-memory.mjs";
+import { testTimeLimit } from "./ci/test-time-limit.mjs";
 import { stableRunRetryArgs } from "./ci/vitest-retry.mjs";
 import { runUnderSharedPostgres, shouldWrapWithSharedPostgres } from "./ci/vitest-shared-postgres.mjs";
 import { resolveServerParallelWorkers } from "./ci/vitest-workers.mjs";
@@ -108,9 +109,10 @@ const serializedServerVitestArgs = [
 ];
 const commonVitestArgs = [
   // Fork: 90s, as in server/vitest.config.ts. The first suite to load the server
-  // cold needs up to 40s on the shared self-hosted runner.
-  "--testTimeout=90000",
-  "--hookTimeout=90000",
+  // cold needs up to 40s on the shared self-hosted runner. These win over the
+  // limits in a project's config, so they need the time for a pause as well.
+  `--testTimeout=${testTimeLimit(90_000)}`,
+  `--hookTimeout=${testTimeLimit(90_000)}`,
   "--teardownTimeout=30000",
   "--reporter=default",
   "--reporter=hanging-process",

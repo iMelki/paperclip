@@ -28,4 +28,10 @@ test("the steps that run these tests allow longer than the usual pause, and the 
     assert.match(text, /hookTimeout: testTimeLimit\(/, config);
   }
   assert.match(read("packages/db/vitest.config.ts"), /hookTimeout: testTimeLimit\(/);
+  // The suites' own script passes limits that win over those in a config.
+  const runner = read("scripts/run-vitest-stable.mjs");
+  for (const option of ["testTimeout", "hookTimeout"]) {
+    const limits = [...runner.matchAll(new RegExp(`--${option}=(.*)`, "g"))].map((match) => match[1]);
+    assert.ok(limits.length > 0 && limits.every((limit) => limit.startsWith("${testTimeLimit(")), `${option}: ${limits}`);
+  }
 });
