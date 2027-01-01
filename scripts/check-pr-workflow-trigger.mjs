@@ -293,6 +293,10 @@ function validateJobs(workflow, failures) {
   validatePolicyJob(jobsBlock, failures);
 }
 
+// Same-repo guard: the job runs unless the event is a pull request from a fork.
+const SAME_REPO_GUARD =
+  `"((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
+
 function readRequiredJob(jobsBlock, jobName, failures) {
   const job = extractEventBlock(jobsBlock, jobName) ?? "";
   const jobKeys = validatePlainMappingKeys(
@@ -312,15 +316,23 @@ function readRequiredJob(jobsBlock, jobName, failures) {
   if (jobKeys.keys.filter((key) => key === "steps").length !== 1) {
     failures.push(`${jobName} job must define exactly one plain steps block`);
   }
-  if (jobKeys.keys.some((key) => ["if", "continue-on-error", "defaults"].includes(key))) {
+  if (jobKeys.keys.some((key) => ["continue-on-error", "defaults"].includes(key))) {
     failures.push(`${jobName} job must run unconditionally without custom defaults`);
   }
-  const unsupportedKeys = jobKeys.keys.filter((key) => !REQUIRED_JOB_KEYS[jobName].has(key));
+  // The only job-level `if` allowed is the exact same-repo guard, which skips the
+  // job solely for pull requests whose head lives in another repository.
+  const ifLines = job.match(/^    (?:if|"if"|'if')\s*:.*$/gm) ?? [];
+  if (ifLines.some((line) => line !== `    if: ${SAME_REPO_GUARD}`)) {
+    failures.push(`${jobName} job if condition must be exactly the same-repo guard`);
+  }
+  const unsupportedKeys = jobKeys.keys.filter(
+    (key) => !REQUIRED_JOB_KEYS[jobName].has(key) && key !== "if",
+  );
   if (unsupportedKeys.length > 0) {
     failures.push(`${jobName} job contains unsupported execution keys: ${unsupportedKeys.join(", ")}`);
   }
-  if ((job.match(/^    runs-on: ubuntu-latest$/gm) ?? []).length !== 1) {
-    failures.push(`${jobName} job must run exactly once on ubuntu-latest`);
+  if ((job.match(/^    runs-on: \[self-hosted, rf-paperclip\]$/gm) ?? []).length !== 1) {
+    failures.push(`${jobName} job must run exactly once on [self-hosted, rf-paperclip]`);
   }
   return { job, steps: extractStepRuns(job) };
 }
