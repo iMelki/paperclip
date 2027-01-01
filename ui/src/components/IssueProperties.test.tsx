@@ -1999,6 +1999,9 @@ describe("IssueProperties", () => {
     ["keeps", "Claude Reviewer", { model: "claude-opus-5" }, {}],
     ["clears", "Gemini Engineer", { effort: "high", chrome: true }, { assigneeAdapterOverrides: null }],
     ["keeps", "Claude Reviewer", { effort: "high", chrome: true }, {}],
+    ["clears", "Gemini Engineer", { modelReasoningEffort: "high" }, { assigneeAdapterOverrides: null }],
+    ["clears", "Gemini Engineer", { reasoningEffort: "high" }, { assigneeAdapterOverrides: null }],
+    ["clears", "Gemini Engineer", { variant: "high" }, { assigneeAdapterOverrides: null }],
   ])("%s the task overrides when the assignee changes to %s (%j)", async (_verb, nextName, adapterConfig, overridePatch) => {
     const onUpdate = vi.fn();
     mockAgentsApi.list.mockResolvedValue(
