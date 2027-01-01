@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { defineConfig } from "@playwright/test";
+import { pauseTolerantPlaywrightOptions } from "../../scripts/ci/pause-tolerant-limits-playwright.mjs";
 import { testTimeLimit } from "../../scripts/ci/test-time-limit.mjs";
 
 // Use a dedicated port so e2e tests always start their own server in local_trusted mode,
@@ -139,6 +140,7 @@ export default defineConfig({
   testIgnore: ["in-feed-native/**", "multi-user.spec.ts", "multi-user-authenticated.spec.ts"],
   timeout: testTimeLimit(60_000),
   expect: { timeout: testTimeLimit(10_000) },
+  ...pauseTolerantPlaywrightOptions(),
   retries: 0,
   // Parallel-safe shards run concurrently across multiple workers; shards or
   // runs that include any spec in SERIAL_SPECS (or unfiltered full runs) fall

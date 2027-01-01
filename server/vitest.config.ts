@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
+import { pauseTolerantLimits } from "../scripts/ci/pause-tolerant-limits.mjs";
 import { testTimeLimit } from "../scripts/ci/test-time-limit.mjs";
 
 function loadAdditionalExcludes(): string[] {
@@ -17,6 +18,7 @@ function loadAdditionalExcludes(): string[] {
 }
 
 export default defineConfig({
+  plugins: pauseTolerantLimits(),
   resolve: {
     alias: [
       {

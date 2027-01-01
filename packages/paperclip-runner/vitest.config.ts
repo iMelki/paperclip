@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { configDefaults, defineConfig } from "vitest/config";
 import { RunnerSequencer } from "./scripts/vitest-sequencer.mjs";
+import { pauseTolerantLimits } from "../../scripts/ci/pause-tolerant-limits.mjs";
 import { testTimeLimit } from "../../scripts/ci/test-time-limit.mjs";
 import { retryReporterEnabled, vitestRetryCount } from "../../scripts/ci/vitest-retry.mjs";
 
@@ -30,6 +31,7 @@ function resolveRunnerCiMaxWorkers() {
 }
 
 export default defineConfig({
+  plugins: pauseTolerantLimits(),
   resolve: {
     alias: [
       { find: "@paperclipai/paperclip-runner/react", replacement: resolve(packageRoot, "src/react/index.ts") },

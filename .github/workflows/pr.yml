@@ -286,7 +286,7 @@ jobs:
       - name: Verify release registry test coverage
         run: |
           node scripts/ci/machine-guard.mjs pnpm run test:release-registry
-          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/build-runner-test-programs.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/test-time-limit.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
+          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/build-runner-test-programs.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/pause-tolerant-limits.test.mjs scripts/ci/pause-tolerant-limits-babel.test.mjs scripts/ci/pause-tolerant-limits-playwright.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/test-time-limit.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
 
   general_tests:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
