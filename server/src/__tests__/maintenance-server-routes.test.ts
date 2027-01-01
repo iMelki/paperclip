@@ -52,6 +52,10 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
       const baseline = server.proxy.queries.length;
       await server.realtime(); await delay(30_000); await server.freeze(); await settleClock(server);
       expect(server.proxy.queries.length).toBe(baseline);
+      // Settling moved the child's clock ahead of the database's, by more than the run's
+      // 60 second controller lease on a busy machine. The lease would start out expired.
+      const ahead = (await server.snapshot()).now - Date.now();
+      if (ahead > 0) await delay(ahead);
       await server.api("POST", `/issues/${issue!.id}/tree-holds/${hold.hold.id}/release`, { reason: "Resume accepted Retry", metadata: { wakeAgents: false } });
       await server.realtime();
       let executed: Record<string, unknown> | undefined;
@@ -77,7 +81,7 @@ describeMaintenanceDatabase("assembled maintenance server production wiring", ()
         requestId: retry.requestId, waiting, grace, parked, executed, count: count!.count, parkedRealMs: 30_000, parkedQueries: 0, settledClockMs: 120_000, settledQueries: 0,
         boundary: "actual Retry and subtree release HTTP, wakeAgents false, real clock through process/controller authority, real local process, no outcome seeded", frames: server.proxy.frames }, null, 2));
     } finally { await server.stop(); await fixture.$client.end(); }
-  }, 150_000);
+  }, 300_000);
 
   maintenanceTest.concurrent("reconstructs residual work from a normal scheduler-admission change after suppression", async ({ databaseUrl, expect }) => {
     const server = await startMaintenanceServer(databaseUrl, { clock: true, suppressed: true });
