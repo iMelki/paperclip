@@ -68,10 +68,16 @@ Write-Host "================================================"
 
 Write-Host "Checking pnpm lockfile consistency..."
 if ($runAll -or (Test-StagedMatch '^package\.json$|^pnpm-workspace\.yaml$')) {
-  if (-not (Test-StagedMatch '^pnpm-lock\.yaml$')) {
-    Write-Fail "package.json or workspace config changed without pnpm-lock.yaml. Update the lockfile."
-  } else {
+  $lockfileOk = Test-StagedMatch '^pnpm-lock\.yaml$'
+  if (-not $lockfileOk -and -not $runAll -and -not (Test-StagedMatch '^pnpm-workspace\.yaml$')) {
+    # Only package.json changed. Accept it when the lockfile already matches it.
+    & node scripts/check-staged-lockfile.mjs
+    $lockfileOk = $LASTEXITCODE -eq 0
+  }
+  if ($lockfileOk) {
     Write-Pass
+  } else {
+    Write-Fail "package.json or workspace config changed without pnpm-lock.yaml. Update the lockfile."
   }
 } else {
   Write-Pass

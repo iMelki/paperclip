@@ -1,3 +1,4 @@
+import { uiStyle } from "@/lib/ui-refresh";
 import { createContext, useContext, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, KeyRound, Loader2, Plus, X } from "lucide-react";
@@ -71,9 +72,9 @@ function describeSecret(secret: CompanySecret): string {
 function statusTone(status: CompanySecret["status"]): string {
   switch (status) {
     case "active":
-      return "text-emerald-600 dark:text-emerald-400";
+      return uiStyle("text-emerald-600 dark:text-emerald-400", "text-success");
     case "disabled":
-      return "text-amber-600 dark:text-amber-400";
+      return uiStyle("text-amber-600 dark:text-amber-400", "text-warning");
     case "archived":
       return "text-muted-foreground";
     case "deleted":
@@ -180,7 +181,7 @@ export function SecretBindingPicker({
           <select
             aria-label={label || placeholder}
             className={cn(
-              "h-9 w-full rounded-md border border-border bg-background pl-7 pr-2 text-sm outline-none disabled:cursor-not-allowed disabled:opacity-60",
+              `h-9 w-full rounded-md border ${uiStyle("border-border bg-background pl-7 pr-2 text-sm outline-none", "field-outline bg-background pl-7 pr-2 text-sm")} disabled:cursor-not-allowed disabled:opacity-60`,
               selectedMissing && !calmMissing && "border-destructive text-destructive",
             )}
             value={value?.secretId ?? ""}
@@ -213,7 +214,7 @@ export function SecretBindingPicker({
         </div>
         {allowVersionSelector ? (
           <select
-            className="h-9 rounded-md border border-border bg-background px-2 text-xs outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            className={`h-9 rounded-md border ${uiStyle("border-border bg-background px-2 text-xs outline-none", "field-outline bg-background px-2 text-xs")} disabled:cursor-not-allowed disabled:opacity-60`}
             value={value?.version === undefined ? VERSION_LATEST : String(value.version)}
             onChange={(event) => {
               if (!value) return;

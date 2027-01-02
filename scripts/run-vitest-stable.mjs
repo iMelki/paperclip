@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,12 @@ import {
 import { loadShardDurations, selectGeneralServerShard } from "./general-server-shard.mjs";
 import { ephemeralChildEnv } from "./lib/ephemeral-scratch.mjs";
 import { forEachExactVitestFile, runVitestDirect } from "./run-vitest-direct.mjs";
+import { suiteMemoryOption } from "./ci/serialized-suite-memory.mjs";
+import { testTimeLimit } from "./ci/test-time-limit.mjs";
+import { stableRunRetryArgs } from "./ci/vitest-retry.mjs";
+import { runUnderSharedPostgres, shouldWrapWithSharedPostgres } from "./ci/vitest-shared-postgres.mjs";
+import { resolveServerParallelWorkers } from "./ci/vitest-workers.mjs";
+import { createTestRoot, removeTestRoot, sweepTestRoots } from "./vitest-temp-roots.mjs";
 import { DEFAULT_BASELINE_RELATIVE_PATH, evaluateReportFile } from "./vitest-baseline-gate.mjs";
 
 const repoRoot = process.cwd();
@@ -20,6 +26,7 @@ const generalServerShardDurations = loadShardDurations(
 );
 const serverRoot = path.join(repoRoot, "server");
 const serverSrcDir = path.join(repoRoot, "server", "src");
+const serverScriptsDir = path.join(repoRoot, "server", "scripts");
 const serverTestsDir = path.join(repoRoot, "server", "src", "__tests__");
 const nonServerProjects = [
   "@paperclipai/shared",
@@ -29,6 +36,12 @@ const nonServerProjects = [
   "@paperclipai/adapter-claude-local",
   "@paperclipai/adapter-codex-local",
   "@paperclipai/adapter-cursor-cloud",
+  "@paperclipai/adapter-cursor-local",
+  "@paperclipai/adapter-gemini-local",
+  "@paperclipai/adapter-grok-local",
+  "@paperclipai/adapter-kimi-local",
+  "@paperclipai/adapter-pi-local",
+  "@paperclipai/plugin-daytona",
   "@paperclipai/hermes-paperclip-adapter",
   "@paperclipai/adapter-openclaw-gateway",
   "@paperclipai/adapter-opencode-local",
@@ -64,6 +77,15 @@ const additionalSerializedServerTests = new Set([
   "server/src/__tests__/redaction.test.ts",
   "server/src/__tests__/routines-e2e.test.ts",
 ]);
+// Suite-specific external URLs can also name a shared mutable database.
+const hasSharedTestDatabase = Object.entries(process.env).some(([key, value]) =>
+  key.startsWith("PAPERCLIP_") && key.endsWith("_TEST_DATABASE_URL") && value?.trim(),
+);
+// How many test files run at once. A developer machine runs the server files one
+// by one unless PAPERCLIP_VITEST_MAX_WORKERS says otherwise, as the PR workflow does.
+const requestedWorkers = process.env.PAPERCLIP_VITEST_MAX_WORKERS?.trim()
+  ? resolveServerParallelWorkers("general")
+  : null;
 let invocationIndex = 0;
 // The local hook modes (--related for pre-commit, --files for pre-push) block only on failures
 // that are new versus the pinned base failures. Full, sharded and CI modes stay strict.
@@ -77,16 +99,24 @@ const generalWorkspacesBGroupName = "general-workspaces-b";
 const generalWorkspacesAProjects = ["@paperclipai/ui", "paperclipai"];
 const generalWorkspacesBProjects = nonServerProjects.filter((project) => !generalWorkspacesAProjects.includes(project));
 const generalGroupNames = [generalServerGroupName, generalWorkspacesAGroupName, generalWorkspacesBGroupName];
+// Only on request: the chat suites alone. A full run already has them in general-server.
+const generalChatGroupName = "general-chat";
+const chatSuitesPrefix = "server/src/__tests__/chat-channels/";
+const serverLoadTest = "server/src/__tests__/server-modules-load.test.ts";
 const serializedServerVitestArgs = [
   "--no-file-parallelism",
   "--maxWorkers=1",
 ];
 const commonVitestArgs = [
-  "--testTimeout=30000",
-  "--hookTimeout=30000",
+  // Fork: 90s, as in server/vitest.config.ts. The first suite to load the server
+  // cold needs up to 40s on the shared self-hosted runner. These win over the
+  // limits in a project's config, so they need the time for a pause as well.
+  `--testTimeout=${testTimeLimit(90_000)}`,
+  `--hookTimeout=${testTimeLimit(90_000)}`,
   "--teardownTimeout=30000",
   "--reporter=default",
   "--reporter=hanging-process",
+  ...stableRunRetryArgs(path.join(scriptsDir, "ci", "retry-reporter.mjs")),
 ];
 const sourceOnlyVitestArgs = ["--exclude", "**/dist/**"];
 
@@ -119,6 +149,12 @@ function isRouteOrAuthzTest(file) {
   }
 
   return additionalSerializedServerTests.has(file);
+}
+
+// Wait for the write. An exit right after console.log cuts a long plan short
+// when the parent reads it through a pipe.
+function printAndFlush(text) {
+  return new Promise((resolve) => process.stdout.write(`${text}\n`, resolve));
 }
 
 function fail(message) {
@@ -300,7 +336,7 @@ function parseCliOptions(argv) {
   const shardAllowed =
     mode === serializedModeName ||
     (mode === generalModeName &&
-      (group === generalServerGroupName || group === generalWorkspacesAGroupName));
+      [generalServerGroupName, generalWorkspacesAGroupName, generalChatGroupName].includes(group));
   if (!shardAllowed && shardIndex !== null) {
     fail(
       "--shard-index/--shard-count are only valid with --mode serialized or the sharded general groups.",
@@ -311,8 +347,8 @@ function parseCliOptions(argv) {
     fail("--group is only valid with --mode general.");
   }
 
-  if (group !== null && !generalGroupNames.includes(group)) {
-    fail(`Unknown group "${group}". Expected one of: ${generalGroupNames.join(", ")}.`);
+  if (group !== null && ![...generalGroupNames, generalChatGroupName].includes(group)) {
+    fail(`Unknown group "${group}". Expected one of: ${[...generalGroupNames, generalChatGroupName].join(", ")}.`);
   }
 
   if (shardIndex !== null) {
@@ -368,11 +404,12 @@ function selectSerializedSuites(routeTests, shardIndex, shardCount) {
   return routeTests.filter((_, index) => index % shardCount === shardIndex);
 }
 
-function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}) {
+function runVitest(args, label, { serverExcludes = [], subcommand = "run", nodeOptions } = {}) {
   console.log(`\n[test:run] ${label}`);
   invocationIndex += 1;
   const tempRootParent = process.platform === "win32" ? os.tmpdir() : "/tmp";
-  const testRoot = mkdtempSync(path.join(tempRootParent, `pcvt-${process.pid}-${invocationIndex}-`));
+  if (invocationIndex === 1) sweepTestRoots(tempRootParent);
+  const testRoot = createTestRoot(tempRootParent, invocationIndex);
   // Keep per-run paths compact so Unix socket fixtures stay under macOS path limits.
   const env = sanitizeGitLocalEnvironment({
     ...process.env,
@@ -384,6 +421,8 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     // TEMP and TMP matter on Windows, where Node ignores TMPDIR (#56).
     ...ephemeralChildEnv(path.join(testRoot, "t")),
   }, gitLocalEnvironmentVariableNames);
+  // Vitest hands its own --execArgv to no project's workers, so this goes by the environment.
+  if (nodeOptions) env.NODE_OPTIONS = [env.NODE_OPTIONS, nodeOptions].filter(Boolean).join(" ");
   delete env.PAPERCLIP_VITEST_EXCLUDE_FILE;
   mkdirSync(env.PAPERCLIP_HOME, { recursive: true });
   mkdirSync(env.TMPDIR, { recursive: true });
@@ -425,6 +464,7 @@ function runVitest(args, label, { serverExcludes = [], subcommand = "run" } = {}
     if (verdict.exitCode !== 0) process.exit(verdict.exitCode);
     console.error(`[test:run] Only known base failures in ${label}; continuing.`);
   }
+  removeTestRoot(testRoot);
 }
 
 function runGeneralSuites(routeTests) {
@@ -437,12 +477,35 @@ function runProjectGroup(projects, groupName, shardIndex = null, shardCount = nu
   const shardArgs =
     shardCount !== null && shardCount > 1 ? [`--shard=${shardIndex + 1}/${shardCount}`] : [];
   const shardSuffix = shardArgs.length > 0 ? ` shard ${shardIndex + 1}/${shardCount}` : "";
+  const workerArgs = requestedWorkers ? [`--maxWorkers=${requestedWorkers}`] : [];
   for (const project of projects) {
-    runVitest(["--project", project, ...shardArgs], `${groupName} project ${project}${shardSuffix}`);
+    runVitest(["--project", project, ...shardArgs, ...workerArgs], `${groupName} project ${project}${shardSuffix}`);
   }
 }
 
+/** Files have their own process, home and database, so whole files can overlap. Cases inside one file stay serial. */
+function serverFileArgs() {
+  return requestedWorkers > 1 && !hasSharedTestDatabase
+    ? ["--pool=forks", "--isolate", "--fileParallelism", `--maxWorkers=${requestedWorkers}`]
+    : serializedServerVitestArgs;
+}
+
+function runChatGroup(shardIndex, shardCount) {
+  const suites = generalServerTestFiles.filter((file) => file.startsWith(chatSuitesPrefix));
+  const selected = shardCount === null ? suites : selectSerializedSuites(suites, shardIndex, shardCount);
+  const suffix = shardCount === null ? "" : ` shard ${shardIndex + 1}/${shardCount}`;
+  console.log(`\n[test:run] ${generalChatGroupName}${suffix} running ${selected.length} of ${suites.length} suites`);
+  // No file arguments would run every server suite.
+  if (selected.length === 0) return;
+  runVitest(["--project", "@paperclipai/server", ...serverFileArgs(), ...selected], `${generalChatGroupName}${suffix}`);
+}
+
 function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCount = null, allowEmptyShard = false) {
+  if (groupName === generalChatGroupName) {
+    runChatGroup(shardIndex, shardCount);
+    return;
+  }
+
   if (groupName === generalServerGroupName) {
     if (shardCount !== null && shardCount > 1) {
       const shardFiles = selectGeneralServerShard(
@@ -470,7 +533,7 @@ function runGeneralGroup(routeTests, groupName, shardIndex = null, shardCount = 
         [
           "--project",
           "@paperclipai/server",
-          ...serializedServerVitestArgs,
+          ...serverFileArgs(),
           ...shardFiles,
         ],
         `${groupName} shard ${shardIndex + 1}/${shardCount}`,
@@ -718,16 +781,22 @@ function runSerializedSuites(routeTests, shardIndex, shardCount, allowEmptyShard
     allowEmptyShard,
   });
 
-  for (const routeTest of shardTests) {
+  // Every suite loads most of the server, and some give that 20 or 30 seconds.
+  // Load it once before their clocks start and keep the translated modules.
+  const repoPaths = shardTests.map((routeTest) => routeTest.repoPath);
+  if (repoPaths.length > 0) repoPaths.unshift(serverLoadTest);
+  for (const repoPath of repoPaths) {
     runVitest(
       [
         "--project",
         "@paperclipai/server",
-        routeTest.repoPath,
+        repoPath,
         "--pool=forks",
         "--isolate",
+        "--fsModuleCache=true",
       ],
-      routeTest.repoPath,
+      repoPath,
+      { nodeOptions: suiteMemoryOption(repoPath) },
     );
   }
 }
@@ -747,10 +816,15 @@ const routeTests = walk(serverTestsDir)
 // config pins maxWorkers to 1, so the only way to parallelize is across jobs.
 // Suites are partitioned by recorded duration (scripts/general-server-shard.mjs)
 // rather than round-robin, so one slow suite cluster can't stretch a single shard.
-const generalServerTestFiles = walk(serverSrcDir)
+const serializedRepoPaths = new Set(routeTests.map((routeTest) => routeTest.repoPath));
+const generalServerTestFiles = [
+  ...walk(serverSrcDir).filter((file) => file.endsWith(".test.ts")),
+  ...walk(serverScriptsDir).filter((file) => file.endsWith(".test.mjs")),
+]
   .map((file) => toRepoPath(file))
-  .filter((repoPath) => repoPath.endsWith(".test.ts"))
-  .filter((repoPath) => !isRouteOrAuthzTest(repoPath))
+  // Only leave out suites the serialized lane runs. A route-like name outside
+  // its directory, such as services/openrouter-models.test.ts, belongs here.
+  .filter((repoPath) => !serializedRepoPaths.has(repoPath))
   .sort((a, b) => a.localeCompare(b));
 
 const options = parseCliOptions(process.argv.slice(2));
@@ -759,7 +833,7 @@ if (options.dryRun) {
     options.mode === serializedModeName
       ? selectSerializedSuites(routeTests, options.shardIndex, options.shardCount)
       : routeTests;
-  console.log(
+  await printAndFlush(
     JSON.stringify(
       {
         mode: options.mode,
@@ -826,6 +900,23 @@ if (options.related) {
 if (options.exact) {
   runExactSuites(options.exactFiles);
   process.exit(0);
+}
+
+// One test PostgreSQL server for the whole run, with the migrations applied once.
+// Without it every server file starts a server and migrates it. Opt in, because the
+// server suites are the only ones that gain from it and it takes memory all along.
+if (
+  /^(?:1|true)$/i.test(process.env.PAPERCLIP_TEST_POSTGRES_SHARED?.trim() ?? "")
+  && shouldWrapWithSharedPostgres({
+    repoRoot,
+    dryRun: options.dryRun,
+    hasSharedTestDatabase,
+    usesPostgres: options.mode !== generalModeName || [null, generalServerGroupName].includes(options.group),
+    hasScheduledSuites: true,
+  })
+) {
+  await runUnderSharedPostgres({ repoRoot, runnerScriptPath: fileURLToPath(import.meta.url) });
+  process.exit();
 }
 
 if (options.mode === generalModeName || options.mode === allModeName) {

@@ -6,7 +6,7 @@ import {
   redactHireApprovalConfigForPersistence,
   redactHireApprovalPayloadForPersistence,
   restoreHireApprovalPayloadFromPendingAgent,
-} from "../services/hire-approval-payload.js";
+} from "../lib/hire-approval-payload.js";
 import { secretService } from "../services/secrets.js";
 
 describe("hire approval payload custody", () => {

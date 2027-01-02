@@ -52,7 +52,8 @@ describe("schedule grant lifetime", () => {
   });
   it("does not count an expired grant as active (exactly at expiry and later)", () => {
     const value = grant();
-    const expiresAt = Date.parse(value.expiresAt);
+    expect(value.expiresAt).toBeTruthy();
+    const expiresAt = Date.parse(value.expiresAt!);
     expect(select([row(value)], undefined, expiresAt - 1)).toHaveLength(1);
     expect(select([row(value)], undefined, expiresAt)).toEqual([]);
     expect(select([row(value)], undefined, expiresAt + 1)).toEqual([]);

@@ -49,7 +49,9 @@ function run(commandArgs) {
     cwd: process.cwd(),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 120_000,
+    // A long range takes about a minute on an idle runner and more than two on
+    // a busy one. The scan fails when it runs out of time, so give it room.
+    timeout: 480_000,
     maxBuffer: 8 * 1024 * 1024,
     killSignal: "SIGKILL",
     windowsHide: true,

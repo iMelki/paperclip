@@ -3,8 +3,34 @@ import {
   buildCodexExecArgs,
   CodexAdapterArgumentConflictError,
 } from "./codex-args.js";
+import { resolveCodexLocalCliPolicy } from "../index.js";
 
 describe("buildCodexExecArgs", () => {
+  it.each([["gpt-6-astra", "ultra"], ["gpt-6.1-sol", "ultra"], ["gpt-6-sol", "ultra"], ["gpt-6-luna", "max"], ["gpt-5.6-sol", "ultra"], ["gpt-5.6-terra", "ultra"], ["gpt-5.6-luna", "max"]])("forwards %s, its supported reasoning effort, and fast mode", (model, effort) => {
+    const result = buildCodexExecArgs({
+      model,
+      modelReasoningEffort: effort,
+      fastMode: true,
+    });
+
+    expect(result.model).toBe(model);
+    expect(result.fastModeApplied).toBe(true);
+    expect(result.fastModeIgnoredReason).toBeNull();
+    expect(result.args).toEqual([
+      "exec",
+      "--json",
+      "--model",
+      model,
+      "-c",
+      `model_reasoning_effort="${effort}"`,
+      "-c",
+      'service_tier="fast"',
+      "-c",
+      "features.fast_mode=true",
+      "-",
+    ]);
+  });
+
   it("rewrites the legacy bare gpt-5.6 alias to gpt-5.6-sol and applies fast mode", () => {
     const result = buildCodexExecArgs({
       model: "gpt-5.6",
@@ -169,7 +195,7 @@ describe("buildCodexExecArgs", () => {
     expect(result.fastModeRequested).toBe(true);
     expect(result.fastModeApplied).toBe(false);
     expect(result.fastModeIgnoredReason).toContain(
-      "currently only supported on gpt-6-astra, gpt-6.1-sol, gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4 or manually configured model IDs",
+      "currently only supported on gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6-astra, gpt-6.1-sol, gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, gpt-5.5, gpt-5.4 or manually configured model IDs",
     );
     expect(result.args).toEqual([
       "exec",
@@ -286,5 +312,25 @@ describe("buildCodexExecArgs", () => {
     { ignoreUserConfig: true, configProfile: "builder" },
   ])("rejects conflicting structured configuration %#", (config) => {
     expect(() => buildCodexExecArgs(config)).toThrow(CodexAdapterArgumentConflictError);
+  });
+
+  // Fork: approvals and the sandbox stay on unless an agent opts out with the structured field.
+  it.each([null, "existing-session"])("never bypasses approvals or the sandbox by default (%s)", (resumeSessionId) => {
+    expect(resolveCodexLocalCliPolicy({}).bypass).toBe(false);
+    const { args, bypassApprovalsAndSandbox } = buildCodexExecArgs({}, { resumeSessionId });
+    expect(bypassApprovalsAndSandbox).toBe(false);
+    expect(args).toEqual(["exec", "--json", ...(resumeSessionId ? ["resume", resumeSessionId] : []), "-"]);
+  });
+
+  it.each(["dangerouslyBypassApprovalsAndSandbox", "dangerouslyBypassSandbox"])("bypasses only on an explicit %s", (field) => {
+    expect(resolveCodexLocalCliPolicy({ [field]: true }).bypass).toBe(true);
+    const { args } = buildCodexExecArgs({ [field]: true });
+    expect(args).toEqual(["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-"]);
+  });
+
+  it("puts a disabled execution-target network policy after the agent's own setting", () => {
+    const { args } = buildCodexExecArgs({ sandboxMode: "workspace-write", networkAccess: true }, { networkAccess: false });
+    expect(args).toContain("sandbox_workspace_write.network_access=true");
+    expect(args.slice(-3)).toEqual(["-c", "sandbox_workspace_write.network_access=false", "-"]);
   });
 });

@@ -47,7 +47,8 @@ async function seed(options?: { updatedAtExact?: string }) {
     status: "active", membershipRole: "operator" });
   const secret = await secretService(db).create(companyId, { name: "Synthetic OAuth client", provider: "local_encrypted",
     value: "synthetic-client-secret" }, { userId: actor.actorId });
-  const service = toolAccessService(db);
+  // Upstream guards provider calls on its own sockets; this is its injection seam for tests.
+  const service = toolAccessService(db, { remoteHttpRequest: (url, init) => fetch(url, init) });
   const { connectionId } = await service.connectGalleryApp(companyId, { galleryKey: "github", methodKey: "rest-oauth",
     credentialValues: { "credentials.clientId": "synthetic-public-client" },
     credentialSecretRefs: [{ secretId: secret.id, configPath: "oauth.client_secret", versionSelector: "latest", required: true }],

@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import test from "node:test";
+import YAML from "yaml";
+
+const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+
+test("downloaded runtime inputs keep the image checkout clean", () => {
+  const paths = [
+    "docker/remote-runtimes/darwin-arm64.json",
+    "docker/remote-runtimes/darwin-arm64.tar.gz",
+    "docker/remote-runtimes/linux-arm64.json",
+    "docker/remote-runtimes/linux-arm64.tar.gz",
+    "docker/remote-runtimes/linux-x64.json",
+    "docker/remote-runtimes/linux-x64.tar.gz",
+  ];
+  const ignored = execFileSync("git", ["check-ignore", "--no-index", ...paths], { cwd: new URL("..", import.meta.url), encoding: "utf8" });
+  assert.deepEqual(ignored.trim().split("\n"), paths);
+});
+
+for (const [path, job, buildStep] of [[".github/workflows/docker-merge-group.yml", "build", "Build image archive"]]) {
+  test(`${path} includes the native runtime in the source image and merge-queue image`, () => {
+    const workflow = YAML.parse(read(path));
+    assert.equal(workflow.jobs.macos_runner_runtime.uses, "./.github/workflows/macos-runner-runtime.yml");
+    const build = workflow.jobs[job];
+    assert.ok([build.needs].flat().includes("macos_runner_runtime"));
+    const download = build.steps.find(step => step.name === "Download the native macOS SSH runtime");
+    assert.equal(download.with.name, "${{ needs.macos_runner_runtime.outputs.artifact_name }}");
+    assert.equal(download.with.path, "docker/remote-runtimes/");
+    assert.equal(download.with["run-id"], "${{ needs.macos_runner_runtime.outputs.run_id || github.run_id }}");
+    assert.equal(download.with["github-token"], "${{ needs.macos_runner_runtime.outputs.run_id != '' && github.token || '' }}");
+    assert.equal(build.permissions.actions, "read");
+
+    const buildxIndex = build.steps.findIndex(step => step.name === "Set up Docker Buildx");
+    const cacheIndex = build.steps.findIndex(step => step.name === "Cache the cross-arch Linux SSH runtime");
+    const crossIndex = build.steps.findIndex(step => step.name === "Package the cross-arch Linux SSH runtime");
+    const verifyCacheIndex = build.steps.findIndex(step => step.name === "Verify cached cross-arch Linux SSH runtime");
+    const imageIndex = build.steps.findIndex(step => step.name === buildStep);
+    assert.ok(
+      buildxIndex >= 0 &&
+      cacheIndex > buildxIndex &&
+      crossIndex > cacheIndex &&
+      verifyCacheIndex > crossIndex &&
+      verifyCacheIndex < imageIndex,
+    );
+
+    const cacheStep = build.steps[cacheIndex];
+    assert.equal(cacheStep.id, "cross-linux-cache");
+    assert.match(cacheStep.uses, /^actions\/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9/);
+    assert.match(cacheStep.if, /needs\.runner_image\.outputs\.mode == 'published'/);
+    assert.equal(
+      cacheStep.with.key,
+      "cross-linux-ssh-v1-${{ matrix.arch }}-${{ needs.runner_image.outputs.inputs_digest }}-${{ needs.macos_runner_runtime.outputs.inputs_digest }}",
+    );
+    assert.match(cacheStep.with.path, /docker\/remote-runtimes\/linux-\*\.json/);
+    assert.match(cacheStep.with.path, /docker\/remote-runtimes\/linux-\*\.tar\.gz/);
+
+    const cross = build.steps[crossIndex];
+    assert.match(cross.if, /needs\.runner_image\.outputs\.mode == 'published'/);
+    assert.match(cross.if, /steps\.cross-linux-cache\.outputs\.cache-hit != 'true'/);
+    assert.equal(cross.env.ARCH, "${{ matrix.arch }}");
+    assert.equal(cross.env.RUNNER_BUILD_CONTEXTS, "${{ needs.runner_image.outputs.build_contexts }}");
+    assert.equal(cross.env.RUNNER_INPUTS_DIGEST, "${{ needs.runner_image.outputs.inputs_digest }}");
+    assert.equal(cross.env.RUNTIME_INPUTS_DIGEST, "${{ needs.macos_runner_runtime.outputs.inputs_digest }}");
+    assert.equal(
+      cross.run,
+      'node scripts/macos-runner-runtime.mjs package-cross-linux "$ARCH" "$RUNNER_BUILD_CONTEXTS" "$RUNNER_INPUTS_DIGEST" "$RUNTIME_INPUTS_DIGEST" docker/remote-runtimes',
+    );
+
+    const verifyCached = build.steps[verifyCacheIndex];
+    assert.match(verifyCached.if, /steps\.cross-linux-cache\.outputs\.cache-hit == 'true'/);
+    assert.equal(verifyCached.env.ARCH, "${{ matrix.arch }}");
+    assert.match(verifyCached.run, /test -s "docker\/remote-runtimes\/\$\{target\}\.json"/);
+    assert.match(verifyCached.run, /test -s "docker\/remote-runtimes\/\$\{target\}\.tar\.gz"/);
+  });
+}
+
+test("Core installs the additional Mac runtime without replacing the Linux pack contract", () => {
+  const docker = read("Dockerfile");
+  assert.match(docker, /COPY --exclude=docker\/remote-runtimes \. \./);
+  assert.match(docker, /macos-runner-runtime\.mjs install .* "\$\{PAPERCLIP_BUILD_COMMIT\}"/);
+  assert.match(docker, /ENV PAPERCLIP_RUNNER_REMOTE_PROVIDER_PACK_PATH=\/opt\/paperclip-runner\/provider-pack/);
+});

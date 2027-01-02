@@ -31,9 +31,10 @@ export function buildNewAgentHirePayload(input: {
     return {
       name: name.trim(), role: effectiveRole, ...(title?.trim() ? { title: title.trim() } : {}),
       ...(reportsTo ? { reportsTo } : {}), ...(idempotencyKey ? { idempotencyKey } : {}),
-      pausedSetup: true, adapterType: "process", adapterConfig: {}, defaultEnvironmentId: null,
+      pausedSetup: true, adapterType: "process", adapterConfig: {} as Record<string, unknown>, defaultEnvironmentId: null,
       runtimeConfig: { heartbeat: { enabled: false, intervalSec: 0, wakeOnDemand: false, wakeOnAssignment: false, wakeOnOnDemand: false, wakeOnAutomation: false, maxConcurrentRuns: 1 } },
       permissions: { canCreateAgents: false, canCreateSkills: false, canAssignTasks: false }, budgetMonthlyCents: 0,
+      runner: undefined as CreateConfigValues["runner"] | undefined,
     };
   }
   return {
@@ -44,13 +45,12 @@ export function buildNewAgentHirePayload(input: {
     ...(reportsTo ? { reportsTo } : {}),
     ...(selectedSkillKeys.length > 0 ? { desiredSkills: selectedSkillKeys } : {}),
     adapterType: configValues.adapterType,
+    ...(configValues.runner ? { runner: configValues.runner } : {}),
     defaultEnvironmentId: configValues.defaultEnvironmentId ?? null,
     adapterConfig,
     runtimeConfig: buildNewAgentRuntimeConfig({
       heartbeatEnabled: configValues.heartbeatEnabled,
       intervalSec: configValues.intervalSec,
-      cheapModel: configValues.cheapModel,
-      cheapModelEnabled: configValues.cheapModelEnabled,
     }),
     budgetMonthlyCents: 0,
     ...(permissions ? { permissions } : {}),
@@ -70,7 +70,6 @@ export function buildNewAgentHirePayload(input: {
 /** A 4xx means the server rejected this exact request, so the form unlocks and the next submit gets a new idempotency key. */
 export function shouldUnlockHireSubmission(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
-  // 409 can mean the same idempotency key is still in flight
-  // (server/src/services/agent-hire-idempotency.ts); keep the lock so a fresh key cannot duplicate the hire.
+  // 409 can mean the same idempotency key is still in flight; keep the lock so a fresh key cannot duplicate the hire.
   return typeof status === "number" && status >= 400 && status < 500 && status !== 409;
 }

@@ -1,8 +1,8 @@
+import { uiRefresh, uiStyle } from "@/lib/ui-refresh";
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { cva, type VariantProps } from "class-variance-authority";
 import { ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
-import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { queryKeys } from "@/lib/queryKeys";
 import { toolsApi } from "@/api/tools";
@@ -29,12 +29,12 @@ const enforcementBanner = cva(
       variant: {
         default: "border-border bg-muted/40 text-muted-foreground",
         "denied-detected":
-          "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200",
+          uiStyle("border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200", "border-warning/30 bg-warning-surface text-warning"),
         info: "border-border bg-muted/40 text-muted-foreground",
         warning:
-          "border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200",
+          uiStyle("border-amber-500/40 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200", "border-warning/30 bg-warning-surface text-warning"),
         error:
-          "border-destructive/40 bg-destructive/5 text-destructive dark:text-destructive",
+          uiStyle("border-destructive/40 bg-destructive/5 text-destructive dark:text-destructive", "border-destructive/30 bg-danger-surface text-destructive"),
       },
     },
     defaultVariants: { variant: "default" },
@@ -85,16 +85,16 @@ function PresentationalBanner({
   const Icon = icon ?? (tone === "info" ? ShieldCheck : ShieldAlert);
   const iconTone =
     tone === "info"
-      ? "text-emerald-600 dark:text-emerald-400"
+      ? uiStyle("text-emerald-600 dark:text-emerald-400", "text-success")
       : tone === "warning"
-        ? "text-amber-600 dark:text-amber-400"
+        ? uiStyle("text-amber-600 dark:text-amber-400", "text-warning")
         : "text-destructive";
   return (
     <div className={cn(enforcementBanner({ variant: tone }), className)} role="status">
       <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", iconTone)} />
       <div className="min-w-0 flex-1 space-y-0.5">
         {title ? <p className="font-medium">{title}</p> : null}
-        {body ? <p className="opacity-90">{body}</p> : null}
+        {body ? <p className={uiRefresh ? undefined : "opacity-90"}>{body}</p> : null}
       </div>
       {action ? <div className="shrink-0">{action}</div> : null}
     </div>
@@ -147,14 +147,14 @@ export function EnforcementBanner(props: EnforcementBannerProps) {
       {variant === "denied-detected" ? (
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
       ) : (
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <ShieldCheck className={uiStyle("mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400", "mt-0.5 h-4 w-4 shrink-0 text-success")} />
       )}
       <div className="min-w-0 flex-1">
         {variant === "denied-detected" ? (
           <p>
             <span className="font-medium">{computedCount}</span> governed tool call
             {computedCount === 1 ? " was" : "s were"} denied or failed in the last hour. Access is enforced
-            server-side by the tool gateway — review what was blocked and why in the audit log.
+            server-side by the tool gateway — open the affected connector to review what was blocked and why.
           </p>
         ) : (
           <p>
@@ -164,12 +164,6 @@ export function EnforcementBanner(props: EnforcementBannerProps) {
           </p>
         )}
       </div>
-      <Link
-        to="/apps/advanced/audit"
-        className="shrink-0 text-xs font-medium text-primary hover:underline"
-      >
-        View audit →
-      </Link>
     </div>
   );
 }

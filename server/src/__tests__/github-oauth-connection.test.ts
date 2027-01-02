@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import express from "express";
 import request from "supertest";
-import { and, eq, sql } from "drizzle-orm";
+import {and, eq, sql, ne } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   agents, agentWakeupRequests, companies, companyMemberships, companySecrets, companySecretVersions,
@@ -83,10 +83,10 @@ async function seed(): Promise<Fixture> {
     issuePrefix: `GO${randomUUID().slice(0, 6).toUpperCase()}` }).returning();
   const actor: Actor = { actorType: "user", actorId: `synthetic-user-${randomUUID()}`, sessionId: `synthetic-session-${randomUUID()}` };
   await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: actor.actorId,
-    status: "active", membershipRole: "operator" });
+    status: "active", membershipRole: "owner" });
   const secret = await secretService(db).create(company.id, { name: "Synthetic OAuth client secret",
     provider: "local_encrypted", value: "synthetic-client-secret" }, { userId: actor.actorId });
-  return { companyId: company.id, secretId: secret.id, actor, service: toolAccessService(db) };
+  return { companyId: company.id, secretId: secret.id, actor, service: toolAccessService(db, { remoteHttpRequest: (url, init) => fetch(url, init) }) };
 }
 function connectInput(fixture: Fixture) {
   return { galleryKey: "github", methodKey: "rest-oauth", name: "Synthetic GitHub OAuth",
@@ -129,7 +129,7 @@ async function existingVersions(connection: Connection) {
 }
 async function expectNoAgentEffects(companyId: string, expectedRunIds: string[] = []) {
   const rows = await Promise.all([
-    db.select().from(connectionGrants).where(eq(connectionGrants.companyId, companyId)),
+    db.select().from(connectionGrants).where(and(eq(connectionGrants.companyId, companyId), ne(connectionGrants.kind, "organization"))),
     db.select().from(toolConnectionInstalls).where(eq(toolConnectionInstalls.companyId, companyId)),
     db.select().from(toolProfileBindings).where(eq(toolProfileBindings.companyId, companyId)),
     db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, companyId)),
@@ -156,12 +156,12 @@ async function waitForHold(entered: Promise<void>, observed: Promise<unknown>) {
 function routeActor(fixture: Fixture, overrides: Partial<Express.Request["actor"]> = {}): Express.Request["actor"] {
   return { type: "board", userId: fixture.actor.actorId, sessionId: fixture.actor.sessionId, userName: "Synthetic operator",
     userEmail: null, isInstanceAdmin: false, source: "session", companyIds: [fixture.companyId],
-    memberships: [{ companyId: fixture.companyId, membershipRole: "operator", status: "active" }], ...overrides } as Express.Request["actor"];
+    memberships: [{ companyId: fixture.companyId, membershipRole: "owner", status: "active" }], ...overrides } as Express.Request["actor"];
 }
 function routeApp(actor: Express.Request["actor"]) {
   const app = express(); app.use(express.json());
   app.use((req, _res, next) => { req.actor = actor; next(); });
-  app.use("/api", toolAccessRoutes(db)); app.use(errorHandler);
+  app.use("/api", toolAccessRoutes(db, { remoteHttpRequest: (url, init) => fetch(url, init) })); app.use(errorHandler);
   return app;
 }
 async function reviewedWrite(connection: Connection) {
@@ -349,7 +349,7 @@ describe("native GitHub OAuth service and routes (mandatory private PostgreSQL)"
       resetTransport(); const fixture = await seed();
       const connected = await fixture.service.connectGalleryApp(fixture.companyId, { ...connectInput(fixture),
         configValues: { expectedGitHubLogin: USER.login, githubPrivateRepoAccess: optIn } }, fixture.actor);
-      expect(connected.connection.config.githubPrivateRepoAccess).toBe(false);
+      expect(connected.connection.config?.githubPrivateRepoAccess).toBe(false);
       const begun = await begin(fixture, connected.connectionId);
       expect(new URL(begun.started.authorizationUrl).searchParams.get("scope")).toBe("read:project public_repo");
     }
@@ -463,7 +463,7 @@ describe("native GitHub OAuth service and routes (mandatory private PostgreSQL)"
       const fixture = await seed();
       const app = express(); app.use(express.json()); app.use(createHttpLogger(sink));
       app.use((req, _res, next) => { req.actor = routeActor(fixture); next(); });
-      app.use("/api", toolAccessRoutes(db)); app.use(errorHandler);
+      app.use("/api", toolAccessRoutes(db, { remoteHttpRequest: (url, init) => fetch(url, init) })); app.use(errorHandler);
       const connected = await request(app).post(`/api/companies/${fixture.companyId}/tools/apps/connect`).send(connectInput(fixture)).expect(201);
       const consent = new URL(connected.body.auth.startUrl);
       await request(app).get("/api/tools/oauth/callback").set("Accept", "application/json")

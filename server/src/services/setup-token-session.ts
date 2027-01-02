@@ -1,3 +1,6 @@
+import { writeLoginCleanup } from "./login-cleanup-notifications.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
+import type { ConnectionManagementContext } from "./connection-management.js";
 // The Claude setup-token login session service. It owns a company-scoped,
 // owner-bound login session that holds one live setup-token process and one
 // sandbox lease for the whole login. The login is a two-way round-trip: the
@@ -34,8 +37,10 @@
 import { randomBytes } from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { environmentService } from "./environments.js";
 import { adapterAuthSessions } from "@paperclipai/db";
-import type { AgentAdapterType } from "@paperclipai/shared";
+import { aiProviderForAdapterType, type AgentAdapterType } from "@paperclipai/shared";
+import { classifyServerConnectionError, emitConnectionError } from "./connector-telemetry.js";
 
 // The setup-token login flow supports only the `claude_local` adapter. The
 // unified `adapter_auth_sessions` table also holds the Codex device-login rows,
@@ -73,6 +78,9 @@ export type SetupTokenSessionState =
   | "timed_out"
   | "cancelled";
 
+/** Only these states occupy the active login slot. A stored claim no longer needs sign-in. */
+export const SETUP_TOKEN_ACTIVE_STATES: readonly SetupTokenSessionState[] = ["starting", "awaiting_code", "submitting"];
+
 /** The four terminal states. Cleanup runs once when a session reaches one. */
 export const SETUP_TOKEN_TERMINAL_STATES: readonly SetupTokenSessionState[] = [
   "completed",
@@ -86,6 +94,18 @@ export function isTerminalSessionState(state: SetupTokenSessionState): boolean {
 }
 
 /**
+ * The cancellable pre-promotion states. A durable-only cancel (no live
+ * in-memory session) may transition a row only from one of these. `submitting`
+ * is the credential-write phase — the setup-token analogue of the device-login
+ * `promoting` claim — so it is excluded: a durable cancel never interrupts a
+ * write in progress. `stored` and every terminal state are excluded too.
+ */
+export const SETUP_TOKEN_CANCELLABLE_STATES: readonly SetupTokenSessionState[] = [
+  "starting",
+  "awaiting_code",
+];
+
+/**
  * The immutable owner scope of a session. The service builds the scope once at
  * start and never changes it. The session identity is the company, the owner,
  * and the adapter. Every operation verifies these three fields against the
@@ -97,6 +117,9 @@ export function isTerminalSessionState(state: SetupTokenSessionState): boolean {
  * per environment.
  */
 export interface SetupTokenSessionScope {
+  agentId?: string;
+  managementContext?: ConnectionManagementContext;
+  aiConnection?: import("@paperclipai/shared").AiConnectionLoginIntent;
   companyId: string;
   ownerUserId: string;
   // The adapter of the login. It is part of the session identity.
@@ -206,6 +229,7 @@ export interface SetupTokenLeaseManager {
  * column on the row.
  */
 export interface SetupTokenCleanupRecord {
+  aiConnection?: import("@paperclipai/shared").AiConnectionLoginIntent;
   sessionId: string;
   companyId: string;
   ownerUserId: string;
@@ -237,6 +261,7 @@ export interface SetupTokenCleanupIdentity {
  * already consumed. The store persists no secret.
  */
 export interface SetupTokenCleanupStore {
+  getLoginAgentId?(leaseId: string, companyId: string): Promise<string | undefined>;
   record(record: SetupTokenCleanupRecord): Promise<void>;
   /**
    * Marks the state only when the full owner scope and the session id match. The
@@ -264,14 +289,53 @@ export interface SetupTokenCleanupStore {
    * step. The agent-service transaction calls this method.
    */
   consumeStoredClaim(identity: SetupTokenCleanupIdentity): Promise<SetupTokenCleanupRecord | null>;
+  /**
+   * Cancels the exact durable row with one conditional write. The predicate
+   * matches the full owner scope, the session id, and one of
+   * `cancellableStates`. It returns the updated record only on a successful
+   * transition. It returns null for a missing row, a foreign-scope row, and a
+   * row outside the cancellable states — a caller cannot tell these apart.
+   */
+  cancelDurable(
+    identity: SetupTokenCleanupIdentity,
+    cancellableStates: readonly SetupTokenSessionState[],
+  ): Promise<SetupTokenCleanupRecord | null>;
+  /**
+   * Returns the caller's active durable row for a scope, with no session id. A
+   * restarted server process holds no in-memory session, so this is the
+   * fallback source of truth for session discovery: the row survives the
+   * restart even though the live process and the in-memory session do not. It
+   * returns a row only when the company, the owner, and the adapter match, the
+   * login is in progress, and its deadline has not passed. Stored claims
+   * remain available to the caller that completed sign-in.
+   */
+  findActiveDurable(
+    key: Pick<SetupTokenCleanupIdentity, "companyId" | "ownerUserId" | "adapterType">,
+    now: number,
+  ): Promise<SetupTokenCleanupRecord | null>;
 }
 
 /** The counts one reaper sweep produced over the durable cleanup store. */
 export interface SetupTokenReapResult {
-  /** The reapable records whose lease released and whose row cleared. */
+  /** The reapable records cleared after releasing any lease they held. */
   released: number;
-  /** The reapable records whose lease release failed. The row stays for a retry. */
+  /** The reapable records whose cleanup failed. The row stays for a retry. */
   failed: number;
+}
+
+function releaseFailureLink(error: unknown): string {
+  const name = error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name) ? error.name : "unknown error";
+  const code = error && typeof error === "object" && "code" in error ? (error as { code?: unknown }).code : undefined;
+  return typeof code === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? `${name} (${code})` : name;
+}
+
+function releaseFailureCause(error: unknown): string {
+  const links: string[] = [];
+  for (let current = error, depth = 0; current !== undefined && current !== null && depth < 4; depth++) {
+    links.push(releaseFailureLink(current));
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return links.join(" > ");
 }
 
 /**
@@ -296,7 +360,9 @@ export async function reapSetupTokenLeases(
   let failed = 0;
   for (const record of records) {
     try {
-      await deps.leases.releaseById(record.leaseId);
+      if (record.leaseId) {
+        await deps.leases.releaseById(record.leaseId);
+      }
       await deps.store.remove({
         sessionId: record.sessionId,
         companyId: record.companyId,
@@ -304,9 +370,9 @@ export async function reapSetupTokenLeases(
         adapterType: record.adapterType,
       });
       released += 1;
-    } catch {
+    } catch (error) {
       failed += 1;
-      log("[paperclip] Setup-token reaper: a lease release failed; it stays retryable.");
+      log(`[paperclip] Setup-token reaper: a cleanup failed; it stays retryable. Cause: ${releaseFailureCause(error)}.`);
     }
   }
   return { released, failed };
@@ -330,7 +396,7 @@ export const DEFAULT_SETUP_TOKEN_SESSION_CAPS: SetupTokenSessionCaps = {
 };
 
 /** The default host timeout for one login session. */
-export const DEFAULT_SETUP_TOKEN_SESSION_TTL_MS = 5 * 60_000;
+export const DEFAULT_SETUP_TOKEN_SESSION_TTL_MS = 15 * 60_000;
 
 /**
  * The default retention window for a completed token. The service releases the
@@ -647,6 +713,8 @@ export interface SetupTokenPromptView {
  * response returns the login URL through the confidential transport guard.
  */
 export interface SetupTokenSessionDescriptor {
+  agentId?: string;
+  aiConnection?: import("@paperclipai/shared").AiConnectionLoginIntent;
   sessionId: string;
   state: SetupTokenSessionState;
   environmentId: string;
@@ -845,6 +913,18 @@ export class SetupTokenSessionService {
   async start(scope: SetupTokenSessionScope): Promise<{ sessionId: string; state: SetupTokenSessionState }> {
     const rate = this.rateLimiter.consume(`${scope.companyId}:${scope.ownerUserId}`);
     if (!rate.allowed) {
+      emitConnectionError({
+        companyId: scope.companyId,
+        userId: scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(scope.adapterType),
+        adapterType: scope.adapterType,
+        authMethod: "setup_token",
+        stage: "start",
+        flow: "api",
+        errorCode: "rate_limited",
+        httpStatus: 429,
+      });
       throw new SetupTokenSessionError(429, SETUP_TOKEN_RATE_LIMITED);
     }
     // Reserve the capacity synchronously before the first `await`. This closes
@@ -852,7 +932,23 @@ export class SetupTokenSessionService {
     // and the factory creation all run after the reservation, so two concurrent
     // starts for one owner cannot both pass the cap. The service releases the
     // reservation on every early failure below and on the terminal cleanup.
-    const reservation = this.reserveCapacity(scope);
+    let reservation: CapReservation;
+    try {
+      reservation = this.reserveCapacity(scope);
+    } catch (error) {
+      emitConnectionError({
+        companyId: scope.companyId,
+        userId: scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(scope.adapterType),
+        adapterType: scope.adapterType,
+        authMethod: "setup_token",
+        stage: "start",
+        flow: "api",
+        ...classifyServerConnectionError(error, "capacity_exceeded"),
+      });
+      throw error;
+    }
 
     const sessionId = this.generateSessionId();
     const deadline = this.now() + this.ttlMs;
@@ -864,11 +960,23 @@ export class SetupTokenSessionService {
       // The lease acquire failed before any durable state exists. Roll back the
       // reservation and rethrow the original error.
       this.releaseReservation(reservation);
+      emitConnectionError({
+        companyId: scope.companyId,
+        userId: scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(scope.adapterType),
+        adapterType: scope.adapterType,
+        authMethod: "setup_token",
+        stage: "start",
+        flow: "api",
+        ...classifyServerConnectionError(error, "lease_acquire_failed"),
+      });
       throw error;
     }
 
     try {
       await this.store.record({
+        aiConnection: scope.aiConnection,
         sessionId,
         companyId: scope.companyId,
         ownerUserId: scope.ownerUserId,
@@ -884,6 +992,17 @@ export class SetupTokenSessionService {
       // Release the lease at once, roll back the reservation, and rethrow.
       await this.releaseLeaseSafely(lease);
       this.releaseReservation(reservation);
+      emitConnectionError({
+        companyId: scope.companyId,
+        userId: scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(scope.adapterType),
+        adapterType: scope.adapterType,
+        authMethod: "setup_token",
+        stage: "start",
+        flow: "api",
+        ...classifyServerConnectionError(error, "session_record_failed"),
+      });
       throw error;
     }
 
@@ -929,6 +1048,18 @@ export class SetupTokenSessionService {
         })
         .catch(() => {});
       this.releaseReservation(reservation);
+      emitConnectionError({
+        companyId: scope.companyId,
+        userId: scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(scope.adapterType),
+        adapterType: scope.adapterType,
+        authMethod: "setup_token",
+        stage: "start",
+        flow: "api",
+        errorCode: "setup_token_start_failed",
+        httpStatus: 503,
+      });
       throw new SetupTokenSessionError(503, SETUP_TOKEN_START_FAILED);
     }
 
@@ -1006,7 +1137,7 @@ export class SetupTokenSessionService {
         // rejects and rolls back both.
         await this.completeCredential({ scope: session.scope, sessionId: session.id, token });
       } catch {
-        await this.terminateLocked(session, "failed");
+        await this.terminateLocked(session, "failed", "storage_failed", "finalize");
         throw new SetupTokenSessionError(500, SETUP_TOKEN_STORAGE_FAILED);
       }
       // The transaction committed while the service held the lock, so a cancel or
@@ -1079,8 +1210,10 @@ export class SetupTokenSessionService {
       sessionId: session.id,
       state: session.state,
       environmentId: session.scope.environmentId,
+      ...(session.scope.agentId ? { agentId: session.scope.agentId } : {}),
       deadline: session.deadline,
       loginUrl: session.loginUrl,
+      ...(session.scope.aiConnection ? { aiConnection: session.scope.aiConnection } : {}),
     };
   }
 
@@ -1103,6 +1236,18 @@ export class SetupTokenSessionService {
   submitCode(sessionId: string, scope: SetupTokenSessionScope, code: string): { state: SetupTokenSessionState } {
     const session = this.resolveOwned(sessionId, scope);
     if (session.state !== "awaiting_code") {
+      emitConnectionError({
+        companyId: scope.companyId,
+        userId: scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(scope.adapterType),
+        adapterType: scope.adapterType,
+        authMethod: "setup_token",
+        stage: "callback",
+        flow: "api",
+        errorCode: "submit_conflict",
+        httpStatus: 409,
+      });
       throw new SetupTokenSessionError(409, SETUP_TOKEN_SUBMIT_CONFLICT);
     }
     session.state = "submitting";
@@ -1122,6 +1267,81 @@ export class SetupTokenSessionService {
     }
     await this.terminate(session, "cancelled");
     return { state: session.state };
+  }
+
+  /**
+   * Finds the caller's active session for a scope, with no session id. The
+   * browser rediscovers its own session after a reload with no local state. It
+   * matches the company, the owner, and the adapter, and it returns only a
+   * login still in progress, so a caller with no active login and a caller with a
+   * foreign scope both find nothing.
+   *
+   * It checks the in-memory session first. A server restart drops every
+   * in-memory session, so it then falls back to the durable active row. The
+   * durable-only descriptor carries no login URL, because the full URL lives
+   * only in memory (SR-5). This fallback keeps the caller's start route from
+   * retrying a start that the durable active-row uniqueness constraint would
+   * reject.
+   */
+  async findActiveByScope(
+    key: Pick<SetupTokenSessionScope, "companyId" | "ownerUserId" | "adapterType">,
+  ): Promise<SetupTokenSessionDescriptor | null> {
+    for (const session of this.sessions.values()) {
+      if (!SETUP_TOKEN_ACTIVE_STATES.includes(session.state)) continue;
+      if (
+        session.scope.companyId === key.companyId &&
+        session.scope.ownerUserId === key.ownerUserId &&
+        session.scope.adapterType === key.adapterType
+      ) {
+        return this.describeOwned(session.id, session.scope);
+      }
+    }
+    const durable = await this.store.findActiveDurable(key, this.now());
+    if (!durable) return null;
+    const agentId = await this.store.getLoginAgentId?.(durable.leaseId, key.companyId);
+    return {
+      ...(agentId ? { agentId } : {}),
+      sessionId: durable.sessionId,
+      ...(durable.aiConnection ? { aiConnection: durable.aiConnection } : {}),
+      state: durable.state,
+      environmentId: durable.environmentId,
+      deadline: durable.deadline,
+      loginUrl: null,
+    };
+  }
+
+  /**
+   * Cancels a session by its full scope, with a durable fallback when no live
+   * session exists. It first tries the live in-memory session that matches the
+   * scope and the session id, and cancels it the normal way. When no live
+   * session matches — for example, a restart dropped the in-memory session —
+   * it falls back to a durable-only cancel: a conditional transition of the
+   * exact row from a cancellable pre-promotion state to `cancelled`. This
+   * releases the company slot even though this process holds no live process
+   * to stop, so it aborts no local process. It throws the fixed not-found
+   * error for a missing row, a foreign owner, a foreign company, a foreign
+   * adapter, and a row outside the cancellable states — the caller cannot tell
+   * these apart.
+   */
+  async cancelByScope(
+    sessionId: string,
+    key: Pick<SetupTokenSessionScope, "companyId" | "ownerUserId" | "adapterType">,
+  ): Promise<{ state: SetupTokenSessionState }> {
+    const session = this.sessions.get(sessionId);
+    if (
+      session &&
+      session.scope.companyId === key.companyId &&
+      session.scope.ownerUserId === key.ownerUserId &&
+      session.scope.adapterType === key.adapterType
+    ) {
+      return this.cancel(sessionId, session.scope);
+    }
+    const identity: SetupTokenCleanupIdentity = { sessionId, ...key };
+    const cancelled = await this.store.cancelDurable(identity, SETUP_TOKEN_CANCELLABLE_STATES);
+    if (!cancelled) {
+      throw new SetupTokenSessionError(404, SETUP_TOKEN_SESSION_NOT_FOUND);
+    }
+    return { state: "cancelled" };
   }
 
   /**
@@ -1186,11 +1406,29 @@ export class SetupTokenSessionService {
    * terminal API report the completed state after a successful write, rather than
    * erase it.
    */
-  private async terminateLocked(session: StoredSession, state: SetupTokenSessionState): Promise<void> {
+  private async terminateLocked(
+    session: StoredSession,
+    state: SetupTokenSessionState,
+    errorCodeOverride?: string,
+    stageOverride?: "start" | "callback" | "finalize",
+  ): Promise<void> {
     if (isTerminalSessionState(session.state)) return;
     const resolved: SetupTokenSessionState = session.secretStored ? "completed" : state;
     session.state = resolved;
     session.abort.abort();
+    if (resolved === "failed" || resolved === "timed_out") {
+      emitConnectionError({
+        companyId: session.scope.companyId,
+        userId: session.scope.ownerUserId,
+        connectorKind: "ai_model",
+        connectorKey: aiProviderForAdapterType(session.scope.adapterType),
+        adapterType: session.scope.adapterType,
+        authMethod: "setup_token",
+        stage: stageOverride ?? (session.loginUrl ? "callback" : "start"),
+        flow: "api",
+        errorCode: errorCodeOverride ?? (resolved === "timed_out" ? "timeout" : "setup_token_failed"),
+      });
+    }
     try {
       session.process.stop();
     } catch {
@@ -1343,6 +1581,7 @@ type AdapterAuthSessionRow = typeof adapterAuthSessions.$inferSelect;
 function toCleanupRecord(row: AdapterAuthSessionRow): SetupTokenCleanupRecord {
   return {
     sessionId: row.publicSessionId,
+    ...(row.aiConnection ? { aiConnection: row.aiConnection } : {}),
     companyId: row.companyId,
     ownerUserId: row.startedByUserId,
     adapterType: row.adapterType,
@@ -1399,7 +1638,7 @@ export async function transitionSetupTokenSessionToStored(
   executor: Db,
   identity: SetupTokenCleanupIdentity,
 ): Promise<boolean> {
-  const changed = await executor
+  const changed = await writeLoginCleanup(executor, DELIVERY_QUEUES.setupTokenCleanup, tx => tx
     .update(adapterAuthSessions)
     .set({ status: "stored", updatedAt: sql`clock_timestamp()` })
     .where(
@@ -1410,7 +1649,7 @@ export async function transitionSetupTokenSessionToStored(
         isNull(adapterAuthSessions.boundAt),
       ),
     )
-    .returning();
+    .returning());
   return changed.length === 1;
 }
 
@@ -1426,11 +1665,16 @@ export function createDbSetupTokenCleanupStore(db: Db): SetupTokenCleanupStore {
   const scopeMatch = setupTokenScopeMatch;
 
   return {
+    async getLoginAgentId(leaseId, companyId) {
+      const lease = await environmentService(db).getLeaseById(leaseId);
+      return lease?.companyId === companyId && lease.metadata?.purpose === "login" ? (typeof lease.metadata.agentId === "string" ? lease.metadata.agentId : undefined) : undefined;
+    },
     async record(record): Promise<void> {
       // The database generates `id`. The store fills `public_session_id` with the
       // service session id, which the service builds from a CSPRNG at start.
-      await db.insert(adapterAuthSessions).values({
+      await writeLoginCleanup(db, DELIVERY_QUEUES.setupTokenCleanup, tx => tx.insert(adapterAuthSessions).values({
         companyId: record.companyId,
+        aiConnection: record.aiConnection,
         environmentId: record.environmentId,
         adapterType: record.adapterType as AgentAdapterType,
         startedByUserId: record.ownerUserId,
@@ -1439,22 +1683,22 @@ export function createDbSetupTokenCleanupStore(db: Db): SetupTokenCleanupStore {
         status: record.state,
         expiresAt: new Date(record.deadline),
         boundAt: record.boundAt === null ? null : new Date(record.boundAt),
-      });
+      }));
     },
 
     async markState(identity, state): Promise<void> {
       // The compare-and-set predicate matches the company, the owner, and the
       // adapter, so a write never updates a row by the session id alone.
-      await db
+      await writeLoginCleanup(db, DELIVERY_QUEUES.setupTokenCleanup, tx => tx
         .update(adapterAuthSessions)
         .set({ status: state, updatedAt: sql`clock_timestamp()` })
-        .where(scopeMatch(identity));
+        .where(scopeMatch(identity)));
     },
 
     async remove(identity): Promise<void> {
       // The delete matches the company, the owner, and the adapter, so it never
       // removes a row by the session id alone.
-      await db.delete(adapterAuthSessions).where(scopeMatch(identity));
+      await writeLoginCleanup(db, DELIVERY_QUEUES.setupTokenCleanup, tx => tx.delete(adapterAuthSessions).where(scopeMatch(identity)));
     },
 
     async listReapable(now): Promise<SetupTokenCleanupRecord[]> {
@@ -1468,6 +1712,7 @@ export function createDbSetupTokenCleanupStore(db: Db): SetupTokenCleanupStore {
         .where(
           and(
             eq(adapterAuthSessions.adapterType, SETUP_TOKEN_ADAPTER_TYPE),
+            sql`${adapterAuthSessions.connectionMethod} is distinct from 'local_subscription'`,
             or(
               inArray(adapterAuthSessions.status, [...SETUP_TOKEN_TERMINAL_STATES]),
               lte(adapterAuthSessions.expiresAt, new Date(now)),
@@ -1485,7 +1730,7 @@ export function createDbSetupTokenCleanupStore(db: Db): SetupTokenCleanupStore {
       // database evaluates the current time after any row-lock wait. An expired
       // claim cannot pass the deadline condition. The write sets `bound_at` one
       // time and returns the row only on a valid consume.
-      const changed = await db
+      const changed = await writeLoginCleanup(db, DELIVERY_QUEUES.setupTokenCleanup, tx => tx
         .update(adapterAuthSessions)
         .set({ boundAt: sql`clock_timestamp()`, updatedAt: sql`clock_timestamp()` })
         .where(
@@ -1496,8 +1741,46 @@ export function createDbSetupTokenCleanupStore(db: Db): SetupTokenCleanupStore {
             isNull(adapterAuthSessions.boundAt),
           ),
         )
-        .returning();
+        .returning());
       const row = changed[0];
+      return row ? toCleanupRecord(row) : null;
+    },
+
+    async cancelDurable(identity, cancellableStates): Promise<SetupTokenCleanupRecord | null> {
+      // One conditional write. The predicate carries the company, the owner, the
+      // adapter, the session id, and one of `cancellableStates`. It never
+      // interrupts a `submitting` write, a `stored` claim, or a terminal row.
+      const changed = await writeLoginCleanup(db, DELIVERY_QUEUES.setupTokenCleanup, tx => tx
+        .update(adapterAuthSessions)
+        .set({
+          status: "cancelled",
+          finishedAt: sql`clock_timestamp()`,
+          updatedAt: sql`clock_timestamp()`,
+        })
+        .where(and(scopeMatch(identity), inArray(adapterAuthSessions.status, [...cancellableStates])))
+        .returning());
+      const row = changed[0];
+      return row ? toCleanupRecord(row) : null;
+    },
+
+    async findActiveDurable(key, now): Promise<SetupTokenCleanupRecord | null> {
+      // The active slot cap is one row per company, owner, and adapter, so at
+      // most one row can match. The scan filters by the setup-token adapter, so
+      // it never reads a Codex device-login row on the shared table.
+      const rows = await db
+        .select()
+        .from(adapterAuthSessions)
+        .where(
+          and(
+            eq(adapterAuthSessions.companyId, key.companyId),
+            eq(adapterAuthSessions.startedByUserId, key.ownerUserId),
+            eq(adapterAuthSessions.adapterType, key.adapterType as AgentAdapterType),
+            inArray(adapterAuthSessions.status, [...SETUP_TOKEN_ACTIVE_STATES]),
+            gt(adapterAuthSessions.expiresAt, new Date(now)),
+          ),
+        )
+        .limit(1);
+      const row = rows[0];
       return row ? toCleanupRecord(row) : null;
     },
   };

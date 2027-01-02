@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { reuseCanaryImage } from "./reuse-canary-image.mjs";
+
+const sha = "a".repeat(40);
+const digest = `sha256:${"b".repeat(64)}`;
+const verifiedSource = async source => ({ sha: source, runId: 1, attempt: 1, jobId: 2 });
+
+test("reuses only an exact-source, source-verified, master-signed multi-platform image by digest", async () => {
+  const calls = [];
+  const reused = await reuseCanaryImage(sha, {
+    resolve: async source => { assert.equal(source, sha); return digest; },
+    verifySource: async source => { assert.equal(source, sha); return verifiedSource(source); },
+    run: async (...args) => calls.push(args),
+  });
+  assert.equal(reused, true);
+  assert.deepEqual(calls, [
+    ["gh", ["attestation", "verify", `oci://ghcr.io/paperclipai/paperclip@${digest}`,
+      "--repo", "paperclipai/paperclip", "--bundle-from-oci",
+      "--signer-workflow", "paperclipai/paperclip/.github/workflows/docker.yml",
+      "--source-ref", "refs/heads/master", "--source-digest", sha,
+      "--signer-digest", sha, "--deny-self-hosted-runners"]],
+    ["docker", ["buildx", "imagetools", "create", "-t",
+      "ghcr.io/paperclipai/paperclip:sha-aaaaaaa", `ghcr.io/paperclipai/paperclip@${digest}`]],
+  ]);
+});
+
+test("a missing master image enables the fallback without checking source proof or retagging", async () => {
+  assert.equal(await reuseCanaryImage(sha, {
+    resolve: async () => null,
+    verifySource: () => assert.fail("A missing image does not reuse an early master publish"),
+    run: () => assert.fail("A missing image must not be promoted"),
+  }), false);
+});
+
+test("rejects an attested early-published master sha-<sha> image whose Cloud source verification is pending or failed", async () => {
+  await assert.rejects(reuseCanaryImage(sha, {
+    resolve: async () => digest,
+    verifySource: async () => undefined,
+    run: () => assert.fail("An unverified sha-<sha> image must never be promoted"),
+  }), /Cloud source verification has not passed/);
+
+  await assert.rejects(reuseCanaryImage(sha, {
+    resolve: async () => digest,
+    verifySource: async () => { throw new Error("Cloud source verification failed: General tests (failure)."); },
+    run: () => assert.fail("A failed-verification sha-<sha> image must never be promoted"),
+  }), /Cloud source verification failed/);
+});
+
+test("registry and provenance failures stop promotion rather than bypass verification", async () => {
+  await assert.rejects(reuseCanaryImage(sha, {
+    resolve: async () => { throw new Error("HTTP 403"); },
+    verifySource: verifiedSource,
+    run: () => assert.fail("A registry failure must not be promoted"),
+  }), /HTTP 403/);
+  let commands = 0;
+  await assert.rejects(reuseCanaryImage(sha, {
+    resolve: async () => digest,
+    verifySource: verifiedSource,
+    run: command => {
+      assert.equal(command, "gh");
+      commands++;
+      throw new Error("Untrusted source or signature");
+    },
+  }), /Untrusted source/);
+  assert.equal(commands, 1);
+});
+
+test("invalid source refs and digests cannot reach external commands", async () => {
+  for (const invalid of ["master", "a".repeat(7), "a".repeat(40) + "\n"]) {
+    await assert.rejects(reuseCanaryImage(invalid, {
+      resolve: () => assert.fail("Invalid source accepted"),
+    }));
+  }
+  await assert.rejects(reuseCanaryImage(sha, {
+    resolve: async () => "mutable:tag",
+    verifySource: () => assert.fail("Invalid digest accepted"),
+    run: () => assert.fail("Invalid digest accepted"),
+  }));
+});

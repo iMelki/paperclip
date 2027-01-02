@@ -1,7 +1,7 @@
 import { createDb, approvals } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { loadConfig } from "../config.js";
-import { redactHireApprovalPayloadForPersistence } from "../services/hire-approval-payload.js";
+import { redactHireApprovalPayloadForPersistence } from "../lib/hire-approval-payload.js";
 
 interface AuditOptions {
   apply: boolean;

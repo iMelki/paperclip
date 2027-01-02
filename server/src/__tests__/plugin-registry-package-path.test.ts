@@ -16,9 +16,13 @@ const original = {
 function makeRegistryFixture(found = true, manifestJson?: unknown) {
   const updates: Record<string, unknown>[] = [];
   const predicates: unknown[] = [];
-  const selected = vi.fn().mockResolvedValue(found ? [{ ...original, manifestJson }] : []);
+  const selected = vi.fn().mockResolvedValue(found ? [{ ...original, manifestJson: manifestJson ?? {} }] : []);
   const returning = vi.fn(async () => [{ ...original, ...updates.at(-1) }]);
-  const db = {
+  // Sync 2026-12-24: upstream wraps job/registry writes in db.transaction (work notifications);
+  // the fake runs the callback against itself.
+  const db: Record<string, unknown> = {
+    transaction: vi.fn(async (write: (tx: unknown) => Promise<unknown>) => write(db)),
+    execute: vi.fn(async () => undefined),
     select: vi.fn(() => ({ from: () => ({ where: selected }) })),
     update: vi.fn(() => ({
       set: (values: Record<string, unknown>) => {

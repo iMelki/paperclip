@@ -53,11 +53,11 @@ export function GitHubIssueProjectCards({ read }: { read: GitHubMirrorRead }) {
               <p className="text-muted-foreground">{membershipLabel[project.state]} · Checked <time dateTime={checked.toISOString()}>{checked.toLocaleString()}</time></p>
               {boardState && boardState !== "fresh" ? <p role="status">{problemLabel[boardState]}</p> : null}
               {project.state !== "removed" && project.fields.length ? (
-                <dl className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-1">
+                <dl className="grid grid-cols-3 gap-x-3 gap-y-1">
                   {project.fields.map(field => (
                     <div key={field.fieldId} className="contents">
-                      <dt className="break-words text-muted-foreground">{field.name}</dt>
-                      <dd className="break-words">{field.value}</dd>
+                      <dt className="min-w-0 break-words text-muted-foreground">{field.name}</dt>
+                      <dd className="col-span-2 min-w-0 break-words">{field.value}</dd>
                     </div>
                   ))}
                 </dl>

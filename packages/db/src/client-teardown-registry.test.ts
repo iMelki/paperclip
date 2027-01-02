@@ -1,6 +1,6 @@
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { closeAllRegisteredClients, closeRegisteredClients, createDb } from "./client.js";
+import { closeRegisteredClients, createDb } from "./client.js";
 
 /**
  * A fake wire-protocol server. It speaks just enough of the startup and
@@ -44,6 +44,12 @@ function startFakePostgresServer(): Promise<{ server: net.Server; port: number; 
 
 describe("closeRegisteredClients", () => {
   let server: net.Server | null = null;
+
+  it("resolves without throwing for a URL `new URL()` rejects, since createDb never registers clients under one", async () => {
+    await expect(closeRegisteredClients("")).resolves.toBeUndefined();
+    await expect(closeRegisteredClients("not a url")).resolves.toBeUndefined();
+    await expect(closeRegisteredClients("", { scope: "database" })).resolves.toBeUndefined();
+  });
 
   afterEach(async () => {
     if (server) await new Promise((resolve) => server!.close(resolve));
@@ -101,6 +107,39 @@ describe("closeRegisteredClients", () => {
     await expect(closeRegisteredClients("postgres://test:test@127.0.0.1:1/test")).resolves.toBeUndefined();
   });
 
+  it("can close one owned database without ending its sibling's clients on the same host", async () => {
+    const started = await startFakePostgresServer();
+    server = started.server;
+    const url = `postgres://test:test@127.0.0.1:${started.port}/first`;
+    const first = createDb(url), sibling = createDb(url.replace(/first$/, "second"));
+    const reservedFirst = await first.$client.reserve(), reservedSibling = await sibling.$client.reserve();
+    try {
+      await closeRegisteredClients(url, { scope: "database" });
+      expect(await reservedFirst`select 1`.catch((error: unknown) => error)).toBeInstanceOf(Error);
+      expect(await reservedSibling`select 1`).toEqual([]);
+    } finally {
+      reservedFirst.release(); reservedSibling.release();
+      await closeRegisteredClients(url);
+      for (const socket of started.backendSockets) socket.destroy();
+    }
+  });
+
+  it("does not close TCP clients when closing a socket URI with the same authority", async () => {
+    const started = await startFakePostgresServer();
+    server = started.server;
+    const tcpUrl = `postgres://test:test@127.0.0.1:${started.port}/test`;
+    const db = createDb(tcpUrl, { connectTimeoutSeconds: 5 });
+    try {
+      await db.$client`select 1`;
+      await closeRegisteredClients(`${tcpUrl}?host=/other/postgres`);
+      await expect(db.$client`select 1`).resolves.toEqual([]);
+      await closeRegisteredClients(`postgres://test@localhost:${started.port}/test?host=127.0.0.1`);
+      await expect(db.$client`select 1`).rejects.toMatchObject({ code: "CONNECTION_ENDED" });
+    } finally {
+      await closeRegisteredClients(tcpUrl);
+    }
+  });
+
   it("does not throw when createDb receives a URL that new URL() cannot parse", async () => {
     let db: ReturnType<typeof createDb> | undefined;
     expect(() => {
@@ -108,21 +147,5 @@ describe("closeRegisteredClients", () => {
     }).not.toThrow();
 
     await db?.$client.end({ timeout: 0 }).catch(() => {});
-  });
-
-  it("closeAllRegisteredClients ends clients for every host and port (server shutdown path)", async () => {
-    const started = await startFakePostgresServer();
-    server = started.server;
-    const url = `postgres://test:test@127.0.0.1:${started.port}/test`;
-
-    const db = createDb(url, { connectTimeoutSeconds: 5 });
-    const reserved = await db.$client.reserve();
-
-    await closeAllRegisteredClients();
-
-    const settled = await reserved`select 1`.catch((error: unknown) => error);
-    expect(settled).toBeInstanceOf(Error);
-    // A second call finds nothing left to end.
-    await expect(closeAllRegisteredClients()).resolves.toBeUndefined();
   });
 });

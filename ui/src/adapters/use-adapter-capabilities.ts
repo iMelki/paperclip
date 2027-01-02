@@ -1,36 +1,44 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { adaptersApi, type AdapterCapabilities } from "@/api/adapters";
-import { queryKeys } from "@/lib/queryKeys";
+import { type AdapterCapabilities } from "@/api/adapters";
+import { adapterCatalogQueryOptions } from "@/adapters/adapters-query";
 
 const ALL_FALSE: AdapterCapabilities = {
   supportsInstructionsBundle: false,
   supportsSkills: false,
   supportsLocalAgentJwt: false,
   requiresMaterializedRuntimeSkills: false,
-  supportsModelProfiles: false,
   supportsAcp: false,
+  needsNoManagedSandbox: false,
+};
+
+const OUTBOUND_NO_SANDBOX_DEFAULT: AdapterCapabilities = {
+  ...ALL_FALSE,
+  needsNoManagedSandbox: true,
 };
 
 /**
  * Synchronous fallback for known built-in adapter types so capability checks
  * return correct values on first render before the /api/adapters call resolves.
  *
- * The `login` value for `claude_local` and `codex_local` mirrors the server's
- * login capability declaration in `server/src/adapters/registry.ts`. Reconcile
- * the two together if either adapter's login flow changes.
+ * The `login` value for `claude_local`, `codex_local`, and `grok_local` mirrors
+ * the server's login capability declaration in `server/src/adapters/registry.ts`.
+ * Reconcile the two together if any adapter's login flow changes.
  */
 const KNOWN_DEFAULTS: Record<string, AdapterCapabilities> = {
-  claude_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: false, supportsModelProfiles: true, supportsAcp: true, login: { panelMode: "submitted_browser_code", timeoutPolicy: "fixed" } },
-  codex_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: false, supportsModelProfiles: true, supportsAcp: true, login: { panelMode: "displayed_code", timeoutPolicy: "caller_bounded" } },
-  paperclip_runner: { supportsInstructionsBundle: false, supportsSkills: true, supportsLocalAgentJwt: false, requiresMaterializedRuntimeSkills: false, supportsModelProfiles: false, supportsAcp: false },
-  cursor: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsModelProfiles: true, supportsAcp: false },
-  gemini_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsModelProfiles: true, supportsAcp: true },
-  grok_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsModelProfiles: false, supportsAcp: false },
-  kimi_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsModelProfiles: false, supportsAcp: true },
-  opencode_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsModelProfiles: true, supportsAcp: false },
-  pi_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsModelProfiles: false, supportsAcp: false },
-  openclaw_gateway: ALL_FALSE,
+  claude_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: false, supportsAcp: true, needsNoManagedSandbox: false, login: { panelMode: "submitted_browser_code", timeoutPolicy: "fixed" } },
+  codex_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: false, supportsAcp: true, needsNoManagedSandbox: false, login: { panelMode: "displayed_code", timeoutPolicy: "caller_bounded" } },
+  paperclip_runner: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: false, requiresMaterializedRuntimeSkills: false, supportsAcp: false, needsNoManagedSandbox: false },
+  cursor: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsAcp: false, needsNoManagedSandbox: false },
+  gemini_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsAcp: true, needsNoManagedSandbox: false },
+  grok_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsAcp: false, needsNoManagedSandbox: false, login: { panelMode: "displayed_code", timeoutPolicy: "caller_bounded" } },
+  kimi_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsAcp: true, needsNoManagedSandbox: false },
+  opencode_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsAcp: false, needsNoManagedSandbox: false },
+  pi_local: { supportsInstructionsBundle: true, supportsSkills: true, supportsLocalAgentJwt: true, requiresMaterializedRuntimeSkills: true, supportsAcp: false, needsNoManagedSandbox: false },
+  hermes_gateway: OUTBOUND_NO_SANDBOX_DEFAULT,
+  openclaw_gateway: OUTBOUND_NO_SANDBOX_DEFAULT,
+  http: OUTBOUND_NO_SANDBOX_DEFAULT,
+  headless: OUTBOUND_NO_SANDBOX_DEFAULT,
 };
 
 /**
@@ -41,11 +49,7 @@ const KNOWN_DEFAULTS: Record<string, AdapterCapabilities> = {
  * return correct synchronous defaults to avoid cold-load regressions.
  */
 export function useAdapterCapabilities(): (type: string) => AdapterCapabilities {
-  const { data: adapters } = useQuery({
-    queryKey: queryKeys.adapters.all,
-    queryFn: () => adaptersApi.list(),
-    staleTime: 5 * 60 * 1000,
-  });
+  const { data: adapters } = useQuery(adapterCatalogQueryOptions());
 
   const capMap = useMemo(() => {
     const map = new Map<string, AdapterCapabilities>();

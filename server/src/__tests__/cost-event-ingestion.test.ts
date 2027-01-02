@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, budgetPolicies, companies, costEvents, createDb, type Db } from "@paperclipai/db";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { activityLog, agents, budgetPolicies, companies, costEvents, createDb, type Db } from "@paperclipai/db";
+import { agentService } from "../services/agents.js";
+import { companyService } from "../services/companies.js";
+import { flushBudgetEvaluationWork } from "../services/budgets.js";
 import { costService } from "../services/costs.js";
 import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -37,12 +40,12 @@ describeDatabase("immutable cost source events", () => {
     expect(outcomes.filter((outcome) => outcome.created)).toHaveLength(1);
     expect(new Set(outcomes.map((outcome) => outcome.event.id)).size).toBe(1);
     expect(await db.select().from(costEvents).where(eq(costEvents.companyId, companyId))).toHaveLength(1);
-    const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
-    const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
-    expect(agent.spentMonthlyCents).toBe(25);
-    expect(company.spentMonthlyCents).toBe(25);
+    // Monthly spend is derived from the ledger on read, not stored on the row.
+    expect((await agentService(db).getById(agentId))?.spentMonthlyCents).toBe(25);
+    expect((await companyService(db).getById(companyId))?.spentMonthlyCents).toBe(25);
     const normalized = await service.createEvent(companyId, { ...data, biller: "openai", outputTokens: 0, issueId: null });
     expect(normalized.id).toBe(outcomes[0].event.id);
+    expect(await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.action, "cost.reported")))).toHaveLength(1);
   });
 
   it("rejects changed financial or attribution payloads with 409 and preserves the original", async () => {
@@ -84,21 +87,20 @@ describeDatabase("immutable cost source events", () => {
     expect(await db.select().from(costEvents).where(eq(costEvents.companyId, companyId))).toHaveLength(1);
   });
 
-  it("commits budget pauses and retries failed cancellation on replay without adding cost", async () => {
+  it("keeps a replay from adding cost once a budget pause has started", async () => {
     const { companyId, data } = await scope();
     await db.insert(budgetPolicies).values({ companyId, scopeType: "company", scopeId: companyId,
       metric: "billed_cents", windowKind: "calendar_month_utc", amount: 20 });
-    const cancel = vi.fn(async () => {
-      const [company] = await db.select().from(companies).where(eq(companies.id, companyId));
-      expect(company.pauseReason).toBe("budget");
-    });
-    cancel.mockRejectedValueOnce(new Error("Cancellation unavailable"));
-    const service = costService(db, { cancelWorkForScope: cancel });
-    await expect(service.createEvent(companyId, data)).rejects.toThrow("Cancellation unavailable");
-    await service.createEvent(companyId, data);
-    expect(cancel).toHaveBeenCalledTimes(2);
-    expect(await db.select().from(costEvents).where(eq(costEvents.companyId, companyId))).toHaveLength(1);
-    const [event] = await db.select().from(costEvents).where(and(eq(costEvents.companyId, companyId), eq(costEvents.sourceEventId, "event-1")));
-    expect(event.costCents).toBe(25);
+    const service = costService(db);
+    const first = await service.createEventWithOutcome(companyId, data);
+    // Upstream evaluates the budget from durable work after the receipt commits.
+    await flushBudgetEvaluationWork(db, { companyId });
+    const [paused] = await db.select().from(companies).where(eq(companies.id, companyId));
+    expect(paused.pauseReason).toBe("budget");
+    const replay = await service.createEventWithOutcome(companyId, data);
+    expect(replay).toMatchObject({ created: false, event: { id: first.event.id } });
+    const events = await db.select().from(costEvents).where(eq(costEvents.companyId, companyId));
+    expect(events).toHaveLength(1);
+    expect(events[0].costCents).toBe(25);
   });
 });

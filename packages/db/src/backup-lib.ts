@@ -1,13 +1,14 @@
+import { connectPostgres } from "./postgres-connection.js";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { spawn } from "node:child_process";
-import { Readable } from "node:stream";
 import { open as openFile } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import postgres from "postgres";
-import { runPgDumpBackup, runPreservedPgDumpBackup, waitForChildExit } from "./backup-cli.js";
+import { runPgDumpBackup, waitForChildExit } from "./backup-cli.js";
+import { randomUUID } from "node:crypto";
 
 export type BackupRetentionPolicy = {
   dailyDays: number;
@@ -30,17 +31,14 @@ export type RunDatabaseBackupOptions = {
   excludeTables?: string[];
   nullifyColumns?: Record<string, string[]>;
   backupEngine?: "auto" | "pg_dump" | "javascript";
-  /** Opt-in pg_dump-only policy: preserve history and failed/staging output. */
-  preserveAll?: boolean;
+  /** Optional durability gate. A rejected archive must not prune history. */
+  verifyBeforePrune?: (backupFile: string) => Promise<void>;
 };
 
 export type RunDatabaseBackupResult = {
   backupFile: string;
   sizeBytes: number;
   prunedCount: number;
-  backupEngine?: "pg_dump";
-  preservationPolicy?: "preserve-all";
-  retainedPartialFile?: string;
 };
 
 export type RunDatabaseRestoreOptions = {
@@ -50,6 +48,7 @@ export type RunDatabaseRestoreOptions = {
 };
 
 type SequenceDefinition = {
+  is_identity: boolean;
   sequence_schema: string;
   sequence_name: string;
   data_type: string;
@@ -119,54 +118,14 @@ function monthlyRetentionCutoff(nowMs: number, monthlyMonths: number): number {
   return Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - months, 1);
 }
 
-// `<name>.sql.gz.partial-<uuid>`: staging/hard-link names written by the preserve-all path.
-const PRESERVE_PARTIAL_NAME = /^(.+\.sql\.gz)\.partial-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-
-/**
- * Remove preserve-all `.partial-<uuid>` links: those of backups pruned in this run (so the
- * inode is released), and orphans whose backup name does not exist (failed staging output)
- * only when older than every retention tier. Returns the number of orphans removed.
- */
-function prunePartialLinks(opts: {
-  backupDir: string;
-  dirNames: readonly string[];
-  filenamePrefix: string;
-  prunedNames: ReadonlySet<string>;
-  monthlyCutoff: number;
-}): number {
-  const present = new Set(opts.dirNames);
-  let orphans = 0;
-  for (const name of opts.dirNames) {
-    if (!name.startsWith(`${opts.filenamePrefix}-`)) continue;
-    const owner = PRESERVE_PARTIAL_NAME.exec(name)?.[1];
-    if (!owner) continue;
-    const fullPath = resolve(opts.backupDir, name);
-    if (opts.prunedNames.has(owner)) {
-      unlinkSync(fullPath);
-    } else if (!present.has(owner) && statSync(fullPath).mtimeMs < opts.monthlyCutoff) {
-      unlinkSync(fullPath);
-      orphans += 1;
-    }
-  }
-  return orphans;
-}
-
 /**
  * Tiered backup pruning:
  * - Daily tier: keep ALL backups from the last `dailyDays` days
  * - Weekly tier: keep the NEWEST backup per calendar week for `weeklyWeeks` weeks
  * - Monthly tier: keep the NEWEST backup per calendar month for `monthlyMonths` months
  * - Everything else is deleted
- *
- * Preserve-all runs leave a second hard link `<backup>.sql.gz.partial-<uuid>` to each
- * published dump. These links keep the inode (and its disk blocks) alive, so when a
- * backup is pruned its partial links are removed with it; otherwise turning
- * preserve-all off after using it would reclaim no disk. A partial whose backup no
- * longer exists (failed staging output) never competes for a week/month bucket and is
- * removed only once it is older than every retention tier. Returns the number of
- * backups pruned (a backup's own partial links are not counted separately).
  */
-export function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, filenamePrefix: string): number {
+function pruneOldBackups(backupDir: string, retention: BackupRetentionPolicy, filenamePrefix: string): number {
   if (!existsSync(backupDir)) return 0;
 
   const now = Date.now();
@@ -177,10 +136,8 @@ export function pruneOldBackups(backupDir: string, retention: BackupRetentionPol
   type BackupEntry = { name: string; fullPath: string; mtimeMs: number };
   const entries: BackupEntry[] = [];
 
-  const dirNames = readdirSync(backupDir);
-  for (const name of dirNames) {
+  for (const name of readdirSync(backupDir)) {
     if (!name.startsWith(`${filenamePrefix}-`)) continue;
-    // `.sql.gz.partial-<uuid>` names fail this test: they are handled by prunePartialLinks.
     if (!name.endsWith(".sql") && !name.endsWith(".sql.gz")) continue;
     const fullPath = resolve(backupDir, name);
     const stat = statSync(fullPath);
@@ -230,11 +187,7 @@ export function pruneOldBackups(backupDir: string, retention: BackupRetentionPol
     unlinkSync(filePath);
   }
 
-  const deleted = new Set(toDelete);
-  const prunedNames = new Set(entries.filter((entry) => deleted.has(entry.fullPath)).map((entry) => entry.name));
-  const orphans = prunePartialLinks({ backupDir, dirNames, filenamePrefix, prunedNames, monthlyCutoff });
-
-  return toDelete.length + orphans;
+  return toDelete.length;
 }
 
 function formatBackupSize(sizeBytes: number): string {
@@ -336,6 +289,9 @@ function formatSqlValue(
   if (dataType === "json" || dataType === "jsonb") {
     return formatSqlLiteral(JSON.stringify(val));
   }
+  if (dataType === "bytea" && val instanceof Uint8Array) {
+    return `decode('${Buffer.from(val).toString("hex")}', 'hex')`;
+  }
   if (typeof val === "boolean") return val ? "true" : "false";
   if (typeof val === "number") return String(val);
   if (val instanceof Date) return formatSqlLiteral(val.toISOString());
@@ -396,11 +352,7 @@ async function hasStatementBreakpoints(backupFile: string): Promise<boolean> {
   }
 }
 
-type RestoreCommand =
-  | { type: "sql"; statement: string }
-  | { type: "copy"; statement: string; data: Readable };
-
-async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreCommand> {
+async function* readRestoreStatements(backupFile: string): AsyncGenerator<string> {
   const raw = createReadStream(backupFile);
   const stream = backupFile.endsWith(".gz") ? raw.pipe(createGunzip()) : raw;
   stream.setEncoding("utf8");
@@ -408,7 +360,6 @@ async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreC
     input: stream,
     crlfDelay: Infinity,
   });
-  const lines = reader[Symbol.asyncIterator]();
   let statementLines: string[] = [];
 
   const flushStatement = () => {
@@ -417,43 +368,12 @@ async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreC
     return statement;
   };
 
-  const copyData = async function* (): AsyncGenerator<string> {
-    while (true) {
-      const { value: line, done } = await lines.next();
-      if (done) break;
-      if (line === "\\.") return;
-      yield `${line}\n`;
-    }
-    throw new Error("COPY data block is missing its terminator");
-  };
-
   try {
-    while (true) {
-      const { value: line, done } = await lines.next();
-      if (done) break;
-      const copyLine = line.trim();
-      // Fallback backups emit one-line, default text COPY commands at a statement boundary.
-      const onlyCommentsBeforeLine = statementLines.every((statementLine) => /^\s*(?:--.*)?$/.test(statementLine));
-      const copyFromStdin = onlyCommentsBeforeLine && /^COPY\b.*\bFROM\s+stdin\b/i.test(copyLine);
-      if (copyFromStdin && !/^COPY\b.+\bFROM\s+stdin\s*;\s*$/i.test(copyLine)) {
-        throw new Error("Unsupported COPY format in fallback restore");
-      }
-      if (copyFromStdin) {
-        const precedingStatement = flushStatement();
-        if (precedingStatement.length > 0) {
-          yield { type: "sql", statement: precedingStatement };
-        }
-        yield {
-          type: "copy",
-          statement: copyLine,
-          data: Readable.from(copyData(), { objectMode: false }),
-        };
-        continue;
-      }
+    for await (const line of reader) {
       if (line === STATEMENT_BREAKPOINT) {
         const statement = flushStatement();
         if (statement.length > 0) {
-          yield { type: "sql", statement };
+          yield statement;
         }
         continue;
       }
@@ -462,7 +382,7 @@ async function* readRestoreCommands(backupFile: string): AsyncGenerator<RestoreC
 
     const trailingStatement = flushStatement();
     if (trailingStatement.length > 0) {
-      yield { type: "sql", statement: trailingStatement };
+      yield trailingStatement;
     }
   } finally {
     reader.close();
@@ -558,19 +478,11 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
   const retention = opts.retention;
   const connectTimeout = Math.max(1, Math.trunc(opts.connectTimeoutSeconds ?? 5));
   const backupEngine = opts.backupEngine ?? "auto";
+  let effectiveBackupEngine = backupEngine;
   const canUsePgDump = !hasBackupTransforms(opts);
-  if (opts.preserveAll) {
-    if (backupEngine !== "pg_dump" || !canUsePgDump ||
-        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,80}(?![\s\S])/u.test(filenamePrefix)) {
-      throw new Error("Preserve-all requires pg_dump, no transforms and a safe filename prefix");
-    }
-    const backupFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}.sql.gz`);
-    const result = await runPreservedPgDumpBackup({ ...opts, backupFile, connectTimeout });
-    return { backupFile, ...result, prunedCount: 0, backupEngine: "pg_dump", preservationPolicy: "preserve-all" };
-  }
   const excludedTableNames = normalizeTableNameSet(opts.excludeTables);
   const nullifiedColumnsByTable = normalizeNullifyColumnMap(opts.nullifyColumns);
-  let sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
+  let sql: ReturnType<typeof postgres> = connectPostgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
   let sqlClosed = false;
   const closeSql = async () => {
     if (sqlClosed) return;
@@ -578,13 +490,17 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
     await sql.end();
   };
   mkdirSync(opts.backupDir, { recursive: true });
-  const sqlFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}.sql`);
+  // Initial and final sleep checks can run within the same second. A failed
+  // second checkpoint must never overwrite the first verified recovery point.
+  const checkpointSuffix = opts.verifyBeforePrune ? `-${randomUUID()}` : "";
+  const sqlFile = resolve(opts.backupDir, `${filenamePrefix}-${timestamp()}${checkpointSuffix}.sql`);
   const backupFile = `${sqlFile}.gz`;
   const writer = createBufferedTextFileWriter(sqlFile);
 
   try {
     if (backupEngine === "pg_dump" || (backupEngine === "auto" && canUsePgDump)) {
       await sql`SELECT 1`;
+      let dumped = false;
       try {
         await closeSql();
         await runPgDumpBackup({
@@ -592,14 +508,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
           backupFile,
           connectTimeout,
         });
-        await writer.abort();
-        const sizeBytes = statSync(backupFile).size;
-        const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
-        return {
-          backupFile,
-          sizeBytes,
-          prunedCount,
-        };
+        dumped = true;
       } catch (error) {
         if (existsSync(backupFile)) {
           try { unlinkSync(backupFile); } catch { /* ignore */ }
@@ -607,8 +516,19 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         if (backupEngine === "pg_dump") {
           throw error;
         }
-        sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
+        effectiveBackupEngine = "javascript";
+        sql = connectPostgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
         sqlClosed = false;
+      }
+      if (dumped) {
+        // Only an engine failure can select the JavaScript fallback. Once
+        // pg_dump succeeds, archive verification or persistence failures
+        // must retain their original error and must not reuse a closed writer.
+        await writer.abort();
+        const sizeBytes = statSync(backupFile).size;
+        await opts.verifyBeforePrune?.(backupFile);
+        const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
+        return { backupFile, sizeBytes, prunedCount };
       }
     }
 
@@ -657,6 +577,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
 
     const allSequences = await sql<SequenceDefinition[]>`
       SELECT
+        false AS is_identity,
         s.sequence_schema,
         s.sequence_name,
         s.data_type,
@@ -678,7 +599,26 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
       WHERE ${sql.unsafe(nonSystemSchemaPredicate("s.sequence_schema"))}
       ORDER BY s.sequence_schema, s.sequence_name
     `;
-    const sequences = allSequences.filter(
+    const identitySequences = await sql<SequenceDefinition[]>`
+      SELECT true AS is_identity, n.nspname AS sequence_schema, seq.relname AS sequence_name,
+             format_type(options.seqtypid, NULL) AS data_type,
+             options.seqstart::text AS start_value, options.seqmin::text AS minimum_value,
+             options.seqmax::text AS maximum_value, options.seqincrement::text AS increment,
+             CASE WHEN options.seqcycle THEN 'YES' ELSE 'NO' END AS cycle_option,
+             owner_namespace.nspname AS owner_schema, owner.relname AS owner_table,
+             attribute.attname AS owner_column
+      FROM pg_sequence options
+      JOIN pg_class seq ON seq.oid = options.seqrelid
+      JOIN pg_namespace n ON n.oid = seq.relnamespace
+      JOIN pg_depend dependency ON dependency.objid = seq.oid AND dependency.deptype = 'i'
+        AND dependency.classid = 'pg_class'::regclass AND dependency.refclassid = 'pg_class'::regclass
+      JOIN pg_class owner ON owner.oid = dependency.refobjid
+      JOIN pg_namespace owner_namespace ON owner_namespace.oid = owner.relnamespace
+      JOIN pg_attribute attribute ON attribute.attrelid = owner.oid AND attribute.attnum = dependency.refobjsubid
+      WHERE ${sql.unsafe(nonSystemSchemaPredicate("n.nspname"))}
+      ORDER BY n.nspname, seq.relname
+    `;
+    const sequences = [...allSequences, ...identitySequences].filter(
       (seq) => !seq.owner_table || includedTableNames.has(tableKey(seq.owner_schema ?? "public", seq.owner_table)),
     );
 
@@ -720,7 +660,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
 
     if (sequences.length > 0) {
       emit("-- Sequences");
-      for (const seq of sequences) {
+      for (const seq of sequences.filter(seq => !seq.is_identity)) {
         const qualifiedSequenceName = quoteQualifiedName(seq.sequence_schema, seq.sequence_name);
         emitStatement(`DROP SEQUENCE IF EXISTS ${qualifiedSequenceName} CASCADE;`);
         emitStatement(
@@ -740,11 +680,13 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         udt_name: string;
         is_nullable: string;
         column_default: string | null;
+        is_identity: string;
+        identity_generation: "ALWAYS" | "BY DEFAULT" | null;
         character_maximum_length: number | null;
         numeric_precision: number | null;
         numeric_scale: number | null;
       }[]>`
-        SELECT column_name, data_type, udt_schema, udt_name, is_nullable, column_default,
+        SELECT column_name, data_type, udt_schema, udt_name, is_nullable, column_default, is_identity, identity_generation,
                character_maximum_length, numeric_precision, numeric_scale
         FROM information_schema.columns
         WHERE table_schema = ${schema_name} AND table_name = ${tablename}
@@ -778,7 +720,12 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         }
 
         let def = `  "${col.column_name}" ${typeStr}`;
-        if (col.column_default != null) def += ` DEFAULT ${col.column_default}`;
+        if (col.is_identity === "YES") {
+          const sequence = sequences.find(seq => seq.is_identity && seq.owner_schema === schema_name
+            && seq.owner_table === tablename && seq.owner_column === col.column_name);
+          if (!sequence || !col.identity_generation) throw new Error(`Missing identity sequence for ${schema_name}.${tablename}.${col.column_name}`);
+          def += ` GENERATED ${col.identity_generation} AS IDENTITY (SEQUENCE NAME ${quoteQualifiedName(sequence.sequence_schema, sequence.sequence_name)} START WITH ${sequence.start_value} INCREMENT BY ${sequence.increment} MINVALUE ${sequence.minimum_value} MAXVALUE ${sequence.maximum_value} ${sequence.cycle_option === "YES" ? "CYCLE" : "NO CYCLE"})`;
+        } else if (col.column_default != null) def += ` DEFAULT ${col.column_default}`;
         if (col.is_nullable === "NO") def += " NOT NULL";
         colDefs.push(def);
       }
@@ -806,7 +753,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
       emit("");
     }
 
-    const ownedSequences = sequences.filter((seq) => seq.owner_table && seq.owner_column);
+    const ownedSequences = sequences.filter((seq) => !seq.is_identity && seq.owner_table && seq.owner_column);
     if (ownedSequences.length > 0) {
       emit("-- Sequence ownership");
       for (const seq of ownedSequences) {
@@ -955,12 +902,13 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
     for (const { schema_name, tablename } of tables) {
       const currentTableKey = tableKey(schema_name, tablename);
       const qualifiedTableName = quoteQualifiedName(schema_name, tablename);
+      const overrideIdentity = identitySequences.some(seq => seq.owner_schema === schema_name && seq.owner_table === tablename);
       const count = await sql.unsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM ${qualifiedTableName}`);
       if (excludedTableNames.has(currentTableKey) || (count[0]?.n ?? 0) === 0) continue;
 
       // Get column info for this table
-      const cols = await sql<{ column_name: string; data_type: string }[]>`
-        SELECT column_name, data_type
+      const cols = await sql<{ column_name: string; data_type: string; udt_schema: string; udt_name: string }[]>`
+        SELECT column_name, data_type, udt_schema, udt_name
         FROM information_schema.columns
         WHERE table_schema = ${schema_name} AND table_name = ${tablename}
         ORDER BY ordinal_position
@@ -970,10 +918,10 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
       emit(`-- Data for: ${schema_name}.${tablename} (${count[0]!.n} rows)`);
 
       const nullifiedColumns = nullifiedColumnsByTable.get(currentTableKey) ?? new Set<string>();
-      if (backupEngine !== "javascript" && nullifiedColumns.size === 0) {
+      if (effectiveBackupEngine !== "javascript" && nullifiedColumns.size === 0) {
         emit(`COPY ${qualifiedTableName} (${colNames}) FROM stdin;`);
         await writer.writeRaw("\n");
-        const copySql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
+        const copySql = connectPostgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
         try {
           const copyStream = await copySql
             .unsafe(`COPY ${qualifiedTableName} (${colNames}) TO STDOUT`)
@@ -990,8 +938,13 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
         continue;
       }
 
+      const binaryArray = (column: (typeof cols)[number]) => column.data_type === "ARRAY"
+        && column.udt_schema === "pg_catalog" && column.udt_name === "_bytea";
+      const projection = cols.some(binaryArray) ? cols.map(column => binaryArray(column)
+        ? `${quoteIdentifier(column.column_name)}::text AS ${quoteIdentifier(column.column_name)}`
+        : quoteIdentifier(column.column_name)).join(", ") : "*";
       const rowCursor = sql
-        .unsafe(`SELECT * FROM ${qualifiedTableName}`)
+        .unsafe(`SELECT ${projection} FROM ${qualifiedTableName}`)
         .values()
         .cursor(BACKUP_DATA_CURSOR_ROWS) as AsyncIterable<unknown[][]>;
       for await (const rows of rowCursor) {
@@ -999,7 +952,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
           const values = row.map((rawValue, index) =>
             formatSqlValue(rawValue, cols[index]?.column_name, nullifiedColumns, cols[index]?.data_type),
           );
-          emitStatement(`INSERT INTO ${qualifiedTableName} (${colNames}) VALUES (${values.join(", ")});`);
+          emitStatement(`INSERT INTO ${qualifiedTableName} (${colNames})${overrideIdentity ? " OVERRIDING SYSTEM VALUE" : ""} VALUES (${values.join(", ")});`);
         }
         await writer.drain();
       }
@@ -1063,6 +1016,7 @@ export async function runDatabaseBackup(opts: RunDatabaseBackupOptions): Promise
     unlinkSync(sqlFile);
 
     const sizeBytes = statSync(backupFile).size;
+    await opts.verifyBeforePrune?.(backupFile);
     const prunedCount = pruneOldBackups(opts.backupDir, retention, filenamePrefix);
 
     return {
@@ -1099,17 +1053,12 @@ export async function runDatabaseRestore(opts: RunDatabaseRestoreOptions): Promi
     }
   }
 
-  const sql = postgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
+  const sql = connectPostgres(opts.connectionString, { max: 1, connect_timeout: connectTimeout });
 
   try {
     await sql`SELECT 1`;
-    for await (const command of readRestoreCommands(opts.backupFile)) {
-      if (command.type === "copy") {
-        const copySink = await sql.unsafe(command.statement).writable();
-        await pipeline(command.data, copySink);
-      } else {
-        await sql.unsafe(command.statement).execute();
-      }
+    for await (const statement of readRestoreStatements(opts.backupFile)) {
+      await sql.unsafe(statement).execute();
     }
   } catch (error) {
     const statementPreview = typeof error === "object" && error !== null && typeof (error as Record<string, unknown>).query === "string"

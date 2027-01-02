@@ -1,386 +1,185 @@
-import { describe, expect, it, vi } from "vitest";
-import type { Db } from "@paperclipai/db";
-import { createPluginJobScheduler } from "../services/plugin-job-scheduler.js";
-import type { PluginJobStore } from "../services/plugin-job-store.js";
-import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { MISSING_COMPANY_GRANT_BACKOFF_MS } from "../services/plugin-job-scheduler.js";
+import { EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS, getEmbeddedPostgresTestSupport } from "./helpers/embedded-postgres.js";
+import { createPluginJobSchedulerFixture, type PluginJobSchedulerFixture } from "./helpers/plugin-job-scheduler-fixture.js";
 
-const PLUGIN_ID = "plugin-1";
-const JOB_ID = "job-1";
+const support = await getEmbeddedPostgresTestSupport();
 
-function makeJob() {
-  return {
-    id: JOB_ID,
-    pluginId: PLUGIN_ID,
-    jobKey: "sync.github-issues",
-    schedule: "*/5 * * * *",
-    status: "active" as const,
-    lastRunAt: null as Date | null,
-    nextRunAt: new Date(Date.now() - 1_000) as Date | null,
-    createdAt: new Date(),
-    updatedAt: new Date(),
-  };
+function timeoutError(workerSettled: Promise<void>) {
+  return Object.assign(new Error('RPC call "runJob" timed out'), { code: -32002, workerSettled });
 }
 
-function setup(opts: {
-  scope: "company" | "instance";
-  companyIds: string[];
-  runJob?: (params: { job: { runId: string; companyId?: string | null }; companyId?: string | null }) => Promise<void>;
-  timedOutRunGraceMs?: number;
-}) {
-  const job = makeJob();
-  let nextRun = 0;
-  const createRun = vi.fn(async (input: { companyId?: string | null }) => ({
-    id: `run-${++nextRun}`,
-    companyId: input.companyId ?? null,
-  }));
-  const completeRun = vi.fn(async () => undefined);
-  const markRunning = vi.fn(async () => undefined);
-  const jobStore = {
-    getJobById: vi.fn(async () => job),
-    getJobDeclarationScope: vi.fn(async () => opts.scope),
-    createRun,
-    markRunning,
-    completeRun,
-    updateRunTimestamps: vi.fn(async () => undefined),
-    listJobs: vi.fn(async () => []),
-  } as unknown as PluginJobStore;
+describe.skipIf(!support.supported)("plugin jobs run once per authorized company", () => {
+  let f: PluginJobSchedulerFixture;
+  let a: string, b: string, c: string;
+  beforeAll(async () => {
+    f = await createPluginJobSchedulerFixture();
+    [a, b, c] = f.companyIds as [string, string, string];
+  }, EMBEDDED_POSTGRES_TEST_SETUP_TIMEOUT_MS);
+  afterEach(async () => { await f.reset(); await f.allowRunInserts(); });
+  afterAll(async () => { await f?.close(); });
 
-  const call = vi.fn(async (_pluginId: string, _method: string, params: unknown) => {
-    await opts.runJob?.(params as Parameters<NonNullable<typeof opts.runJob>>[0]);
-    return undefined;
-  });
-  const workerManager = {
-    isRunning: vi.fn(() => true),
-    getProactiveCompanyScopes: vi.fn(() => [...opts.companyIds]),
-    call,
-  } as unknown as PluginWorkerManager;
-
-  // tick() reads due jobs; triggerJob() reads running runs (none).
-  let whereResult: unknown[] = [job];
-  const db = {
-    select: () => ({ from: () => ({ where: async () => whereResult }) }),
-  } as unknown as Db;
-
-  const scheduler = createPluginJobScheduler({
-    db,
-    jobStore,
-    workerManager,
-    jobTimeoutMs: 1_000,
-    timedOutRunGraceMs: opts.timedOutRunGraceMs,
-  });
-  return {
-    scheduler,
-    job,
-    jobStore,
-    createRun,
-    completeRun,
-    markRunning,
-    call,
-    setWhereResult: (rows: unknown[]) => {
-      whereResult = rows;
-    },
-  };
-}
-
-function runJobParams(call: ReturnType<typeof vi.fn>) {
-  return call.mock.calls.map((args) => args[2] as {
-    job: { runId: string; companyId?: string | null; trigger: string };
-    companyId?: string | null;
-  });
-}
-
-describe("plugin job scheduler company scope", () => {
-  it("runs a company-scoped scheduled job once per configured company, each with its own run record and run id", async () => {
-    const ctx = setup({ scope: "company", companyIds: ["company-b", "company-a"] });
-    await ctx.scheduler.tick();
-
-    expect(ctx.createRun.mock.calls.map((args) => args[0])).toEqual([
-      { jobId: JOB_ID, pluginId: PLUGIN_ID, trigger: "schedule", companyId: "company-a" },
-      { jobId: JOB_ID, pluginId: PLUGIN_ID, trigger: "schedule", companyId: "company-b" },
-    ]);
-    const params = runJobParams(ctx.call);
-    expect(params).toHaveLength(2);
-    expect(params.map((p) => [p.companyId, p.job.companyId, p.job.runId])).toEqual([
-      ["company-a", "company-a", "run-1"],
-      ["company-b", "company-b", "run-2"],
-    ]);
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "succeeded" }));
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-2", expect.objectContaining({ status: "succeeded" }));
+  it.each([{ scope: "company" as const }, { dispatchScope: "company" as const }])("runs a %o job for each company with its own run", async (declaration) => {
+    const t = await f.setup({ declaration, authorized: [b, a],
+      options: "dispatchScope" in declaration ? { resolveJobDispatch: async () => ({ scope: "company", companyIds: [b, a] }) } : {} });
+    await t.start();
+    const rows = await t.settled(2);
+    expect(rows.map(row => [row.companyId, row.status, row.trigger])).toEqual([[a, "succeeded", "schedule"], [b, "succeeded", "schedule"]]);
+    expect(t.call.mock.calls.map(([, method, params]) => [method, params.companyId, params.job.companyId, params.job.runId]))
+      .toEqual(rows.map(row => ["runJob", row.companyId, row.companyId, row.id]));
+    expect(t.call.mock.calls[0]![2].job.scheduledAt).toBe(t.job.nextRunAt!.toISOString());
+    expect((await t.current()).nextRunAt!.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it.each([
-    { scope: "instance" as const, companyIds: ["company-a", "company-b"] },
-    { scope: "instance" as const, companyIds: [] },
-  ])("runs a $scope-scoped job once, unscoped, with companies $companyIds", async ({ scope, companyIds }) => {
-    const ctx = setup({ scope, companyIds });
-    await ctx.scheduler.tick();
-
-    expect(ctx.createRun).toHaveBeenCalledTimes(1);
-    expect(ctx.createRun).toHaveBeenCalledWith(expect.objectContaining({ companyId: null }));
-    const params = runJobParams(ctx.call);
-    expect(params).toHaveLength(1);
-    expect(params[0]).not.toHaveProperty("companyId");
-    expect(params[0]!.job).not.toHaveProperty("companyId");
+  it("runs an instance job once and unscoped, whatever companies are configured", async () => {
+    const t = await f.setup({ authorized: [a, b] });
+    await t.start();
+    expect((await t.settled(1))[0]).toMatchObject({ companyId: null, status: "succeeded" });
+    expect(t.call.mock.calls[0]![2]).not.toHaveProperty("companyId");
+    expect(t.call.mock.calls[0]![2].job).not.toHaveProperty("companyId");
   });
 
-  it("does not run a company-scoped job that is missing its authorized companies and delays the next attempt", async () => {
-    const ctx = setup({ scope: "company", companyIds: [] });
+  it("never runs a company job without an authorized company, and waits before trying again", async () => {
+    const t = await f.setup({ declaration: { scope: "company" } });
     const before = Date.now();
-    await ctx.scheduler.tick();
-
-    // The strict planner keeps one failed instance diagnostic, never a tenant execution.
-    expect(ctx.createRun).toHaveBeenCalledTimes(1);
-    expect(ctx.createRun.mock.calls[0]?.[0]).not.toHaveProperty("companyId");
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "failed" }));
-    expect(ctx.call).not.toHaveBeenCalled();
-    const stamp = ctx.jobStore.updateRunTimestamps as ReturnType<typeof vi.fn>;
-    expect(stamp).toHaveBeenCalledTimes(1);
-    const nextRunAt = stamp.mock.calls[0]?.[2] as Date;
-    expect(nextRunAt.getTime()).toBeGreaterThan(before + 60 * 60 * 1000);
+    await t.start();
+    const [row] = await t.settled(1);
+    expect(row).toMatchObject({ companyId: null, status: "failed", error: expect.stringContaining("missing its authorized companies") });
+    expect((await t.current()).nextRunAt!.getTime()).toBeGreaterThanOrEqual(before + MISSING_COMPANY_GRANT_BACKOFF_MS);
+    // Authorizing a company later does not replay the missed run by itself.
+    t.state.authorized = [a];
+    await t.scheduler.tick();
+    expect(t.call).not.toHaveBeenCalled();
+    // An operator can run it at once.
+    await t.scheduler.triggerJob(t.job.id);
+    await t.settled(2);
+    expect(t.companiesCalled()).toEqual([a]);
   });
 
-  it("still advances the schedule when the missing-companies backoff write fails", async () => {
-    const ctx = setup({ scope: "company", companyIds: [] });
-    const stamp = ctx.jobStore.updateRunTimestamps as ReturnType<typeof vi.fn>;
-    stamp.mockRejectedValueOnce(new Error("db unavailable"));
-    const before = Date.now();
-    await ctx.scheduler.tick();
-
-    // The backoff write failed, so the normal schedule advance runs instead of
-    // leaving the job overdue for the next tick.
-    expect(stamp).toHaveBeenCalledTimes(2);
-    const advancedTo = stamp.mock.calls[1]?.[2] as Date;
-    expect(advancedTo.getTime()).toBeLessThan(before + 60 * 60 * 1000);
+  it("records a failed company lookup as one unscoped failure and moves the schedule on", async () => {
+    const t = await f.setup({ options: { resolveJobDispatch: async () => { throw new Error("lookup unavailable"); } } });
+    await t.start();
+    expect((await t.settled(1))[0]).toMatchObject({ companyId: null, status: "failed", error: "lookup unavailable" });
+    expect(t.call).not.toHaveBeenCalled();
+    expect((await t.current()).nextRunAt!.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it("waits for explicit settings application and the due time before company dispatch", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      const ctx = setup({ scope: "company", companyIds: [] });
-      let authorized: string[] = [];
-      const setScopes = vi.fn((_pluginId: string, ids: readonly string[]) => { authorized = [...ids]; });
-      vi.mocked(ctx.jobStore.updateRunTimestamps).mockImplementation(async (_id, last, next) => {
-        ctx.job.lastRunAt = last;
-        ctx.job.nextRunAt = next;
-      });
-      const scheduler = (await import("../services/plugin-job-scheduler.js")).createPluginJobScheduler({
-        db: { select: () => ({ from: () => ({ where: async () =>
-          ctx.job.nextRunAt && ctx.job.nextRunAt.getTime() <= Date.now() ? [ctx.job] : []
-        }) }) } as never,
-        jobStore: ctx.jobStore,
-        workerManager: { isRunning: () => true, getProactiveCompanyScopes: () => [...authorized],
-          setProactiveCompanyScopes: setScopes, call: ctx.call } as never,
-        jobTimeoutMs: 1_000,
-      });
-      const before = Date.now();
-      await scheduler.tick();
-      expect(setScopes).not.toHaveBeenCalled();
-      expect(ctx.call).not.toHaveBeenCalled();
-      expect(ctx.createRun.mock.calls.every(([input]) => input.companyId == null)).toBe(true);
-      const retryAt = ctx.job.nextRunAt!;
-      expect(retryAt.getTime()).toBeGreaterThanOrEqual(before + 6 * 60 * 60 * 1000);
-      // Only the existing explicit settings/loader flow installs authorization.
-      setScopes(ctx.job.pluginId, ["company-a"]);
-      await scheduler.tick();
-      expect(ctx.call).not.toHaveBeenCalled();
-      vi.setSystemTime(retryAt.getTime() + 1);
-      await scheduler.tick();
-      expect(ctx.createRun).toHaveBeenCalledWith(expect.objectContaining({ companyId: "company-a" }));
-      expect(ctx.call).toHaveBeenCalledTimes(1);
-      expect(setScopes).toHaveBeenCalledTimes(1);
-    } finally { vi.useRealTimers(); }
+  it("keeps the other companies running when one fails", async () => {
+    const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b] });
+    t.call.mockImplementation(async (_id, _method, params) => { if (params.companyId === a) throw new Error("token missing"); });
+    await t.start();
+    expect((await t.settled(2)).map(row => [row.companyId, row.status, row.error])).toEqual([[a, "failed", "token missing"], [b, "succeeded", null]]);
   });
 
-  it("records each company's run separately when one company's run fails, and still runs the others", async () => {
-    const ctx = setup({
-      scope: "company",
-      companyIds: ["company-a", "company-b"],
-      runJob: async (params) => {
-        if (params.companyId === "company-a") throw new Error("company-a token missing");
-      },
+  it("skips a company that lost its authorization while the batch was running", async () => {
+    const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b] });
+    t.call.mockImplementationOnce(async () => { t.state.authorized = [a]; });
+    await t.start();
+    expect((await t.settled(2))[1]).toMatchObject({ companyId: b, status: "failed", error: expect.stringContaining("no longer authorized") });
+    expect(t.companiesCalled()).toEqual([a]);
+  });
+
+  it("starts nothing when one of the company runs cannot be recorded", async () => {
+    const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b, c], due: false });
+    await t.start();
+    await f.failRunInsertFor(b);
+    await expect(t.scheduler.triggerJob(t.job.id)).rejects.toThrow();
+    expect(await t.runs()).toEqual([]);
+    expect(t.call).not.toHaveBeenCalled();
+    expect(t.scheduler.diagnostics().activeJobCount).toBe(0);
+  });
+
+  describe("manual and retry triggers", () => {
+    it("returns one run per company, and refuses a second trigger meanwhile", async () => {
+      const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b], due: false });
+      await t.start();
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      t.call.mockImplementationOnce(() => gate);
+      const result = await t.scheduler.triggerJob(t.job.id);
+      await expect(t.scheduler.triggerJob(t.job.id)).rejects.toThrow("already running");
+      release();
+      const rows = await t.settled(2);
+      expect(result).toEqual({ runId: rows[0]!.id, jobId: t.job.id, runs: rows.map(row => ({ runId: row.id, companyId: row.companyId })) });
+      expect(rows.map(row => row.trigger)).toEqual(["manual", "manual"]);
     });
-    await ctx.scheduler.tick();
 
-    expect(ctx.call).toHaveBeenCalledTimes(2);
-    expect(ctx.completeRun).toHaveBeenCalledWith(
-      "run-1",
-      expect.objectContaining({ status: "failed", error: "company-a token missing" }),
-    );
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-2", expect.objectContaining({ status: "succeeded" }));
-  });
-
-  it("returns one run per configured company from a manual trigger of a company-scoped job", async () => {
-    const ctx = setup({ scope: "company", companyIds: ["company-a", "company-b"] });
-    ctx.setWhereResult([]);
-    const result = await ctx.scheduler.triggerJob(JOB_ID, "manual");
-
-    expect(result).toEqual({
-      runId: "run-1",
-      jobId: JOB_ID,
-      runs: [
-        { runId: "run-1", companyId: "company-a" },
-        { runId: "run-2", companyId: "company-b" },
-      ],
+    it("runs one named company, and refuses an unconfigured one or an instance job", async () => {
+      const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b], due: false });
+      await t.start();
+      const result = await t.scheduler.triggerJob(t.job.id, "manual", { companyId: b });
+      await t.settled(1);
+      expect(result.runs).toEqual([{ runId: result.runId, companyId: b }]);
+      await expect(t.scheduler.triggerJob(t.job.id, "manual", { companyId: c })).rejects.toThrow(/has not configured plugin/);
+      await f.reset();
+      const instance = await f.setup({ authorized: [a], due: false });
+      await instance.start();
+      await expect(instance.scheduler.triggerJob(instance.job.id, "manual", { companyId: a })).rejects.toThrow(/instance-scoped/);
+      expect(await instance.runs()).toEqual([]);
     });
-    await vi.waitFor(() => expect(ctx.completeRun).toHaveBeenCalledTimes(2));
-    expect(runJobParams(ctx.call).map((p) => [p.companyId, p.job.runId, p.job.trigger])).toEqual([
-      ["company-a", "run-1", "manual"],
-      ["company-b", "run-2", "manual"],
-    ]);
-  });
 
-  it("retries a company-scoped job for one named company only", async () => {
-    const ctx = setup({ scope: "company", companyIds: ["company-a", "company-b"] });
-    ctx.setWhereResult([]);
-    const result = await ctx.scheduler.triggerJob(JOB_ID, "retry", { companyId: "company-b" });
-
-    expect(result.runs).toEqual([{ runId: "run-1", companyId: "company-b" }]);
-    expect(ctx.createRun).toHaveBeenCalledWith(
-      expect.objectContaining({ trigger: "retry", companyId: "company-b" }),
-    );
-    await vi.waitFor(() => expect(ctx.completeRun).toHaveBeenCalledTimes(1));
-    expect(runJobParams(ctx.call).map((p) => p.companyId)).toEqual(["company-b"]);
-  });
-
-  it("dispatches nothing for a company-scoped job when no company is configured", async () => {
-    const ctx = setup({ scope: "company", companyIds: [] });
-    await ctx.scheduler.tick();
-
-    expect(ctx.call).not.toHaveBeenCalled();
-    expect(ctx.completeRun).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ status: "failed", error: expect.stringContaining("no host-configured companies") }),
-    );
-    expect(ctx.createRun.mock.calls.every((args) => args[0].companyId === undefined)).toBe(true);
-
-    ctx.createRun.mockClear();
-    ctx.setWhereResult([]);
-    await expect(ctx.scheduler.triggerJob(JOB_ID, "manual")).rejects.toThrow(/no host-configured companies/);
-    expect(ctx.createRun).not.toHaveBeenCalled();
-    expect(ctx.call).not.toHaveBeenCalled();
-  });
-
-  it("refuses a retry of a company-scoped job without the original company", async () => {
-    const ctx = setup({ scope: "company", companyIds: ["company-a", "company-b"] });
-    ctx.setWhereResult([]);
-    await expect(ctx.scheduler.triggerJob(JOB_ID, "retry")).rejects.toThrow(/original company/);
-    expect(ctx.createRun).not.toHaveBeenCalled();
-    expect(ctx.call).not.toHaveBeenCalled();
-  });
-
-  it("rejects a per-company trigger for an unconfigured company or an instance-scoped job", async () => {
-    const company = setup({ scope: "company", companyIds: ["company-a"] });
-    company.setWhereResult([]);
-    await expect(company.scheduler.triggerJob(JOB_ID, "manual", { companyId: "company-z" }))
-      .rejects.toThrow(/has not configured plugin/);
-
-    const instance = setup({ scope: "instance", companyIds: ["company-a"] });
-    instance.setWhereResult([]);
-    await expect(instance.scheduler.triggerJob(JOB_ID, "manual", { companyId: "company-a" }))
-      .rejects.toThrow(/instance-scoped/);
-    expect(company.createRun).not.toHaveBeenCalled();
-    expect(instance.createRun).not.toHaveBeenCalled();
-  });
-
-  function timeoutError(workerSettled: Promise<void>) {
-    return Object.assign(new Error('RPC call "runJob" timed out after 1000ms'), {
-      code: -32002,
-      workerSettled,
+    it("retries only the company of the earlier run", async () => {
+      const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b], due: false });
+      await t.start();
+      const failed = await f.store.createRun({ jobId: t.job.id, pluginId: t.pluginId, trigger: "manual", companyId: b });
+      await f.store.completeRun(failed.id, { status: "failed" });
+      await expect(t.scheduler.triggerJob(t.job.id, "retry")).rejects.toThrow(/original company/);
+      await expect(t.scheduler.triggerJob(t.job.id, "retry", randomUUID())).rejects.toThrow("exact plugin job");
+      await expect(t.scheduler.triggerJob(t.job.id, "retry", { retryRunId: failed.id, companyId: a })).rejects.toThrow("differs");
+      const result = await t.scheduler.triggerJob(t.job.id, "retry", failed.id);
+      await t.settled(2);
+      expect(result.runs).toEqual([{ runId: result.runId, companyId: b }]);
+      expect(t.companiesCalled()).toEqual([b]);
     });
-  }
+  });
 
-  it("waits for a timed-out company run's handler to finish before starting the next company", async () => {
-    const events: string[] = [];
-    let finishCompanyA!: () => void;
-    const companyAHandlerDone = new Promise<void>((resolve) => {
-      finishCompanyA = resolve;
-    });
-    const ctx = setup({
-      scope: "company",
-      companyIds: ["company-a", "company-b"],
-      timedOutRunGraceMs: 5_000,
-      runJob: async (params) => {
+  describe("a company run that times out", () => {
+    it("lets the worker finish before starting the next company", async () => {
+      const events: string[] = [];
+      let finish!: () => void;
+      const handlerDone = new Promise<void>(resolve => { finish = resolve; });
+      const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b] });
+      t.call.mockImplementation(async (_id, _method, params) => {
         events.push(`start:${params.companyId}`);
-        if (params.companyId === "company-a") {
-          setTimeout(() => {
-            events.push("finish:company-a");
-            finishCompanyA();
-          }, 50);
-          throw timeoutError(companyAHandlerDone);
-        }
-      },
+        if (params.companyId !== a) return;
+        setTimeout(() => { events.push(`finish:${a}`); finish(); }, 50);
+        throw timeoutError(handlerDone);
+      });
+      await t.start();
+      expect((await t.settled(2)).map(row => row.status)).toEqual(["failed", "succeeded"]);
+      expect(events).toEqual([`start:${a}`, `finish:${a}`, `start:${b}`]);
     });
-    await ctx.scheduler.tick();
 
-    expect(events).toEqual(["start:company-a", "finish:company-a", "start:company-b"]);
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "failed" }));
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-2", expect.objectContaining({ status: "succeeded" }));
+    it("cancels the remaining companies when the worker never finishes", async () => {
+      const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b, c], options: { timedOutRunGraceMs: 30 } });
+      t.call.mockRejectedValueOnce(timeoutError(new Promise<void>(() => undefined)));
+      await t.start();
+      const rows = await t.settled(3);
+      expect(rows.map(row => row.status)).toEqual(["failed", "cancelled", "cancelled"]);
+      expect(rows[1]!.error).toContain(`timed-out run ${rows[0]!.id} for company "${a}" was still running`);
+      expect(t.companiesCalled()).toEqual([a]);
+    });
+
+    it("does not wait after the last company", async () => {
+      const t = await f.setup({ declaration: { scope: "company" }, authorized: [a], options: { timedOutRunGraceMs: 60_000 } });
+      t.call.mockRejectedValueOnce(timeoutError(new Promise<void>(() => undefined)));
+      await t.start();
+      expect((await t.settled(1))[0]!.status).toBe("failed");
+    });
   });
 
-  it("cancels the remaining company runs when a timed-out handler is still running after the grace period", async () => {
-    const ctx = setup({
-      scope: "company",
-      companyIds: ["company-a", "company-b", "company-c"],
-      timedOutRunGraceMs: 30,
-      runJob: async (params) => {
-        if (params.companyId === "company-a") throw timeoutError(new Promise<void>(() => undefined));
-      },
-    });
-    await ctx.scheduler.tick();
-
-    expect(runJobParams(ctx.call).map((p) => p.companyId)).toEqual(["company-a"]);
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "failed" }));
-    for (const runId of ["run-2", "run-3"]) {
-      expect(ctx.completeRun).toHaveBeenCalledWith(
-        runId,
-        expect.objectContaining({
-          status: "cancelled",
-          error: expect.stringContaining('timed-out run run-1 for company "company-a" was still running'),
-        }),
-      );
-    }
-  });
-
-  it("does not wait after a timeout on the last (or only) run", async () => {
-    const ctx = setup({
-      scope: "instance",
-      companyIds: [],
-      timedOutRunGraceMs: 60_000,
-      runJob: async () => {
-        throw timeoutError(new Promise<void>(() => undefined));
-      },
-    });
-    const startedAt = Date.now();
-    await ctx.scheduler.tick();
-    expect(Date.now() - startedAt).toBeLessThan(5_000);
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "failed" }));
-  });
-
-  it("closes already-created company runs as failed when a later run record cannot be created", async () => {
-    const ctx = setup({ scope: "company", companyIds: ["company-a", "company-b", "company-c"] });
-    let created = 0;
-    ctx.createRun.mockImplementation(async (input: { companyId?: string | null }) => {
-      created++;
-      if (created === 2) throw new Error("insert failed");
-      return { id: `run-${created}`, companyId: input.companyId ?? null };
-    });
-    await ctx.scheduler.tick();
-
-    expect(ctx.call).not.toHaveBeenCalled();
-    expect(ctx.completeRun).toHaveBeenCalledTimes(1);
-    expect(ctx.completeRun).toHaveBeenCalledWith(
-      "run-1",
-      expect.objectContaining({
-        status: "failed",
-        error: expect.stringContaining("creating the run records for this trigger failed: insert failed"),
-      }),
-    );
-
-    ctx.completeRun.mockClear();
-    created = 0;
-    ctx.setWhereResult([]);
-    await expect(ctx.scheduler.triggerJob(JOB_ID, "manual")).rejects.toThrow("insert failed");
-    expect(ctx.completeRun).toHaveBeenCalledTimes(1);
-    expect(ctx.completeRun).toHaveBeenCalledWith("run-1", expect.objectContaining({ status: "failed" }));
+  it("does not continue an old batch after the plugin is unregistered and registered again", async () => {
+    const t = await f.setup({ declaration: { scope: "company" }, authorized: [a, b] });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    t.call.mockImplementationOnce(() => gate);
+    await t.start();
+    await vi.waitFor(() => expect(t.call).toHaveBeenCalledOnce());
+    await t.scheduler.unregisterPlugin(t.pluginId);
+    await t.scheduler.registerPlugin(t.pluginId);
+    release();
+    expect((await t.settled(2)).map(row => [row.companyId, row.status])).toEqual([[a, "cancelled"], [b, "cancelled"]]);
+    expect(t.companiesCalled()).toEqual([a]);
   });
 });

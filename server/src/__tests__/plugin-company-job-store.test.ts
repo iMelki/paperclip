@@ -5,7 +5,10 @@ import { pluginJobStore } from "../services/plugin-job-store.js";
 function fixture() {
   const inserts: Record<string, unknown>[] = [];
   const predicates: { sql: string; params: unknown[] }[] = [];
-  const db = {
+  // Sync 2026-12-24: upstream wraps job/registry writes in db.transaction (work notifications);
+  // the fake runs the callback against itself.
+  const db: Record<string, unknown> = {
+    transaction: vi.fn(async (write: (tx: unknown) => Promise<unknown>) => write(db)),
     insert: vi.fn(() => ({ values: (value: Record<string, unknown>) => {
       inserts.push(value); return { returning: async () => [{ id: "synthetic-run", ...value }] };
     } })),

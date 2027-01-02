@@ -505,6 +505,8 @@ test("a new workflow on the fork's own machine needs the guard", () => {
   assert.ok(found.includes(missing) && found.includes(missing.replace("new.yml", "other.yaml")), found.join("\n"));
   const called = (target) => file("X").replace(/    runs-on: X\n    steps:\n.*\n/, `    uses: ${target}\n`);
   assert.deepEqual(validateOtherWorkflow("new.yml", called("./.github/workflows/release-smoke.yml")), []);
+  const calledByComment = called("./.github/workflows/release-smoke.yml").replace("  pull_request:", "  issue_comment:");
+  assert.deepEqual(validateOtherWorkflow("new.yml", calledByComment), ["new.yml: on block contains unsupported key issue_comment"]);
   assert.ok(validateOtherWorkflow("new.yml", called("someone/else/.github/workflows/x.yml@v1")).includes(missing));
   for (const unreadable of [
     "name: New\non: pull_request\njobs: { extra: { runs-on: self-hosted } }\n",
@@ -512,6 +514,56 @@ test("a new workflow on the fork's own machine needs the guard", () => {
   ]) {
     assert.notDeepEqual(validateOtherWorkflow("new.yml", unreadable), [], unreadable);
   }
+});
+
+test("a job that only runs in upstream's repository needs no guard, and nothing weaker passes", () => {
+  const upstream = "github.repository == 'paperclipai/paperclip'";
+  const guard = SAME_REPO_GUARD_LINE.replace(/^ {4}if: "|"$/g, "");
+  const file = (condition, event = "workflow_run") =>
+    `name: New\non:\n  ${event}:\njobs:\n  extra:\n    if: ${condition}\n    runs-on: [self-hosted, rf-paperclip]\n    steps:\n      - run: "true"\n`;
+  for (const condition of [
+    upstream,
+    `"${upstream}"`,
+    `\${{ ${upstream} }}`,
+    `"${upstream} && (github.event_name == 'push' || always())"`,
+    `"always() && (${upstream} && github.ref == 'refs/heads/master')"`,
+    `>-\n      ${upstream} &&\n      (startsWith(github.ref, 'CI · #') || contains(fromJSON('["a"]'), 'a'))`,
+  ]) {
+    assert.deepEqual(validateOtherWorkflow("new.yml", file(condition)), [], condition);
+  }
+  for (const condition of [
+    "github.repository != 'paperclipai/paperclip'",
+    "github.repository == 'paperclipai/paperclip-fork'",
+    `"!(${upstream})"`,
+    `"${upstream} || always()"`,
+    `"always() || ${upstream} && always()"`,
+    `"(${upstream} || always())"`,
+    `"(${upstream}) == false"`,
+    `"false == (${upstream})"`,
+    `"always() && 'a && ${upstream.replaceAll("'", "''")} && b'"`,
+    `true # && ${upstream}`,
+    `"true" # "x && ${upstream}"`,
+    `${upstream} && \${{ always() }}`,
+    `\${{ always() }} || \${{ ${upstream} }}`,
+    `"${upstream}\\x20"`,
+    `${upstream}\n      || always()`,
+    `>-\n      ${upstream}\n      || always()`,
+    `|\n      ${upstream}`,
+    `${upstream}\n    if: always()`,
+  ]) {
+    assert.ok(
+      validateOtherWorkflow("new.yml", file(condition)).includes("new.yml: extra job must carry the same-repo guard"),
+      condition,
+    );
+  }
+  const mixed = `${file(upstream)}  second:\n    runs-on: [self-hosted, rf-paperclip]\n    steps:\n      - run: "true"\n`;
+  assert.deepEqual(validateOtherWorkflow("new.yml", mixed), [
+    "new.yml: on block contains unsupported key workflow_run",
+    "new.yml: second job must carry the same-repo guard",
+  ]);
+  const further = `"${guard} && (github.event_name == 'push' || always())"`;
+  assert.deepEqual(validateOtherWorkflow("new.yml", file(further, "pull_request")), []);
+  assert.notDeepEqual(validateOtherWorkflow("new.yml", file(further.replace(" && (git", " || (git"), "pull_request")), []);
 });
 
 test("only the GitHub machines in use count as hosted", () => {
@@ -544,8 +596,8 @@ test("layouts that this check could misread are refused", () => {
   }
 });
 
-test("the two workflows without pull requests cannot start taking them", () => {
-  for (const name of ["docker.yml", "sync-upstream.yml"]) {
+test("the workflows without pull requests cannot start taking them", () => {
+  for (const name of ["docker.yml", "release.yml", "sync-upstream.yml"]) {
     const real = readWorkflow(name);
     for (const event of ["pull_request", "pull_request_target", "issue_comment", "workflow_run"]) {
       const broken = real.replace(/^on:\n/m, `on:\n  ${event}:\n`);

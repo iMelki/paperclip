@@ -5,16 +5,13 @@ import { describe, expect, it } from "vitest";
 import { BUNDLED_PLUGIN_CATALOG } from "../services/bundled-plugins.js";
 
 /**
- * Drift guard for the cloud image variant (Dockerfile `cloud` target).
+ * Drift guard for the explicit preview image (Dockerfile `cloud` target).
  *
- * The cloud image builds the sandbox-provider plugins named in the
+ * The preview image builds the sandbox-provider plugins named in the
  * CLOUD_BUNDLED_PLUGINS build arg so managed instances can auto-install
- * them from the bundled catalog at boot. That contract spans three places
- * that nothing else ties together: the Dockerfile ARG default, the docker
- * workflow's build-arg, and BUNDLED_PLUGIN_CATALOG. A rename or removal in
- * any one of them would otherwise surface only when the image build fails
- * on master — or worse, as a silent "bundle not present" skip at instance
- * boot.
+ * them from the bundled catalog at boot. The Dockerfile default and
+ * BUNDLED_PLUGIN_CATALOG must agree. Upstream retired its public cloud image,
+ * but the fork's docker.yml still publishes one, with its own build arg.
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -34,6 +31,7 @@ const dockerfileDefault = parseList(
   /^ARG CLOUD_BUNDLED_PLUGINS="([^"]*)"/m,
   "Dockerfile",
 );
+
 const workflowArg = parseList(
   workflow,
   /^\s*CLOUD_BUNDLED_PLUGINS=(.*)$/m,
@@ -45,7 +43,7 @@ describe("cloud image bundled plugins", () => {
     expect(workflowArg).toEqual(dockerfileDefault);
   });
 
-  it.each([...new Set([...dockerfileDefault, ...workflowArg])])(
+  it.each(dockerfileDefault)(
     "plugin %s is buildable and resolvable by the auto-installer",
     (name) => {
       const dir = path.join(repoRoot, "packages", "plugins", "sandbox-providers", name);

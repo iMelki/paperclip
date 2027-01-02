@@ -1,13 +1,13 @@
 import { createPluginJobEnvelope, type PluginJobTrigger } from "./plugin-job-scope.js";
 
 export interface ScopedPluginJobRun { id: string; companyId: string | null }
-interface RunOutcome { status: "succeeded" | "failed" | "cancelled"; error?: string; durationMs: number }
+export interface PluginJobRunOutcome { status: "succeeded" | "failed" | "cancelled"; error?: string; durationMs: number }
 export interface PluginJobBatchPorts {
   isCurrent(): boolean;
   isWorkerRunning(): boolean;
   isCompanyAuthorized(companyId: string): Promise<boolean>;
   markRunning(runId: string): Promise<void>;
-  completeRun(runId: string, outcome: RunOutcome): Promise<void>;
+  completeRun(runId: string, outcome: PluginJobRunOutcome): Promise<void>;
   call(params: ReturnType<typeof createPluginJobEnvelope>, timeoutMs: number): Promise<unknown>;
   isTimeout(error: unknown): boolean;
   /**
@@ -38,7 +38,7 @@ export async function dispatchPluginJobBatch(
       continue;
     }
     const startedAt = now();
-    let outcome: RunOutcome;
+    let outcome: PluginJobRunOutcome;
     try {
       if (run.companyId !== null && !(await ports.isCompanyAuthorized(run.companyId))) {
         throw new Error("Company is no longer authorized for this job; execution refused");

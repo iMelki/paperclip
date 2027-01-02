@@ -12,7 +12,8 @@ import { createToolGatewayService } from "../services/tool-gateway.js";
 import { BOARD_IMPORT_FIXTURE_SETUP_TIMEOUT_MS, startBoardImportFixtureDatabase } from "./helpers/board-import-fixture-db.js";
 
 const { nativeExecutor, syntheticDispatch } = vi.hoisted(() => ({ nativeExecutor: vi.fn(), syntheticDispatch: vi.fn() }));
-vi.mock("../services/tool-access.js", () => ({
+vi.mock("../services/tool-access.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../services/tool-access.js")>(),
   toolAccessService: () => ({ executeGitHubOAuthTool: nativeExecutor }),
 }));
 
@@ -159,8 +160,13 @@ describe("native GitHub gateway boundary (mandatory isolated PostgreSQL)", () =>
     const request = await parkedWrite(fixture);
     expect(request.approvalId).toEqual(expect.any(String));
     expect(nativeExecutor).not.toHaveBeenCalled();
+    // Upstream lets the review itself resolve the formal approval, for a person who may.
+    // This user holds no board membership, so the write stays held and undecided.
     await expect(fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id,
-      actor: { userId: "synthetic-board-user" } })).rejects.toMatchObject({ reasonCode: "formal_approval_required" });
+      actor: { userId: "synthetic-board-user" } })).rejects.toMatchObject({ reasonCode: "formal_approval_forbidden" });
+    const [heldApproval] = await db.select().from(approvals).where(eq(approvals.id, request.approvalId!));
+    expect(heldApproval).toMatchObject({ status: "pending", decidedByUserId: null });
+    expect(nativeExecutor).not.toHaveBeenCalled();
     await approveFormal(fixture, request.approvalId!);
     await fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id,
       actor: { userId: "synthetic-board-user" } });
@@ -170,10 +176,10 @@ describe("native GitHub gateway boundary (mandatory isolated PostgreSQL)", () =>
     expect(invocation).toMatchObject({ status: "succeeded", approvalState: "approved" });
     const [approvedRequest] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.id, request.id));
     expect(approvedRequest).toMatchObject({ id: request.id, invocationId: request.invocationId,
-      approvalId: request.approvalId, status: "approved" });
+      approvalId: request.approvalId, status: "executed" });
     const repeated = await fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id,
       actor: { userId: "synthetic-board-user" } });
-    expect(repeated).toEqual(approvedRequest);
+    expect(repeated).toMatchObject(approvedRequest!);
     const [requestAfterRepeat] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.id, request.id));
     expect(requestAfterRepeat).toEqual(approvedRequest);
     const [invocationAfterRepeat] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, request.invocationId));
@@ -226,14 +232,23 @@ describe("native GitHub gateway boundary (mandatory isolated PostgreSQL)", () =>
     expect(invocation).toMatchObject({ status: "failed", errorCode: "signed_arguments_mismatch" });
   });
 
-  it.each(["expired", "no-human-decision"])("holds an approved native write with %s", async failure => {
+  it("refuses to approve an expired native write and leaves it undispatched", async () => {
     const fixture = await createFixture(db);
     const request = await parkedWrite(fixture);
     await approveFormal(fixture, request.approvalId!);
-    if (failure === "expired") await db.update(toolActionRequests).set({ expiresAt: new Date(0) })
-      .where(eq(toolActionRequests.id, request.id));
-    if (failure === "no-human-decision") await db.update(approvals).set({ decidedByUserId: null })
-      .where(eq(approvals.id, request.approvalId!));
+    await db.update(toolActionRequests).set({ expiresAt: new Date(0) }).where(eq(toolActionRequests.id, request.id));
+    await expect(fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id,
+      actor: { userId: "synthetic-board-user" } })).rejects.toMatchObject({ reasonCode: "action_expired" });
+    expect(nativeExecutor).not.toHaveBeenCalled();
+    const [invocation] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, request.invocationId));
+    expect(invocation).toMatchObject({ status: "awaiting_approval", startedAt: null });
+  });
+
+  it("holds an approved native write with no human decision", async () => {
+    const fixture = await createFixture(db);
+    const request = await parkedWrite(fixture);
+    await approveFormal(fixture, request.approvalId!);
+    await db.update(approvals).set({ decidedByUserId: null }).where(eq(approvals.id, request.approvalId!));
     await fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id,
       actor: { userId: "synthetic-board-user" } });
     expect(nativeExecutor).not.toHaveBeenCalled();
@@ -283,10 +298,10 @@ describe("native GitHub gateway boundary (mandatory isolated PostgreSQL)", () =>
     expect(syntheticDispatch).toHaveBeenCalledTimes(1);
     const [approvedRequest] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.id, request.id));
     expect(approvedRequest).toMatchObject({ id: request.id, invocationId: request.invocationId,
-      approvalId: request.approvalId, status: "approved" });
+      approvalId: request.approvalId, status: "failed" });
     const repeated = await fixture.gateway.approveActionRequest({ companyId: fixture.company.id, actionRequestId: request.id,
       actor: { userId: "synthetic-board-user" } });
-    expect(repeated).toEqual(approvedRequest);
+    expect(repeated).toMatchObject(approvedRequest!);
     const [requestAfterRepeat] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.id, request.id));
     expect(requestAfterRepeat).toEqual(approvedRequest);
     const [invocationAfterRepeat] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, request.invocationId));
@@ -312,8 +327,12 @@ describe("native GitHub gateway boundary (mandatory isolated PostgreSQL)", () =>
       actor: { userId: "synthetic-board-user" } });
     const [invocation] = await db.select().from(toolInvocations).where(eq(toolInvocations.id, request.invocationId));
     expect(invocation).toMatchObject({ status: "failed", errorCode: "github_write_outcome_unknown", resultSummary: null });
+    // The used approval cannot run again: repeating the write needs a new board decision.
     await expect(fixture.gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: writeArgs }))
-      .rejects.toMatchObject({ reasonCode: "github_write_outcome_unknown", details: { dispatched: true, outcomeUnknown: true } });
+      .rejects.toMatchObject({ reasonCode: "approval_required" });
+    const requests = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, fixture.company.id));
+    expect(requests).toHaveLength(2);
+    expect(requests.find((row) => row.id !== request.id)).toMatchObject({ status: "pending" });
     expect(nativeExecutor).toHaveBeenCalledTimes(1);
     expect(syntheticDispatch).toHaveBeenCalledTimes(1);
   });

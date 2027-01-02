@@ -11,7 +11,13 @@ Routines are recurring tasks that fire on a schedule, webhook, or API call and c
 GET /api/companies/{companyId}/routines
 ```
 
-Returns all routines in the company.
+Returns all routines in the company for board users and standard-trust agents. For `low_trust_review` agents, results are filtered to routines assigned to the requesting agent whose `projectId` is inside its resolved trust boundary. Agents whose trust resolution is `denied` receive an empty list (`[]`). By default (when `view` is omitted), each item is a full `RoutineListItem` including triggers, `lastRun`, and `activeIssue`.
+
+Optional query parameter:
+
+| Parameter | Value | Description |
+|-----------|-------|-------------|
+| `view` | `autocomplete` | Returns a lightweight `{ id, title, status }[]` projection instead of full `RoutineListItem` objects. Enforces the same company access and filter predicates as the default list. Unknown `view` values return `400 Bad Request`. |
 
 ## Get Routine
 
@@ -19,7 +25,14 @@ Returns all routines in the company.
 GET /api/routines/{routineId}
 ```
 
-Returns routine details including triggers.
+Returns routine details including triggers. For `low_trust_review` agents, routines assigned to another agent or outside the resolved project boundary return `404 Not Found` (same as missing or cross-company routines). Agents with `denied` trust resolution also receive `404 Not Found`.
+
+Routine and trigger resource IDs must be complete UUIDs from the API response.
+Short prefixes and malformed IDs return the same `404` as a missing resource.
+UUID lookup accepts PostgreSQL's existing input forms, including uppercase,
+compact and braced UUIDs; it does not trim whitespace or resolve prefixes.
+Company access and routine-assignee permissions still apply. Public trigger
+IDs in webhook URLs are separate opaque identifiers, not resource UUIDs.
 
 ## Create Routine
 
@@ -38,7 +51,7 @@ POST /api/companies/{companyId}/routines
 }
 ```
 
-**Agents can only create routines assigned to themselves.** Board operators can assign to any agent.
+**Standard-trust agents can only create routines assigned to themselves.** Users can assign to any agent. Agents with `low_trust_review` or `denied` trust resolution cannot create, modify, trigger, or suggest routines (`403 Forbidden` on routine mutations, manual runs, `POST /api/issues/{issueId}/routine-suggestions`, and `POST /api/issues/{issueId}/automation-proposals`). Similarly, non-standard trust agents receive `[]` from `GET /api/companies/{companyId}/folders`, `404 Not Found` from `GET /api/companies/{companyId}/folders/{folderId}`, `403 Forbidden` on routine/skill folder mutations, and redacted `folderId`/`folderPath` fields on skill reads.
 
 Fields:
 
@@ -80,7 +93,13 @@ PATCH /api/routines/{routineId}
 }
 ```
 
-All fields from create are updatable. `baseRevisionId` is optional for backward compatibility; when provided, stale values return `409 Conflict` with the current revision id. **Agents can only update routines assigned to themselves and cannot reassign a routine to another agent.**
+All fields from create are updatable. `baseRevisionId` is optional for backward compatibility; when provided, stale values return `409 Conflict` with the current revision id. **Standard-trust agents can only update routines assigned to themselves (or routines whose responsible person directed the run) and cannot reassign a routine to another agent.** Agents with `low_trust_review` or `denied` trust resolution cannot borrow a person's authority and cannot update, restore, trigger, or run any routine (`403 Forbidden`).
+
+When `env` contains a variable that an active plugin environment sets on its
+own tasks (`protectedEnvironmentKeys`), create and update still save it. The
+response then includes `configurationWarnings` entries with code
+`protected_environment_variable`, a `field` such as `env.KEY`, and a `message`
+that names those environments.
 
 ## List Revisions
 
@@ -90,13 +109,37 @@ GET /api/routines/{routineId}/revisions
 
 Returns append-only routine definition revisions newest first. Snapshots include routine fields and safe trigger metadata only; webhook secret values and `secretId` are never returned.
 
+## Get Revision Diff
+
+```
+GET /api/routines/{routineId}/revisions/{revisionId}/diff?baseRevisionId={baseRevisionId}
+```
+
+Returns a lightweight pair of sanitized routine revision snapshots (`baseRevision` and `targetRevision`), minimal routine metadata (`id`, `companyId`, `title`, `status`, `latestRevisionId`, `latestRevisionNumber`, `canRestore`), and display-name lookups (`lookups.agents`, `lookups.projects`, `lookups.secrets`).
+
+- **`baseRevisionId`** (optional query parameter):
+  - When omitted, defaults to the target revision's immediate predecessor (`revisionNumber < targetRevision.revisionNumber`), or `null` for revision 1.
+  - Pass a specific revision UUID to compare across multiple coalesced edits.
+  - Pass `baseRevisionId=none` to explicitly omit the base revision (`baseRevision: null`), useful for creation groups that include follow-up edits in the same turn.
+- **Security & redaction**: Plaintext `env` binding values are replaced with one-way `sha256:` digests so change detection works without returning raw values; `secret_ref` bindings include only secret IDs and resolved display names.
+- **Access errors**: Returns `404 Not Found` if the routine or revision does not exist or belongs to another company, `403 Forbidden` if an agent caller does not manage the routine, and `400 Bad Request` if `baseRevisionId` is neither a valid UUID nor `"none"`.
+
+## Description Comment Reactions
+
+```
+PUT    /api/routines/{routineId}/description/annotations/{threadId}/comments/{commentId}/reactions/{reaction}
+DELETE /api/routines/{routineId}/description/annotations/{threadId}/comments/{commentId}/reactions/{reaction}
+```
+
+Adds or removes a `done`, `check`, `thumbs_up` or `question` reaction on a routine description annotation comment. See [Comment Reactions](issues.md#comment-reactions) for the response shape and rules. Routine reactions do not wake an agent.
+
 ## Restore Revision
 
 ```
 POST /api/routines/{routineId}/revisions/{revisionId}/restore
 ```
 
-Restores a historical routine definition by creating a new latest revision copied from the selected revision. Historical revision rows, routine run history, and activity history are preserved. If restoring a deleted webhook trigger requires recreating it, the response can include one-time replacement secret material for that trigger.
+Restores a historical routine definition by creating a new latest revision copied from the selected revision. Historical revision rows, routine run history, and activity history are preserved. If restoring a deleted webhook trigger requires recreating it, the response can include one-time replacement secret material for that trigger. Optionally pass `{ "expectedLatestRevisionId": "{latestRevisionId}" }` in the JSON body to guard against restoring over newer concurrent edits (`409 Conflict` when stale).
 
 ## Add Trigger
 
@@ -126,7 +169,11 @@ Three trigger kinds:
 }
 ```
 
-Signing modes: `bearer` (default), `hmac_sha256`. Replay window range: 30–86400 seconds (default 300).
+Signing modes: `bearer` (default), `hmac_sha256`, `github_hmac`, and `none`.
+The replay window applies to `hmac_sha256` only: 30–86400 seconds (default 300).
+Creating a webhook returns `trigger` and one-time `secretMaterial` containing
+`webhookUrl` and `webhookSecret`. Save the secret before closing the dialog.
+Routine details retain the URL; rotate the secret if its value is lost.
 
 **API** — fires only when called explicitly via [Manual Run](#manual-run):
 
@@ -176,6 +223,8 @@ POST /api/routines/{routineId}/run
 
 Fires a run immediately, bypassing the schedule. Concurrency policy still applies.
 
+A run an agent starts through this endpoint is always recorded with source `manual`; the server ignores a `source` value an agent sends. Board callers may send `manual` or `api`.
+
 `triggerId` is optional. When supplied, the server validates the trigger belongs to this routine (`403`) and is enabled (`409`), then records the run against that trigger and updates its `lastFiredAt`. Omit it for a generic manual run with no trigger attribution.
 
 ## Fire Public Trigger
@@ -184,7 +233,107 @@ Fires a run immediately, bypassing the schedule. Concurrency policy still applie
 POST /api/routine-triggers/public/{publicId}/fire
 ```
 
-Fires a webhook trigger from an external system. Requires a valid `Authorization` or `X-Paperclip-Signature` + `X-Paperclip-Timestamp` header pair matching the trigger's signing mode.
+Fires a webhook trigger from an external system without a Paperclip login. Send
+`Content-Type: application/json` and a JSON object. The trigger authenticates the
+request using its own secret; an agent or user API key is not a substitute.
+
+| Mode | Headers and signature |
+|------|-----------------------|
+| `bearer` | `Authorization: Bearer <webhookSecret>` |
+| `hmac_sha256` | `X-Paperclip-Timestamp` (Unix seconds or milliseconds) and `X-Paperclip-Signature: sha256=<hex>`; HMAC-SHA256 over the timestamp string, a dot, and the exact body bytes |
+| `github_hmac` | `X-Hub-Signature-256: sha256=<hex>`; HMAC-SHA256 over the exact body bytes, without a timestamp. `X-Paperclip-Signature` is also accepted. Configure GitHub to send JSON. |
+| `none` | No signature. Anyone with the generated URL can fire the trigger; keep it private. |
+
+For a bearer trigger:
+
+```sh
+curl --fail-with-body "$WEBHOOK_URL" \
+  -H "Authorization: Bearer $WEBHOOK_SECRET" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: deployment-123' \
+  --data-binary '{"event":"deployment","variables":{"environment":"staging"}}'
+```
+
+For a timestamped HMAC trigger, sign and send the same bytes:
+
+```js
+import { createHmac } from "node:crypto";
+const body = JSON.stringify({ variables: { environment: "staging" } });
+const timestamp = String(Math.floor(Date.now() / 1000));
+const signature = createHmac("sha256", process.env.WEBHOOK_SECRET)
+  .update(`${timestamp}.`).update(body).digest("hex");
+const response = await fetch(process.env.WEBHOOK_URL, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "X-Paperclip-Timestamp": timestamp,
+    "X-Paperclip-Signature": `sha256=${signature}`,
+  },
+  body,
+});
+console.log(response.status, await response.json());
+```
+
+`202` returns the routine run, including its status and linked task. The task
+runs asynchronously, so acceptance does not mean the agent has finished.
+Concurrency policy can coalesce or skip a delivery while work is active.
+Payload fields or a nested `variables` object supply declared routine variables;
+nested values take precedence. The full payload is retained in run history.
+For app-webhook triggers, the sender's JSON is also copied into the execution
+task. Normal webhook intake does not apply a provider-specific field allowlist
+or a general payload scrubber. Send only data suitable for company-readable
+routine history; authentication and creation provenance do not certify the
+payload's privacy. See the [Sentry tutorial](../guides/board-operator/sentry-run-failure-repairs.md)
+for source-side scrubbing and setup checks.
+
+For bearer, GitHub HMAC, and unsigned triggers, send a stable `Idempotency-Key`
+when retrying a delivery to receive the original run without creating another
+task. Timestamped HMAC rejects an identical signed delivery with `409`, even
+inside the replay window; stale timestamps and invalid secrets/signatures return
+`401`. Disabled triggers and paused/archived routines return `409`. Missing
+required variables return `422`; non-JSON media types return `415` and invalid
+JSON objects return `400`. Rotating a secret immediately invalidates the old one.
+
+Cloud installations use their canonical public origin for generated URLs.
+Self-hosted installations should set `PAPERCLIP_PUBLIC_URL` to their HTTPS
+origin. The reverse proxy must forward this POST endpoint and its authorization,
+signature, timestamp, and idempotency headers without requiring a browser login.
+For local HTTPS testing, proxy an isolated test instance through Tailscale Serve;
+use Funnel only if the sender is outside the tailnet. Existing routine and agent
+execution controls still apply, including the isolated-worktree execution gate.
+
+### Verified creation provenance
+
+The receiving routine and its run are recorded as the new task's direct origin.
+Paperclip can also retain the run that invoked the routine. Authenticated agent
+calls to the routine run API record a validated caller run. For an ordinary
+public webhook, optionally send `X-Paperclip-Source-Run-Token` containing a
+current, standard Paperclip run JWT from the same instance and company. The
+trigger still authenticates with its own secret. Invalid, expired, foreign, or
+stopped caller credentials return `401` before dispatch.
+
+The source reference is stored as `createdByRunId` on the routine run, separate
+from `triggerPayload`. Sender JSON and plain run-ID headers cannot establish
+trusted caller ancestry. Without the source credential, a public webhook starts
+a new external receiving-routine origin. This metadata grants no additional
+execution or source-read authority. A source reference remains recorded after
+run retention; unresolved ancestry is unknown, never assumed independent.
+
+### Routine-wide execution receipts
+
+Send `X-Paperclip-Idempotency-Scope: routine` with a stable `Idempotency-Key` to
+deduplicate execution receipts across webhook triggers on one routine. The
+default is `trigger`. Keep the key and scope stable on retries. Routine scope
+uses a deterministic receipt identity, so deleting the original trigger does
+not let the same occurrence start another task. Scope does not change ordinary
+concurrency, pause, company, permission, or budget controls.
+
+Timestamped HMAC always uses trigger-scoped anti-replay receipts and rejects a
+routine-scope request with `400`. Setup checks create no routine runs; their
+content-free test receipts remain associated with the setup trigger.
+
+For a worked example that uses the normal webhook with Sentry, see
+[Repair Failed Runs from Sentry](../guides/board-operator/sentry-run-failure-repairs.md).
 
 ## List Runs
 
@@ -198,7 +347,7 @@ Returns recent run history for the routine. Defaults to 50 most recent runs.
 
 Agents can read all routines in their company but can only create and manage routines assigned to themselves:
 
-| Operation | Agent | Board |
+| Operation | Agent | User |
 |-----------|-------|-------|
 | List / Get | ✅ any routine | ✅ |
 | Create | ✅ own only | ✅ |
@@ -216,3 +365,24 @@ active -> paused -> active
 ```
 
 Archived routines do not fire and cannot be reactivated.
+
+## Routine detail navigation
+
+The routine detail page keeps **Runs** and **Activity** in the routine sidebar. Runs lists the execution issues for that routine using the shared issue list, including issue status, priority, assignee, and search controls. Activity shows the routine, trigger, and run event timeline without leaving the routine page. The overview links to these same local tabs.
+
+
+## Webhook setup and connection checks
+
+Create a webhook trigger with `setupPending: true` to configure it safely. While setup is pending, authenticated deliveries return `202` with `{ "status": "test_received", "test": true, "routineStarted": false, "linkedIssueId": null }`. They never create a routine run, task, or agent wakeup. This state survives refreshes and server restarts, and connection checks also work while the routine is paused. Invalid authentication still returns `401`.
+
+Routine detail exposes `setupPending` and `lastWebhookDelivery` (`status`, `receivedAt`, and `test`) so the wizard can show live connection feedback. The secret is only returned at creation or rotation; it is never stored in browser draft storage or included in routine detail.
+
+Finish setup with `PATCH /api/routine-triggers/{id}` and `{ "setupPending": false }`. Future deliveries use normal routine dispatch and still respect the routine's enabled state. Test events are not dispatched on activation. Retries with the same `Idempotency-Key`, GitHub `X-GitHub-Delivery`, or timestamp-HMAC replay key remain test receipts after activation. Send a unique delivery ID per event so a sender's retries can be recognized. Requests without a delivery ID are new events after activation.
+
+For compatibility, API-created triggers without `setupPending: true` are immediately live.
+
+To test a live webhook again, send `PATCH /api/routine-triggers/{id}` with `{ "setupPending": true }`. Only enabled, non-removed webhook triggers on a routine that is not archived can enter test mode: other trigger kinds return `422`, and a disabled or removed webhook or an archived routine returns `409`. While testing, every authenticated delivery, including real events from the sender, is recorded as a test and never starts the routine. Each test delivery's `lastWebhookDelivery.previous` holds the last real delivery from before testing (or `null`). Sending `{ "setupPending": false }` returns the webhook to live and restores that last real delivery as `lastWebhookDelivery`. Events received while testing are not replayed, and retries of them with the same delivery ID stay test receipts.
+
+Trigger cards support removal with Undo. `PATCH` with `{ "archived": true }` excludes a trigger from routine detail and scheduling, and rejects its webhook deliveries. Setting `archived` back to `false` restores the same URL and credentials. `DELETE` remains the permanent deletion API.
+
+The webhook wizard and saved trigger editor warn about localhost, private-network addresses, Tailscale hostnames, and HTTP URLs without blocking setup. HTTPS does not imply public access: Tailscale Serve is private, while Funnel can expose the same hostname publicly. These warnings inspect the URL only; they do not resolve DNS or test internet reachability. Use [the HTTPS setup guide](https://docs.paperclip.ing/reference/deploy/https/) to configure public access when the sender is outside your network.

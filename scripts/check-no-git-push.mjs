@@ -101,6 +101,8 @@ const SCANNABLE_EXTENSIONS = new Set([
   // Text fixtures (captured CLI output) are scanned, not skipped: the gate
   // reads them like any other file instead of failing on an unknown type.
   ".txt",
+  // Protocol Buffer schemas are plain text, so they are scanned like source.
+  ".proto",
 ]);
 
 const DECLARED_GENERATED_DIRECTORY_NAMES = new Set([
@@ -113,7 +115,9 @@ const DECLARED_GENERATED_DIRECTORY_NAMES = new Set([
 ]);
 
 const SKIP_FILENAME_SUFFIXES = [".d.ts", ".d.mts", ".d.cts"];
-const DECLARED_NON_RUNTIME_EXTENSIONS = new Set([".md"]);
+// Binary image fixtures (HEIF/HEIC) are not source text; declared non-runtime
+// so the gate skips them instead of failing closed on an unknown type.
+const DECLARED_NON_RUNTIME_EXTENSIONS = new Set([".md", ".heic"]);
 const DECLARED_NON_RUNTIME_FILENAMES = new Set(["LICENSE"]);
 
 // Exit code for "the scan itself is untrustworthy", kept distinct from 1

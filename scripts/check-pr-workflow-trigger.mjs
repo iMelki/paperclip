@@ -300,7 +300,8 @@ const SAME_REPO_GUARD =
   `"((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
 
 // The repository is public and the machine is the fork's own. Every job must carry
-// one of these exact guards. This is one layer; the repository's approval setting
+// one of these exact guards. Outside pr.yml it may also join the guard to further
+// conditions by "and". This is one layer; the repository's approval setting
 // for outside contributors is another and has to stay on.
 const ACCEPTED_GUARD_LINES = new Set([
   `    if: ${SAME_REPO_GUARD}`,
@@ -308,13 +309,69 @@ const ACCEPTED_GUARD_LINES = new Set([
 ]);
 const OWN_RUNNER_LINE = "    runs-on: [self-hosted, rf-paperclip]";
 
-function validateJobGuards(jobsBlock, jobNames, failures) {
+const UPSTREAM_ONLY_CONDITION = "github.repository == 'paperclipai/paperclip'";
+
+// The sync brings upstream's own workflows along. Their jobs need a condition that is only
+// true in upstream's repository, so they never run here, whatever event starts them.
+function runsOnlyUpstream(jobsBlock, jobName) {
+  return jobRequires(jobsBlock, jobName, UPSTREAM_ONLY_CONDITION);
+}
+
+// True only when the job cannot run unless `required` holds: its condition joins `required`
+// to everything else by "and". Anything that this cannot read with certainty counts as no.
+function jobRequires(jobsBlock, jobName, required) {
+  const lines = (extractEventBlock(jobsBlock, jobName) ?? "").split("\n");
+  const ifIndexes = lines.flatMap((line, index) => (/^    (?:if|"if"|'if')\s*:/.test(line) ? [index] : []));
+  if (ifIndexes.length !== 1) return false;
+  const first = /^    if: (.+)$/.exec(lines[ifIndexes[0]])?.[1].trim();
+  if (!first) return false;
+  const rest = [];
+  for (const line of lines.slice(ifIndexes[0] + 1)) {
+    if (line.trim() !== "" && !/^ {5}/.test(line)) break;
+    rest.push(line.trim());
+  }
+  const isBlock = first === ">-";
+  let condition = (isBlock ? rest : [first, ...rest]).join(" ").trim();
+  if (!isBlock) {
+    if (/^".*"$/.test(condition)) condition = condition.slice(1, -1).trim();
+    // A comment, an escape, or a second pair of quotes can read differently here than on GitHub.
+    if (/["#\\]/.test(condition)) return false;
+  }
+  const wrapped = /^\$\{\{(.*)\}\}$/.exec(condition);
+  if (wrapped) condition = wrapped[1].trim();
+  if (/\$\{\{|\}\}/.test(condition)) return false;
+  return conditionRequires(condition, required);
+}
+
+function conditionRequires(condition, required) {
+  return (splitTopLevelAnd(condition) ?? []).some((part) =>
+    part === required || (/^\(.*\)$/.test(part) && conditionRequires(part.slice(1, -1), required)));
+}
+
+// Gives the parts of "a && b && c", or null when a top-level "or" or an open bracket makes it unclear.
+function splitTopLevelAnd(condition) {
+  const parts = [""];
+  let depth = 0;
+  for (const token of condition.match(/'[^']*'|&&|\|\||[\s\S]/g) ?? []) {
+    if (token === "'") return null;
+    if (token === "(") depth += 1;
+    if (token === ")") depth -= 1;
+    if (depth < 0 || (depth === 0 && token === "||")) return null;
+    if (depth === 0 && token === "&&") parts.push("");
+    else parts[parts.length - 1] += token;
+  }
+  return depth === 0 ? parts.map((part) => part.trim().replace(/\s+/g, " ")) : null;
+}
+
+function validateJobGuards(jobsBlock, jobNames, failures, { allowFurtherConditions = false } = {}) {
   for (const jobName of jobNames) {
     const lines = (extractEventBlock(jobsBlock, jobName) ?? "").split("\n");
     const ifIndexes = lines.flatMap((line, index) => (/^    (?:if|"if"|'if')\s*:/.test(line) ? [index] : []));
     const nextLine = lines.slice(ifIndexes[0] + 1).find((line) => line.trim() !== "") ?? "";
     // The guard is complete on its own line; an indented next line would belong to the condition.
-    if (ifIndexes.length !== 1 || !ACCEPTED_GUARD_LINES.has(lines[ifIndexes[0]]) || /^ {5}/.test(nextLine)) {
+    const exactGuard = ACCEPTED_GUARD_LINES.has(lines[ifIndexes[0]]) && !/^ {5}/.test(nextLine);
+    if (ifIndexes.length !== 1 || !(exactGuard ||
+      (allowFurtherConditions && jobRequires(jobsBlock, jobName, SAME_REPO_GUARD.slice(1, -1))))) {
       failures.push(`${jobName} job must carry the same-repo guard`);
     }
     const runnerLines = lines.filter((line) => /^    (?:runs-on|"runs-on"|'runs-on')\s*:/.test(line));
@@ -343,8 +400,9 @@ function validateLayout(source) {
   return failures;
 }
 
-// These two start only on a push to this repository or by hand, never for a pull request.
-const WORKFLOWS_WITHOUT_PULL_REQUESTS = new Set(["docker.yml", "sync-upstream.yml"]);
+// These start only on a push to this repository, on a schedule, or by hand, never for a pull request.
+const WORKFLOWS_WITHOUT_PULL_REQUESTS = new Set(["docker.yml", "release.yml", "sync-upstream.yml"]);
+const EVENTS_WITHOUT_PULL_REQUESTS = ["push", "schedule", "workflow_dispatch"];
 
 // A job counts as hosted only if its runner is one of the GitHub machines in use. Anything
 // else, also a runner that cannot be read, is treated as the fork's own machine.
@@ -357,25 +415,34 @@ function usesOwnMachine(jobsBlock, jobNames) {
   });
 }
 
+// The called file carries the guard, so the caller only has to start on a known event.
+function callsLocalWorkflow(jobsBlock, jobNames) {
+  return jobNames.some((jobName) => /^    uses: \.\//m.test(extractEventBlock(jobsBlock, jobName) ?? ""));
+}
+
 export function validateOtherWorkflow(fileName, source) {
   const workflow = source.replaceAll("\r\n", "\n");
   const jobsBlock = extractTopLevelBlock(workflow, "jobs");
   const jobKeys = validatePlainMappingKeys(jobsBlock ?? "", 2, null, "jobs block");
   const jobNames = jobKeys.keys;
   const failures = [...jobKeys.failures, ...validateLayout(workflow)];
-  if (failures.length === 0 && !usesOwnMachine(jobsBlock, jobNames)) return [];
+  const localJobs = jobNames.filter((jobName) => !runsOnlyUpstream(jobsBlock, jobName));
+  if (failures.length === 0 && jobNames.length > 0 && localJobs.length === 0) return [];
+  const ownMachine = usesOwnMachine(jobsBlock, localJobs);
+  if (failures.length === 0 && !ownMachine && !callsLocalWorkflow(jobsBlock, localJobs)) return [];
   const exempt = WORKFLOWS_WITHOUT_PULL_REQUESTS.has(fileName);
   const events = validatePlainMappingKeys(
     extractTopLevelBlock(workflow, "on") ?? "",
     2,
-    new Set(exempt ? ["push", "workflow_dispatch"] : ["pull_request", "push", "workflow_dispatch"]),
+    // A called workflow sees its caller's event, so the guard in its jobs still holds.
+    new Set(exempt ? EVENTS_WITHOUT_PULL_REQUESTS : [...EVENTS_WITHOUT_PULL_REQUESTS, "pull_request", "workflow_call"]),
     "on block",
   );
   failures.push(...events.failures);
   if (events.keys.length === 0) failures.push("on block must name its events one per line");
   if (!exempt) {
     if (jobNames.length === 0) failures.push("workflow must define readable jobs");
-    validateJobGuards(jobsBlock ?? "", jobNames, failures);
+    if (ownMachine) validateJobGuards(jobsBlock ?? "", localJobs, failures, { allowFurtherConditions: true });
     validateGrants(workflow, failures);
   }
   return failures.map((failure) => `${fileName}: ${failure}`);

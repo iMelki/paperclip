@@ -7,6 +7,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { transformSync } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { splitWindowsAgentCommand } from "./acpx-engine/stock-runtime-options.js";
 
 const sourceDir = path.dirname(fileURLToPath(import.meta.url));
 const repository = path.resolve(sourceDir, "../../..");
@@ -15,7 +16,7 @@ const distributionPath = adapterRequire.resolve("@agentclientprotocol/codex-acp/
 const dependencyRequire = createRequire(distributionPath);
 const { applyPatch } = dependencyRequire("diff") as { applyPatch(source: string, patch: string): string | false };
 const original = fs.readFileSync(distributionPath, "utf8");
-const patch = fs.readFileSync(path.join(repository, "patches/@agentclientprotocol__codex-acp@1.13.1.patch"), "utf8");
+const patch = fs.readFileSync(path.join(repository, "patches/@agentclientprotocol__codex-acp@1.6.2.patch"), "utf8");
 // pnpm applies the pinned patch at install time, so a normal checkout already
 // holds the patched file. An unpatched file (an install that skipped patches)
 // gets the patch applied here, which also proves the hunk still matches.
@@ -204,20 +205,14 @@ describe("Paperclip Windows builtin ACP selection", () => {
     expect(chosen.command).not.toContain(".cmd");
   });
 
-  it("round-trips spaces, apostrophes and metacharacters through the installed ACPX Windows parser", async () => {
+  it("round-trips spaces, apostrophes and metacharacters through the Windows argv splitter ACPX launches with", async () => {
+    // ACPX 0.22 (upstream sync 2026-12-24) refuses raw command strings on
+    // Windows; prepareAcpx splits the selected command with
+    // splitWindowsAgentCommand into the argv array ACPX actually launches.
     const entrypoint = "C:\\pinned's package & tools\\codex-acp\\dist\\index.js";
     const node = "C:\\Program Files\\O'Brien & Co\\node.exe";
     const selected = await select("codex", "win32", false, entrypoint, node);
-    const acpxRequire = createRequire(path.join(repository, "packages/adapter-utils/package.json"));
-    const runtimeDir = path.dirname(acpxRequire.resolve("acpx/runtime"));
-    const chunk = fs.readdirSync(runtimeDir).find((name) => /^live-checkpoint-.*\.js$/.test(name));
-    if (!chunk) throw new Error("The pinned installed ACPX parser chunk is missing");
-    const source = fs.readFileSync(path.join(runtimeDir, chunk), "utf8");
-    const begin = source.indexOf("function splitCommandLine(");
-    const end = source.indexOf("function asAbsoluteCwd(", begin);
-    if (begin < 0 || end < 0) throw new Error("The installed ACPX parser function closure is missing");
-    const parse = vm.runInNewContext(source.slice(begin, end) + "\nsplitCommandLine", { process: { platform: "win32" } }) as (input: string) => { command: string; args: string[] };
-    expect(parse(selected.command)).toEqual({ command: node, args: [entrypoint] });
+    expect(splitWindowsAgentCommand(selected.command)).toEqual([node, entrypoint]);
   });
 
   it("falls back to the existing bin lookup when the pinned entrypoint cannot be resolved", async () => {

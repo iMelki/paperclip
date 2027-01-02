@@ -125,7 +125,7 @@ describeEmbeddedPostgres("GitHub Project mirror routes", () => {
     await ctx.db.insert(agents).values({ id: agentId, companyId, name: "Synthetic agent", status: "idle" });
     await ctx.db.insert(externalObjects).values({ id: objectId, companyId, providerKey: "github", objectType: "issue",
       externalId: "example/fixture#issues/1", sanitizedCanonicalUrl: "https://github.com/example/fixture/issues/1",
-      canonicalIdentityHash: createHash("sha256").update(objectId).digest("hex"), liveness: "live",
+      canonicalIdentityHash: createHash("sha256").update(objectId).digest("hex"), liveness: "fresh",
       data: { nodeId: ISSUE_NODE, issueTitle: "Synthetic issue", state: "open" } });
     await ctx.db.insert(externalObjectMentions).values({ companyId, sourceIssueId: issueId, sourceKind: "description",
       objectId, providerKey: "github", objectType: "issue", confidence: "exact" });

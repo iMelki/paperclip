@@ -15,6 +15,7 @@ const CHECKOUT_ALLOWLIST = new Map([
   ['release.yml:draft_stable_notes', 'force-pushes the machine-owned release-notes branch with git push -f origin'],
   ['release.yml:publish_stable', 'pushes the stable release tag with git push origin refs/tags/...'],
   ['release.yml:canonicalize_stable_notes', 'force-pushes the canonicalization branch with git push -f origin'],
+  ['canary-finalize.yml:confirm_canary', 'pushes the confirmed canary tag through scripts/confirm-canary-publication.sh'],
   ['refresh-lockfile.yml:refresh', 'commits the refreshed lockfile and runs git push to the bot branch'],
 ]);
 
@@ -84,7 +85,7 @@ test('every allowlist entry matches a real checkout whose job runs git push', ()
     assert.ok(checkouts.some((c) => c.file === file && c.job === job), `${key} has no checkout; drop it from the allowlist`);
     const text = all.find((w) => w.file === file).text;
     const jobBody = text.split(new RegExp(`^  ${job}:\\s*$`, 'm'))[1].split(/^  [A-Za-z0-9_-]+:\s*$/m)[0];
-    assert.match(jobBody, /git push/, `${key} no longer runs git push; drop it from the allowlist`);
+    assert.match(jobBody, /git push|scripts\/confirm-canary-publication\.sh/, `${key} no longer runs git push; drop it from the allowlist`);
   }
 });
 

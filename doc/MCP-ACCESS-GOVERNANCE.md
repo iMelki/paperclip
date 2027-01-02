@@ -11,9 +11,9 @@ Operator guide for Paperclip's MCP tool access surface. Audience: board users an
 - [Quick start](#quick-start)
 - [Paperclip as MCP endpoint vs MCP gateway](#paperclip-as-mcp-endpoint-vs-mcp-gateway)
 - [Managed connections](#managed-connections)
-- [Install reachability versus authority](#install-reachability-versus-authority)
 - [Catalog and risk classification](#catalog-and-risk-classification)
 - [Profiles and bindings](#profiles-and-bindings)
+- [Scoped tool grants](#scoped-tool-grants)
 - [Policies](#policies)
 - [Approval flow and trust rules](#approval-flow-and-trust-rules)
 - [Runtime slots](#runtime-slots)
@@ -125,6 +125,30 @@ Paperclip plays two roles in the MCP graph, and confusing them is the most commo
 
 Operators usually mean *gateway* when they say "MCP access governance". For Paperclip-managed local adapter runs, Paperclip writes adapter MCP config that points at named gateway endpoints with short-lived scoped bearer tokens. Policies, approvals, and the audit log only exist for calls that enter gateway mode.
 
+Native assigned-tool responses larger than 500,000 encoded bytes are saved after gateway
+validation and redaction. The provider receives a bounded asset reference and
+uses `read_tool_result` to retrieve UTF-8 JSON pages. The entire result is preserved:
+each page includes the next byte offset until EOF.
+The reader fits each encoded page within 500,000 bytes, including JSON escaping,
+with space left for PRP framing. For native Claude Code runs, Paperclip caps
+assigned-tool results and saved-result pages at 24,000 encoded bytes to fit
+Claude Code's default MCP output limits. An oversized Claude result includes
+the first page and a cursor for the next page. Append the `data` chunks in
+order, then parse the complete JSON. Reading the saved response does not call
+the upstream tool again. The reader requires a currently authorized
+run, the same task and agent, and the existing asset/responsible-user access checks.
+It works when generic API tools are disabled. Storage uses the existing response
+capture quotas and audit path. A failure to save a completed action remains an
+uncertain delivery outcome; it must not invite an automatic repeat of the action.
+Saved provider content remains untrusted.
+
+Connected tool names reserve the `mcp__paperclip-assigned__` provider prefix
+within the 128-character limit. Short existing names stay compatible. Longer
+names use a readable prefix and a stable hash of the connection, application,
+and upstream tool identity; duplicate catalog entries also include their entry
+identity. Gateway metadata retains the original upstream name for dispatch,
+permissions, and audit. An alias never changes which connection executes a call.
+
 V1 does not claim host-wide MCP enforcement. If an unmanaged external client, hand-edited adapter config, or process outside the Paperclip-controlled workspace calls an upstream MCP server directly, Paperclip can warn about known overlapping config entries but cannot prevent or audit that bypass. Treat managed MCP config as a control-plane containment feature for Paperclip-launched agents, not as an endpoint firewall for the operator's whole machine.
 
 ## Managed connections
@@ -212,36 +236,31 @@ curl -fsS -X PATCH -H "Authorization: Bearer $BOARD_API_KEY" -H "Content-Type: a
 
 Connection statuses: `draft`, `active`, `disabled`, `archived`. Health statuses: `ok`, `unchecked`, `degraded`, `failed`, `error`, `missing_secret`.
 
-## Install reachability versus authority
-
-Installing a connection for an agent makes that connection discoverable to the
-agent runtime. It does not grant tool authority unless an explicit profile is
-also bound. New automation should always send
-`"accessMode": "reachability_only"` and manage authority through versioned,
-default-deny profiles:
+### Connection lifecycle
 
 ```sh
-curl -fsS -X PUT \
-  -H "Authorization: Bearer $BOARD_API_KEY" \
-  -H "Content-Type: application/json" \
-  "$PAPERCLIP_URL/api/tool-connections/$CONNECTION_ID/installs" \
-  -d '{
-    "accessMode": "reachability_only",
-    "installs": [{"targetType": "agent", "targetId": "'"$AGENT_ID"'"}]
-  }' | jq '{accessMode, reachabilityOnly, installOwnedAccessBindingCount, nonInstallOwnedAppBindingCount}'
+# Health check (no secrets in output)
+curl -fsS -X POST -H "Authorization: Bearer $BOARD_API_KEY" -H "Content-Type: application/json" \
+  "$PAPERCLIP_URL/api/tool-connections/$CONNECTION_ID/health-check" -d '{}' \
+  | jq '{connection: {healthStatus: .connection.healthStatus, healthMessage: .connection.healthMessage}}'
+
+# Catalog refresh (pulls schema, sets risk levels, quarantines unexpected writes)
+curl -fsS -X POST -H "Authorization: Bearer $BOARD_API_KEY" -H "Content-Type: application/json" \
+  "$PAPERCLIP_URL/api/tool-connections/$CONNECTION_ID/catalog/refresh" -d '{}' \
+  | jq '{discoveredCount, quarantinedCount}'
+
+# Enable
+curl -fsS -X PATCH -H "Authorization: Bearer $BOARD_API_KEY" -H "Content-Type: application/json" \
+  "$PAPERCLIP_URL/api/tool-connections/$CONNECTION_ID" \
+  -d '{"enabled": true, "status": "active"}' | jq '{id, enabled, status, healthStatus}'
+
+# Disable (does not delete; preserves audit history)
+curl -fsS -X PATCH -H "Authorization: Bearer $BOARD_API_KEY" -H "Content-Type: application/json" \
+  "$PAPERCLIP_URL/api/tool-connections/$CONNECTION_ID" \
+  -d '{"enabled": false, "status": "disabled"}' | jq '{id, enabled, status}'
 ```
 
-Read the same endpoint with `GET` after every install mutation and before every
-release receipt. It derives the current mode from persisted profile bindings;
-it does not repeat the last requested value. A partial install-owned binding
-set returns `409 install_access_state_inconsistent` instead of presenting a
-misleading access mode. A non-zero `nonInstallOwnedAppBindingCount` means an
-operator-owned `app:<connectionId>` binding still grants authority and must be
-reviewed separately.
-
-`extend_connection_access` exists only for backward-compatible attended
-operations. It creates install-owned app-profile bindings and should not be
-used by unattended factory roles.
+Connection statuses: `draft`, `active`, `disabled`, `archived`. Health statuses: `ok`, `unchecked`, `degraded`, `failed`, `error`, `missing_secret`.
 
 ## Catalog and risk classification
 
@@ -255,10 +274,7 @@ Each tool discovered on a connection becomes a **catalog entry** with a risk lev
 
 When a catalog refresh discovers a new write/destructive tool that did not exist on the prior schema, Paperclip sets `status: quarantined` and records the reason in `quarantineReason`. Quarantined entries are never returned to the agent's tool list until an operator reviews and re-enables them. This is the **changed-tool quarantine** rule and the primary defense against an upstream server silently adding a destructive verb.
 
-To inspect and re-enable quarantined entries, use the UI Catalog view or the
-company-scoped compare-and-set review route. Each decision supplies the
-catalog-entry id plus the exact current `versionHash` and `schemaHash`; changed
-hashes fail closed so a stale review cannot activate a different tool schema.
+To inspect and re-enable a quarantined entry, use the UI Catalog view, or PATCH the entry's status via the catalog routes (see [Reference](#reference)).
 
 ## Profiles and bindings
 
@@ -301,6 +317,28 @@ curl -fsS -H "Authorization: Bearer $BOARD_API_KEY" \
   "$PAPERCLIP_URL/api/companies/$COMPANY_ID/tools/profiles/effective/agents/$AGENT_ID" \
   | jq '{profileIds, allowedToolNames}'
 ```
+
+## Scoped tool grants
+
+A stored tool grant can restrict access with `scope.allow` and tool selectors.
+An explicit `allow` must contain a matching `tool:<name>`, `connection:<id>`, or
+`application:<id>`. Tool names can use the gateway name or the upstream name.
+If the scope also includes selectors, those selectors must match as well.
+
+For example, `{"allow":["tool:read_item"],"connectionId":"<connection-id>"}`
+allows that tool only on the selected connection. A matching allow entry does
+not override a mismatched connection selector.
+
+Unknown selector names, malformed values, empty restrictions, and non-object
+scopes deny access. Singular selectors require a nonempty string. Plural
+selectors require a nonempty array of nonempty strings. The supported selector
+names are `actorType`, `agentId`, `projectId`, `routineId`, `issueId`, `gatewayId`,
+`applicationId`, `connectionId`, `catalogEntryId`, `applicationKey`,
+`providerType`, `toolName`, and `riskLevel`, plus their plural forms.
+
+A null scope or an empty object preserves the existing unrestricted grant
+behavior. Discovery and execution evaluate the current grant. A revoked grant
+cannot authorize a later call merely because discovery previously listed it.
 
 ## Policies
 
@@ -456,10 +494,7 @@ These are intentional gaps as of the MCP Access Governance v1 launch. Track or w
 
 - **Audit-write failures are production incidents.** `mcp_runtime_audit_write_failures` is backed by the durable runtime metric counter and fires when MCP audit-event persistence fails. Treat any firing alert as a control-plane incident — page CloudOps and freeze tool calls until audit durability is restored.
 - **No CLI surface for tool access yet.** Connections, profiles, policies, approvals, and trust rules are managed via the UI and the REST API only. There is no `paperclipai tool ...` subcommand.
-- **Catalog review is explicit compare-and-set.** The review endpoint accepts a
-  bounded decision batch, but every entry still needs an explicit
-  `activate` or `keep_quarantined` decision with its current version and schema
-  hashes. Paperclip does not infer operator trust from tool names.
+- **No bulk catalog review.** When an upstream server adds many new tools at once, you review each quarantined entry individually. Bulk operations are planned but not in v1.
 - **Trust rules match exact argument shapes only.** A trust rule built from one approval covers calls whose canonical argument hash matches and whose catalog schema hash is unchanged. Wildcards and structural filters across the rest of the schema are not supported in v1.
 - **Rate limits are per-policy.** Rate limit counters are scoped to the matching policy and counter key. There is no cross-policy aggregation (e.g. "300 requests/hour across all GitHub policies"). Operators who need that wire two `rate_limit` policies and accept the additive behavior.
 - **Action request expiry is fixed by policy.** The approval card carries a server-set expiry; the human approver cannot extend it from the UI. If a request expires before approval, the agent must retry the tool call.
@@ -477,11 +512,9 @@ These are intentional gaps as of the MCP Access Governance v1 launch. Track or w
 | Profiles | `GET\|POST /api/companies/:companyId/tools/profiles`, `PATCH /api/tool-profiles/:id` | Entries: `POST /api/tool-profiles/:id/entries`, `PATCH\|DELETE /api/tool-profile-entries/:id`. |
 | Bindings | `POST /api/companies/:companyId/tools/profiles/:id/bind` and `…/unbind` | Targets: `company`, `agent`, `project`, `routine`, `issue`. |
 | Effective profile | `GET /api/companies/:companyId/tools/profiles/effective/agents/:agentId` | Use for QA proofs and debugging selector misses. |
-| Installs | `GET\|PUT /api/tool-connections/:connectionId/installs` | Reachability is separate from profile authority; GET derives and verifies the persisted mode. |
-| Catalog review | `POST /api/companies/:companyId/tools/connections/:connectionId/catalog/review` | Bounded compare-and-set decisions using the current bare SHA-256 version and schema hashes. |
 | Policies | `GET\|POST /api/companies/:companyId/tools/policies`, `PATCH\|DELETE /api/companies/:companyId/tools/policies/:id` | Types: `allow`, `block`, `require_approval`, `rate_limit`, `trust_rule`. |
 | Policy dry-run | `POST /api/companies/:companyId/tools/policy/test` | Structured `{ companyId, actor, request, runContext? }` body; decision returned under `.decision`. |
-| Gateway sessions | `POST /api/tool-gateway/sessions`, `POST /api/tool-gateway/sessions/:sessionId/revoke` | Board callers must supply `companyId`, `agentId`, `runId` to create and `companyId` to revoke; agent JWTs auto-fill from the token. Revocation invalidates the session immediately and emits `tool_gateway.session_revoked` without logging the raw session token. |
+| Gateway sessions | `POST /api/tool-gateway/sessions`, `POST /api/tool-gateway/sessions/:sessionId/revoke` | Board callers must supply `companyId`, `agentId`, `runId` to create and `companyId` to revoke; agent JWTs auto-fill from the token. A board caller needs permission to wake the agent. A session that a person opens acts as that person: it uses that person's own personal (user-owned) grants, or asks that person to connect, and never another member's personal grant. An approval or long-running provider task started from that session runs as the same person. Approvals and tasks started before this rule shipped have no recorded opener and keep the previous behavior until they expire (15 to 60 minutes). Company-shared connections are unchanged. Revocation invalidates the session immediately and emits `tool_gateway.session_revoked` without logging the raw session token. |
 | Gateway calls | `POST /api/tool-gateway/tools/call` | `X-Paperclip-Tool-Gateway-Token` header; body uses `tool` + `parameters`. Approval-required calls respond `409` with `reasonCode: approval_required` and an `actionRequestId`; the agent retries with `approvedActionRequestId`. |
 | Action requests | `POST /api/tool-gateway/action-requests/:id/approve` | Requires `companyId` (body or query). Listing is via the audit log: filter for `tool_gateway.approval_requested`. |
 | Trust rules | `POST /api/companies/:companyId/tools/action-requests/:id/trust-rule`, `POST /api/companies/:companyId/tools/trust-rules/:id/revoke` | Approval-derived allow policies. |

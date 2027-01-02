@@ -173,14 +173,14 @@ function GitHubOAuthCompanySetup({ companyId, companyName, companyScope }: {
         setMessage("Resuming the matching saved connection…");
         const started = await toolsApi.startOAuth(matches[0].id);
         if (started.connectionId !== matches[0].id || started.provider !== "github") throw new Error("The returned connection does not match this setup.");
-        if (!(Date.parse(started.expiresAt) > Date.now())) throw new Error("The sign-in request expired. Refresh saved setup before reconnecting.");
+        if (!started.expiresAt || !(Date.parse(started.expiresAt) > Date.now())) throw new Error("The sign-in request expired. Refresh saved setup before reconnecting.");
         authorizationUrl = started.authorizationUrl;
       } else {
         if (unknownCreates.current.has(draftKey(snapshot))) throw new Error("The previous save outcome is unknown. No matching saved draft was found; do not create another. Refresh connections or ask for recovery.");
         unknownCreates.current.add(draftKey(snapshot));
         setMessage("Preparing this company's GitHub connection…");
         const result = await toolsApi.connectApp(companyId, {
-          galleryKey: "github", methodKey: "rest-oauth", name: "GitHub OAuth",
+          galleryKey: "github", connectionMethodKey: "rest-oauth", name: "GitHub OAuth",
           credentialValues: { "credentials.clientId": snapshot.clientId.trim() },
           credentialSecretRefs: [{ configPath: "oauth.client_secret", secretId: snapshot.secret!.secretId,
             versionSelector: snapshot.secret!.version ?? "latest", required: true, label: "OAuth client secret" }],

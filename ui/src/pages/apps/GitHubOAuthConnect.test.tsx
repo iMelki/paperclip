@@ -166,7 +166,7 @@ describe("dedicated GitHub OAuth setup", () => {
   it("sends only public client ID and a scoped secret reference on explicit Connect", async () => {
     await render(); await fill(); await click("Connect GitHub");
     expect(api.connect).toHaveBeenCalledExactlyOnceWith("company-1", {
-      galleryKey: "github", methodKey: "rest-oauth", name: "GitHub OAuth",
+      galleryKey: "github", connectionMethodKey: "rest-oauth", name: "GitHub OAuth",
       credentialValues: { "credentials.clientId": DRAFT.clientId },
       credentialSecretRefs: [{ configPath: "oauth.client_secret", secretId: "secret-1", versionSelector: "latest", required: true, label: "OAuth client secret" }],
       configValues: { expectedGitHubLogin: DRAFT.expectedLogin },

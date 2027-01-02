@@ -14,11 +14,15 @@ concurrency:
 permissions:
   contents: read
 
+# One self-hosted machine runs these jobs, one after another. The heavy steps go
+# through scripts/ci/machine-guard.mjs, which ends a step before it uses up the
+# machine's memory or disk, and their time limits fit that machine.
 jobs:
   secret-scan:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 10
+    # The checkout alone took over 10 minutes when the machine stood still.
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -54,7 +58,7 @@ jobs:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     needs: [secret-scan]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 5
+    timeout-minutes: 20
     outputs:
       lockfile_regenerated: ${{ steps.regen_lockfile.outputs.regenerated }}
 
@@ -151,6 +155,7 @@ jobs:
       - name: Test deterministic pre-push selection and protocol
         run: >-
           node --test
+          ./scripts/check-staged-lockfile.test.mjs
           ./scripts/is-main-module.test.mjs
           ./scripts/pre-push-callers.test.mjs
           ./scripts/pre-push-test-selection.test.mjs
@@ -170,13 +175,19 @@ jobs:
           test "$passed" -ge 1
 
       - name: Test general-server shard partition
-        run: node --test ./scripts/__tests__/run-vitest-stable-shard.test.mjs
+        run: >-
+          node --test ./scripts/__tests__/run-vitest-stable-shard.test.mjs
+          ./scripts/__tests__/run-vitest-stable-shard.fork.test.mjs
 
       - name: Test e2e shard partition
-        run: node --test ./scripts/__tests__/e2e-shard.test.mjs
+        run: >-
+          node --test ./scripts/__tests__/e2e-shard.test.mjs
+          ./scripts/__tests__/e2e-shard.fork.test.mjs
 
       - name: Test release verify workflow wiring
-        run: node --test ./scripts/__tests__/release-verify-workflow.test.mjs
+        run: >-
+          node --test ./scripts/__tests__/release-verify-workflow.test.mjs
+          ./scripts/__tests__/release-verify-workflow.fork.test.mjs
 
       - name: Test standalone package build concurrency
         run: node --test ./scripts/__tests__/build-standalone-concurrency.test.mjs
@@ -233,7 +244,7 @@ jobs:
     name: Typecheck + Release Registry
     needs: [policy]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 20
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -259,54 +270,80 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Typecheck workspaces whose build scripts skip TypeScript
-        run: pnpm run typecheck:build-gaps
+        env:
+          # Checks the server in layers of under 6 GB. In one program it needs 10.
+          PAPERCLIP_TYPECHECK_LOW_MEMORY: "1"
+          PAPERCLIP_TSC_EMIT_ONLY: "1"
+        run: node scripts/ci/machine-guard.mjs --needs 7 pnpm run typecheck:build-gaps
 
       - name: Verify release registry test coverage
         run: |
-          pnpm run test:release-registry
-          node --test scripts/check-forbidden-tokens-core.test.mjs
+          node scripts/ci/machine-guard.mjs pnpm run test:release-registry
+          node --test scripts/check-forbidden-tokens-core.test.mjs scripts/ci/build-runner-test-programs.test.mjs scripts/ci/machine-guard.test.mjs scripts/ci/pause-tolerant-limits.test.mjs scripts/ci/pause-tolerant-limits-babel.test.mjs scripts/ci/pause-tolerant-limits-playwright.test.mjs scripts/ci/serialized-suite-memory.test.mjs scripts/ci/test-time-limit.test.mjs scripts/ci/with-owned-root.test.mjs scripts/vitest-temp-roots.test.mjs
 
   general_tests:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: General tests (${{ matrix.group_label }})
     needs: [policy]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           # The server suite is pinned to maxWorkers=1 (server/vitest.config.ts),
-          # so it can only be parallelized across runners. Shard it to keep this
-          # lane off the PR critical path. Five shards because the suite has
-          # grown to ~946s of serial vitest wall time (run 30930345729,
-          # 2026-08-04): at four shards the worst shard ran 311s and was the
-          # slowest check in the whole PR run; five brings each shard to ~196s
-          # of suite time (~240s job), level with the other ~250-300s lanes.
+          # so it can only be parallelized across runners. It has over five hours
+          # of recorded test time, and one self-hosted machine runs these jobs
+          # one after another. Ten shards don't make that shorter: they keep each
+          # job well under its time limit, and a job that the machine loses costs
+          # half an hour instead of an hour.
           - group: general-server
-            group_label: server (1/5)
+            group_label: server (1/10)
             shard_index: 0
-            shard_count: 5
+            shard_count: 10
           - group: general-server
-            group_label: server (2/5)
+            group_label: server (2/10)
             shard_index: 1
-            shard_count: 5
+            shard_count: 10
           - group: general-server
-            group_label: server (3/5)
+            group_label: server (3/10)
             shard_index: 2
-            shard_count: 5
+            shard_count: 10
           - group: general-server
-            group_label: server (4/5)
+            group_label: server (4/10)
             shard_index: 3
-            shard_count: 5
+            shard_count: 10
           - group: general-server
-            group_label: server (5/5)
+            group_label: server (5/10)
             shard_index: 4
-            shard_count: 5
+            shard_count: 10
+          - group: general-server
+            group_label: server (6/10)
+            shard_index: 5
+            shard_count: 10
+          - group: general-server
+            group_label: server (7/10)
+            shard_index: 6
+            shard_count: 10
+          - group: general-server
+            group_label: server (8/10)
+            shard_index: 7
+            shard_count: 10
+          - group: general-server
+            group_label: server (9/10)
+            shard_index: 8
+            shard_count: 10
+          - group: general-server
+            group_label: server (10/10)
+            shard_index: 9
+            shard_count: 10
           # workspaces-a was the slowest check in the fully-green PR run
           # 31371439296 (2026-08-10) at 319s, with the ui project's single
           # vitest invocation accounting for ~224s and the paperclipai CLI
@@ -348,16 +385,35 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build the Runner programs that these suites use
+        # Built beside the suites, they took 3 GB more memory than the machine has left.
+        if: matrix.group == 'general-server'
+        run: |
+          bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs \
+            node scripts/ci/build-runner-test-programs.mjs --group '${{ matrix.group }}' --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+
       - name: Run grouped general test suites
+        env:
+          # The machine has 8 CPUs, but often less than 7 GB of free memory. Three
+          # server suites at once took 7.8 GB and left it 1 GB.
+          PAPERCLIP_VITEST_MAX_WORKERS: ${{ matrix.group == 'general-server' && '2' || '3' }}
+          PAPERCLIP_TEST_POSTGRES_SHARED: "1"
+          # A longer pause of the machine isn't a stuck test file.
+          PAPERCLIP_VITEST_FILE_STALL_MS: "1800000"
+          # Room for one pause of about 90 seconds. See scripts/ci/test-time-limit.mjs.
+          PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000"
         run: |
           if [ -n "${{ matrix.shard_count }}" ]; then
-            pnpm test:run:general -- --group '${{ matrix.group }}' \
+            bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}' \
               --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
           else
-            pnpm test:run:general -- --group '${{ matrix.group }}'
+            bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm test:run:general -- --group '${{ matrix.group }}'
           fi
 
   daytona_plugin_tests:
@@ -445,7 +501,7 @@ jobs:
     name: Build
     needs: [policy]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 20
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -471,21 +527,32 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Verify Paperclip Runner
-        run: pnpm --filter @paperclipai/paperclip-runner check:all
+        # The Runner refuses agent files that another user could change, so its tests
+        # need folders that are ours.
+        env:
+          # Room for one pause of about 90 seconds. See scripts/ci/test-time-limit.mjs.
+          PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000"
+        run: bash scripts/ci/with-owned-root.sh node scripts/ci/machine-guard.mjs pnpm --filter @paperclipai/paperclip-runner check:all
 
       - name: Build
-        run: pnpm build
+        env:
+          # The typecheck job checks the server's types.
+          PAPERCLIP_TSC_EMIT_ONLY: "1"
+        run: node scripts/ci/machine-guard.mjs pnpm build
 
   verify_serialized_server:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Verify serialized server suites (${{ matrix.shard_label }})
     needs: [policy]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -536,18 +603,27 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Run serialized server test shard
-        run: pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+        env:
+          PAPERCLIP_TEST_POSTGRES_SHARED: "1"
+          # A longer pause of the machine isn't a stuck test file.
+          PAPERCLIP_VITEST_FILE_STALL_MS: "1800000"
+          # Room for one pause of about 90 seconds. See scripts/ci/test-time-limit.mjs.
+          PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000"
+        run: node scripts/ci/machine-guard.mjs pnpm test:run:serialized -- --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
 
   canary_dry_run:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: Canary Dry Run
     needs: [policy]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 20
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -573,6 +649,9 @@ jobs:
           node-version: 24
           package-manager-cache: false
 
+      - name: Set up the Runner's pinned Rust
+        uses: ./.github/actions/setup-runner-rust
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -587,6 +666,7 @@ jobs:
       - name: Release canary dry run via release.sh internal build
         env:
           USED_ARTIFACT_LOCKFILE: ${{ needs.policy.outputs.lockfile_regenerated || '0' }}
+          PAPERCLIP_TSC_EMIT_ONLY: "1"
         run: |
           git checkout -B master HEAD
           if [ "$USED_ARTIFACT_LOCKFILE" = "1" ]; then
@@ -598,14 +678,14 @@ jobs:
           else
             git checkout -- pnpm-lock.yaml
           fi
-          ./scripts/release.sh canary --skip-verify --dry-run
+          node scripts/ci/machine-guard.mjs ./scripts/release.sh canary --skip-verify --dry-run
 
   e2e_shards:
     if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     name: e2e shard (${{ matrix.shard_label }})
     needs: [policy]
     runs-on: [self-hosted, rf-paperclip]
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -657,6 +737,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build the packages the server loads
+        # The e2e server starts from source, but these packages export their
+        # built files only.
+        run: node scripts/ensure-plugin-build-deps.mjs
+
       - name: Verify runner Chrome
         # GitHub's Ubuntu runner image already ships Google Chrome, so use that
         # directly for the headless e2e lane instead of downloading Playwright
@@ -667,6 +752,9 @@ jobs:
         env:
           PAPERCLIP_E2E_SKIP_LLM: "true"
           PAPERCLIP_PLAYWRIGHT_CHANNEL: "chrome"
+          # Four browsers at once left the shared machine 1.6 GB of memory.
+          PAPERCLIP_E2E_MAX_WORKERS: "2"
+          PAPERCLIP_TEST_PAUSE_ALLOWANCE_MS: "120000"
           # Shards can meet on one machine, so each has its own port.
           PAPERCLIP_E2E_PORT: ${{ matrix.e2e_port }}
         run: |
@@ -676,7 +764,7 @@ jobs:
           specs="$(node ./scripts/e2e-shard.mjs \
             --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }})"
           echo "shard ${{ matrix.shard_label }} specs: $specs"
-          pnpm run test:e2e $specs
+          node scripts/ci/machine-guard.mjs pnpm run test:e2e $specs
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

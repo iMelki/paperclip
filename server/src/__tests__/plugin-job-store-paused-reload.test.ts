@@ -1,5 +1,6 @@
 /** Source-only proposal. No real database, filesystem fixture, timer or worker. */
 import { describe, expect, it, vi } from "vitest";
+import { SQL } from "drizzle-orm";
 import { pluginJobs } from "@paperclipai/db";
 import { pluginJobStore } from "../services/plugin-job-store.js";
 
@@ -20,7 +21,10 @@ function declaration(schedule = originalJob.schedule) {
 function makeJobFixture(jobs: Record<string, unknown>[] = [{ ...originalJob }], pluginExists = true) {
   const updates: Record<string, unknown>[] = [];
   const inserts: Record<string, unknown>[] = [];
-  const db = {
+  // Sync 2026-12-24: upstream wraps job/registry writes in db.transaction (work notifications);
+  // the fake runs the callback against itself.
+  const db: Record<string, unknown> = {
+    transaction: vi.fn(async (write: (tx: unknown) => Promise<unknown>) => write(db)),
     select: vi.fn(() => ({
       from: (table: unknown) => ({
         where: async () => table === pluginJobs ? jobs : pluginExists ? [{ id: pluginId }] : [],
@@ -32,10 +36,26 @@ function makeJobFixture(jobs: Record<string, unknown>[] = [{ ...originalJob }], 
         return { where: async () => undefined };
       },
     })),
-    insert: vi.fn(() => ({ values: async (values: Record<string, unknown>) => { inserts.push(values); } })),
+    // Sync 2026-12-24: upstream writes each declared job as one
+    // INSERT ... ON CONFLICT DO UPDATE. The fake routes the conflict `set` to
+    // `updates` when the row exists and the inserted values to `inserts` otherwise.
+    insert: vi.fn(() => ({
+      values: (values: Record<string, unknown>) => ({
+        onConflictDoUpdate: async ({ set }: { set: Record<string, unknown> }) => {
+          if (jobs.some((job) => job.jobKey === values.jobKey)) updates.push(set);
+          else inserts.push(values);
+        },
+      }),
+    })),
     delete: vi.fn(() => { throw new Error("Unexpected history deletion"); }),
   };
   return { db, updates, inserts, store: pluginJobStore(db as never) };
+}
+
+// The conflict set may carry status/nextRunAt only as SQL that reads the stored
+// row, never as a literal that would reactivate or reschedule a paused job.
+function expectRetainsStored(update: Record<string, unknown>, field: "status" | "nextRunAt") {
+  if (field in update) expect(update[field]).toBeInstanceOf(SQL);
 }
 
 describe("plugin declaration reload retains operator pause", () => {
@@ -43,11 +63,10 @@ describe("plugin declaration reload retains operator pause", () => {
     const fixture = makeJobFixture();
     await fixture.store.syncJobDeclarations(pluginId, [declaration(schedule)]);
     expect(fixture.updates).toHaveLength(1);
-    expect(fixture.updates[0]).not.toHaveProperty("status");
-    expect(fixture.updates[0]).not.toHaveProperty("nextRunAt");
+    expectRetainsStored(fixture.updates[0], "status");
+    expectRetainsStored(fixture.updates[0], "nextRunAt");
     expect(fixture.updates[0]).not.toHaveProperty("id");
-    if (schedule === originalJob.schedule) expect(fixture.updates[0]).not.toHaveProperty("schedule");
-    else expect(fixture.updates[0]).toHaveProperty("schedule", schedule);
+    expect(fixture.updates[0]).toHaveProperty("schedule", schedule);
     expect(fixture.inserts).toHaveLength(0);
     expect(fixture.db.delete).not.toHaveBeenCalled();
   });
@@ -58,14 +77,14 @@ describe("plugin declaration reload retains operator pause", () => {
     await fixture.store.syncJobDeclarations(pluginId, declarations);
     await fixture.store.syncJobDeclarations(pluginId, declarations);
     expect(fixture.updates).toHaveLength(2);
-    for (const update of fixture.updates) expect(update).not.toHaveProperty("status");
+    for (const update of fixture.updates) expectRetainsStored(update, "status");
     expect(fixture.inserts).toHaveLength(0);
   });
 
   it.each(["active", "failed"])("retains existing %s status on reload", async (status) => {
     const fixture = makeJobFixture([{ ...originalJob, status }]);
     await fixture.store.syncJobDeclarations(pluginId, [declaration("*/5 * * * *")]);
-    expect(fixture.updates[0]).not.toHaveProperty("status");
+    expectRetainsStored(fixture.updates[0], "status");
   });
 
   it("preserves the existing contract that genuinely new jobs start active", async () => {

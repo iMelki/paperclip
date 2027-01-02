@@ -1050,7 +1050,7 @@ describe("acquireEmbeddedStartLock", () => {
     const added = exitListenersSince(before);
     expect(added).toHaveLength(1);
     expect(existsSync(lockPath)).toBe(true);
-    added[0]();
+    added[0](0);
     expect(existsSync(lockPath)).toBe(false);
     release();
     expect(exitListenersSince(before)).toHaveLength(0);
@@ -1063,7 +1063,7 @@ describe("acquireEmbeddedStartLock", () => {
     rmSync(lockPath);
     const other = JSON.stringify({ pid: process.pid, token: "someone-else" });
     writeFileSync(lockPath, other);
-    onExit();
+    onExit(0);
     expect(readFileSync(lockPath, "utf8")).toBe(other);
     release();
   });

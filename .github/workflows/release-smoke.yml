@@ -48,7 +48,8 @@ jobs:
   # on the runner VM's systemd and require the installed service to end up
   # serving.
   smoke_service:
-    runs-on: ubuntu-latest
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 30
 
     steps:
@@ -103,7 +104,8 @@ jobs:
           retention-days: 14
 
   smoke:
-    runs-on: ubuntu-latest
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 45
 
     # Fixed here rather than read back out of the harness, so the `always()`
@@ -139,10 +141,13 @@ jobs:
         run: google-chrome --version
 
       - name: Launch Docker smoke harness
+        env:
+          INPUT_HOST_PORT: ${{ inputs.host_port }}
+          INPUT_PAPERCLIPAI_VERSION: ${{ inputs.paperclip_version }}
         run: |
-          HOST_PORT="${{ inputs.host_port }}" \
+          HOST_PORT="$INPUT_HOST_PORT" \
           DATA_DIR="$RUNNER_TEMP/release-smoke-data" \
-          PAPERCLIPAI_VERSION="${{ inputs.paperclip_version }}" \
+          PAPERCLIPAI_VERSION="$INPUT_PAPERCLIPAI_VERSION" \
           SMOKE_READY_TIMEOUT_SECONDS=420 \
           SMOKE_DETACH=true \
           SMOKE_METADATA_FILE="${{ runner.temp }}/release-smoke.env" \

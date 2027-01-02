@@ -25,9 +25,9 @@ async function createApp(actor: Record<string, unknown> = {
   isInstanceAdmin: false,
 }) {
   vi.resetModules();
-  const [{ errorHandler }, { coordinationRoutes }] = await Promise.all([
+  const [{ errorHandler }, { taskCoordinationRoutes }] = await Promise.all([
     import("../middleware/index.js"),
-    import("../routes/coordination.js"),
+    import("../routes/task-coordination.js"),
   ]);
 
   const app = express();
@@ -36,7 +36,7 @@ async function createApp(actor: Record<string, unknown> = {
     (req as any).actor = actor;
     next();
   });
-  app.use("/api", coordinationRoutes({} as any));
+  app.use("/api", taskCoordinationRoutes({} as any));
   app.use(errorHandler);
   return app;
 }

@@ -50,12 +50,12 @@
     "postpack": "node ../../../../scripts/restore-package-after-publish.mjs"
   },
   "dependencies": {
-    "modal": "^0.7.4"
+    "modal": "^0.12.0"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "typescript": "^5.7.3",
-    "vitest": "^4.1.8"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=24.11.0"

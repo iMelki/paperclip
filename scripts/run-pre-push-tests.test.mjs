@@ -15,8 +15,11 @@ import {
   TEST_CHILD_TIMEOUT_MS,
   TEST_PLAN_BUDGET_MS,
   TEST_STEP_MIN_START_MS,
+  UPSTREAM_MIRROR_REF,
+  UPSTREAM_MIRROR_SOURCE_URL,
   assertAdvertisedDevAncestor,
   assertPushMatchesWorkingTree,
+  excludeExactUpstreamMirror,
   executeTestPlan,
   listChangedWorkflowFiles,
   parsePushUpdates,
@@ -130,7 +133,7 @@ test("still refuses a local ref that is a different, short or arbitrary string",
   assert.throws(() => parsePushUpdates(`${ZERO} ${ZERO} refs/heads/old ${A}\n`), /invalid local ref/);
 });
 
-test("an existing topic ref uses authoritative dev as its exact test baseline", () => {
+test("an existing topic ref that fast-forwards uses its remote tip as its exact test baseline", () => {
   const calls = [];
   const git = (_repoRoot, args) => {
     calls.push(args);
@@ -154,8 +157,85 @@ test("an existing topic ref uses authoritative dev as its exact test baseline", 
       "git@example.test:paperclip.git", "refs/heads/dev",
     ],
     ["merge-base", "--is-ancestor", C, B],
-    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACDMRTUXB", C, B, "--"],
+    ["cat-file", "-e", `${A}^{commit}`],
+    ["merge-base", "--is-ancestor", A, B],
+    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=ACDMRTUXB", A, B, "--"],
   ]);
+});
+
+function baselineGit({ remoteTipResolves = true, remoteTipIsAncestor = true, calls = [] } = {}) {
+  return (_repoRoot, args) => {
+    calls.push(args);
+    if (args[0] === "remote") return "git@example.test:paperclip.git\n";
+    if (args[0] === "ls-remote") return `${C}\trefs/heads/dev\n`;
+    if (args[0] === "cat-file") {
+      if (!remoteTipResolves) throw new PrePushIntegrityError("git cat-file failed with exit 128", { exitCode: 128 });
+      return "";
+    }
+    if (args[0] === "merge-base") {
+      if (args[2] === A && !remoteTipIsAncestor) {
+        throw new PrePushIntegrityError("git merge-base failed with exit 1", { exitCode: 1 });
+      }
+      return "";
+    }
+    if (args[0] === "diff") return Buffer.from("server/src/a.ts\0");
+    throw new Error(`unexpected git call: ${args.join(" ")}`);
+  };
+}
+
+function diffBaseline(calls) {
+  const diff = calls.find((args) => args[0] === "diff");
+  return diff?.[5];
+}
+
+test("an existing-branch ancestor update selects tests from remoteSha..HEAD", () => {
+  const calls = [];
+  const changed = resolveOutgoingChangedFiles({
+    repoRoot: "C:/repo",
+    remoteName: "origin",
+    remoteLocation: "git@example.test:paperclip.git",
+    updates: parsePushUpdates(`refs/heads/sync/upstream-2026-12-24 ${B} refs/heads/sync/upstream-2026-12-24 ${A}\n`),
+    git: baselineGit({ calls }),
+  });
+  assert.deepEqual(changed, ["server/src/a.ts"]);
+  assert.equal(diffBaseline(calls), A);
+});
+
+test("a new branch falls back to the advertised dev baseline", () => {
+  const calls = [];
+  resolveOutgoingChangedFiles({
+    repoRoot: "C:/repo",
+    remoteName: "origin",
+    remoteLocation: "git@example.test:paperclip.git",
+    updates: parsePushUpdates(`refs/heads/topic ${B} refs/heads/topic ${ZERO}\n`),
+    git: baselineGit({ calls }),
+  });
+  assert.equal(diffBaseline(calls), C);
+  assert.equal(calls.some((args) => args[0] === "cat-file"), false);
+});
+
+test("a non-ancestor remote tip falls back to the advertised dev baseline", () => {
+  const calls = [];
+  resolveOutgoingChangedFiles({
+    repoRoot: "C:/repo",
+    remoteName: "origin",
+    remoteLocation: "git@example.test:paperclip.git",
+    updates: parsePushUpdates(`refs/heads/topic ${B} refs/heads/topic ${A}\n`),
+    git: baselineGit({ calls, remoteTipIsAncestor: false }),
+  });
+  assert.equal(diffBaseline(calls), C);
+});
+
+test("an unresolved remote tip falls back to the advertised dev baseline", () => {
+  const calls = [];
+  resolveOutgoingChangedFiles({
+    repoRoot: "C:/repo",
+    remoteName: "origin",
+    remoteLocation: "git@example.test:paperclip.git",
+    updates: parsePushUpdates(`refs/heads/topic ${B} refs/heads/topic ${A}\n`),
+    git: baselineGit({ calls, remoteTipResolves: false }),
+  });
+  assert.equal(diffBaseline(calls), C);
 });
 
 test("a real Git rename reports both deleted and added paths", () => {
@@ -246,6 +326,77 @@ test("pushed-ref ancestry distinguishes divergence from Git execution failure", 
       git: () => { throw original; },
     }),
     (error) => error === original,
+  );
+});
+
+test("only the exact upstream-mirror ref may omit the advertised dev object", () => {
+  const git = (_root, args) => {
+    if (args[0] === "ls-remote") return `${C}\trefs/heads/master\n`;
+    throw new PrePushIntegrityError("git merge-base failed with exit 1", { exitCode: 1 });
+  };
+  const assertRef = (remoteRef) => assertAdvertisedDevAncestor({
+    repoRoot: "C:/repo", remoteDevOid: A, localOid: C, remoteRef, git,
+  });
+  assert.equal(UPSTREAM_MIRROR_REF, "refs/heads/upstream-mirror");
+  assert.doesNotThrow(() => assertRef("refs/heads/upstream-mirror"));
+  const others = [
+    "refs/heads/dev", "refs/heads/master", "refs/heads/topic",
+    "refs/heads/upstream-mirror-2", "refs/heads/upstream-mirror/topic",
+    "refs/heads/agent/upstream-mirror", "refs/heads/Upstream-Mirror",
+    "refs/tags/upstream-mirror", "upstream-mirror",
+  ];
+  for (const remoteRef of others) {
+    assert.throws(() => assertRef(remoteRef), /must contain advertised refs\/heads\/dev object/, remoteRef);
+    const update = { localOid: C, remoteRef, remoteOid: ZERO, creation: true, deletion: false };
+    assert.deepEqual(
+      excludeExactUpstreamMirror({ repoRoot: "C:/repo", updates: [update], git }),
+      [update],
+      `${remoteRef} must keep its local test plan`,
+    );
+  }
+});
+
+test("upstream-mirror is refused unless it is exactly what upstream advertises", () => {
+  const calls = [];
+  const build = (advertisement) => (_root, args) => {
+    calls.push(args);
+    return advertisement;
+  };
+  const mirror = { localOid: C, remoteRef: UPSTREAM_MIRROR_REF, remoteOid: A, creation: false, deletion: false };
+  const topic = { ...mirror, remoteRef: "refs/heads/topic" };
+  const exact = build(`${C}\trefs/heads/master\n`);
+  assert.deepEqual(
+    excludeExactUpstreamMirror({ repoRoot: "C:/repo", updates: [mirror, topic], git: exact }),
+    [topic],
+  );
+  assert.deepEqual(calls, [[
+    "ls-remote", "--refs", "--heads", "--exit-code", "--",
+    UPSTREAM_MIRROR_SOURCE_URL, "refs/heads/master",
+  ]]);
+  assert.equal(UPSTREAM_MIRROR_SOURCE_URL, "https://github.com/paperclipai/paperclip.git");
+  for (const [advertisement, message] of [
+    [`${B}\trefs/heads/master\n`, /accepts only an exact copy of upstream/],
+    ["", /did not advertise exactly one/],
+    [`${C}\trefs/heads/other\n`, /did not advertise exactly one/],
+    [`${C}\trefs/heads/master\n${B}\trefs/heads/master\n`, /did not advertise exactly one/],
+  ]) {
+    assert.throws(
+      () => excludeExactUpstreamMirror({ repoRoot: "C:/repo", updates: [mirror], git: build(advertisement) }),
+      message,
+    );
+    assert.throws(
+      () => assertAdvertisedDevAncestor({
+        repoRoot: "C:/repo", remoteDevOid: A, localOid: C, remoteRef: UPSTREAM_MIRROR_REF, git: build(advertisement),
+      }),
+      message,
+    );
+  }
+  const offline = new PrePushIntegrityError("git ls-remote failed with exit 128", { exitCode: 128 });
+  assert.throws(
+    () => excludeExactUpstreamMirror({
+      repoRoot: "C:/repo", updates: [mirror], git: () => { throw offline; },
+    }),
+    (error) => error === offline,
   );
 });
 

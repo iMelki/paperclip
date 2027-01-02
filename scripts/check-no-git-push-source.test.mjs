@@ -338,3 +338,36 @@ test("shell single-quoted backslashes cannot keep later commands hidden", () => 
 test("command-shaped JavaScript regex literals are conservatively review-gated", () => {
   assert.equal(findGitPushOffenses("const forbidden = /git push/;\n", { relativePath: "adapter.ts" }).length, 1);
 });
+
+test("regex literals with quotes, backticks, classes, and escaped slashes do not desync later comments", () => {
+  const source = [
+    "const GITHUB_HOST_URL_RE =",
+    "  /(?:^|[\\s'\"`(\\[]})(?:(?:https?|ssh|git):\\/\\/(?:[^/\\s'\"`@]+@)?|git@)github\\.com(?::\\d+)?(?:[/:]|$|[\\s'\"`)\\]])/i;",
+    "const GH_CLI_UNAUTHENTICATED_PATTERNS = [",
+    "  /\\bto authenticate,\\s*please run\\s+[`'\"]?gh auth login[`'\"]?/i,",
+    "];",
+    "if (cmd.kind === \"git\" && cmd.subcommand === \"push\") {",
+    "  // A successful `git push` already proved remote write auth; quiet or",
+    "  // \"Everything up-to-date\" output may omit the remote URL.",
+    "}",
+    "",
+  ].join("\n");
+  assert.deepEqual(findGitPushOffenses(source, { relativePath: "server/src/detect.ts" }), []);
+  // Division is not a regex: the string after it must still be read as a string.
+  assert.deepEqual(
+    findGitPushOffenses("const ratio = total / count;\n// git push origin main\n", { relativePath: "a.ts" }),
+    [],
+  );
+});
+
+test("a real git push call after a regex literal is still caught", () => {
+  const source = [
+    "const QUOTE_RE = /[`'\"]/g;",
+    "const SLASH_RE = /\\\/\\/[/*]/;",
+    "await exec(\"git push origin main\");",
+    "",
+  ].join("\n");
+  const offenses = findGitPushOffenses(source, { relativePath: "packages/adapters/sample/src/index.ts" });
+  assert.equal(offenses.length, 1);
+  assert.equal(offenses[0].lineNumber, 3);
+});

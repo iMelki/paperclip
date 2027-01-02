@@ -3,6 +3,10 @@ import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createInviteRateLimiter } from "../services/invite-rate-limit.js";
 
+// Each test loads the access routes afresh. The first load compiles their whole
+// import graph, which alone takes over 20 seconds on a small machine.
+const ROUTE_LOAD_TIMEOUT_MS = 60_000;
+
 function createSelectChain(rows: unknown[]) {
   const query = {
     then(resolve: (value: unknown[]) => unknown) {
@@ -37,10 +41,8 @@ function createDbStub(...selectResponses: unknown[][]) {
 }
 
 async function createApp(db: Record<string, unknown>) {
-  const [{ accessRoutes }, { errorHandler }] = await Promise.all([
-    import("../routes/access.js"),
-    import("../middleware/index.js"),
-  ]);
+  const { errorHandler } = await import("../middleware/index.js");
+  const { accessRoutes } = await import("../routes/access.js");
   const app = express();
   app.use((req, _res, next) => {
     (req as any).actor = { type: "anon" };
@@ -91,7 +93,7 @@ describe("invite-token endpoint rate limiting", () => {
         details: { retryAfterSeconds: 60 },
       });
     },
-    20_000,
+    ROUTE_LOAD_TIMEOUT_MS,
   );
 
   it(
@@ -106,7 +108,7 @@ describe("invite-token endpoint rate limiting", () => {
         .send({});
       expect(limited.status).toBe(429);
     },
-    20_000,
+    ROUTE_LOAD_TIMEOUT_MS,
   );
 
   it(
@@ -127,6 +129,6 @@ describe("invite-token endpoint rate limiting", () => {
         .set("x-forwarded-for", "1.1.1.2");
       expect(spoofed.status).toBe(429);
     },
-    20_000,
+    ROUTE_LOAD_TIMEOUT_MS,
   );
 });

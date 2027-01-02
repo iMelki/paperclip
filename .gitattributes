@@ -11,3 +11,7 @@
 *.env text eol=lf
 *.env.* text eol=lf
 *.patch text eol=lf
+patches/*.patch whitespace=-space-before-tab
+# This patch changes files with Windows line endings, so it holds both kinds. Converting
+# them makes Git report the file as changed in every fresh checkout.
+patches/@grpc__grpc-js@1.14.5.patch -text

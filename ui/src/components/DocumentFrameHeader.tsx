@@ -1,3 +1,5 @@
+import { uiStyle } from "@/lib/ui-refresh";
+import { AgentAvatar, type AvatarAgent } from "./AgentAvatar";
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn, relativeTime } from "../lib/utils";
@@ -13,13 +15,13 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { AgentIcon } from "./AgentIconPicker";
 import { deriveInitials } from "./Identity";
 
 export type DocumentFrameHeaderRevisionActor = {
   kind: "agent" | "user" | "system";
   name: string;
   agentIcon?: string | null;
+  agent?: AvatarAgent;
   imageUrl?: string | null;
 };
 
@@ -50,25 +52,17 @@ export interface DocumentFrameHeaderProps {
   revisionMenu?: DocumentFrameHeaderRevisionMenu;
   updatedAt?: string | Date | null;
   updatedHref?: string;
-  sourceTrustSlot?: ReactNode;
   annotationSlot?: ReactNode;
   titleSlot?: ReactNode;
   actionsSlot?: ReactNode;
 }
 
 function RevisionActorAvatar({ actor }: { actor: DocumentFrameHeaderRevisionActor }) {
+  if (actor.kind === "agent") return <AgentAvatar agent={actor.agent} name={actor.name} size={20} />;
   return (
-    <Avatar size="xs" shape={actor.kind === "agent" ? "square" : "circle"} className="shrink-0">
-      {actor.kind === "agent" ? (
-        <AvatarFallback>
-          <AgentIcon icon={actor.agentIcon} className="h-3 w-3" />
-        </AvatarFallback>
-      ) : (
-        <>
-          {actor.imageUrl ? <AvatarImage src={actor.imageUrl} alt={actor.name} /> : null}
-          <AvatarFallback>{deriveInitials(actor.name)}</AvatarFallback>
-        </>
-      )}
+    <Avatar size="xs" className="shrink-0">
+      {actor.imageUrl ? <AvatarImage src={actor.imageUrl} alt={actor.name} /> : null}
+      <AvatarFallback>{deriveInitials(actor.name)}</AvatarFallback>
     </Avatar>
   );
 }
@@ -81,7 +75,6 @@ export function DocumentFrameHeader({
   revisionMenu,
   updatedAt,
   updatedHref,
-  sourceTrustSlot,
   annotationSlot,
   titleSlot,
   actionsSlot,
@@ -111,7 +104,6 @@ export function DocumentFrameHeader({
               {documentKey}
             </Badge>
           )}
-          {sourceTrustSlot}
           {revisionMenu ? (
             <DropdownMenu open={revisionMenu.open} onOpenChange={revisionMenu.onOpenChange}>
               <DropdownMenuTrigger asChild>
@@ -120,7 +112,7 @@ export function DocumentFrameHeader({
                   size="sm"
                   className={cn(
                     "h-auto px-1.5 py-0 text-(length:--text-micro) font-normal text-muted-foreground hover:text-foreground",
-                    revisionMenu.historicalPreview && "text-amber-700 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200",
+                    revisionMenu.historicalPreview && uiStyle("text-amber-700 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200", "text-warning hover:text-foreground"),
                   )}
                 >
                   rev {revisionMenu.displayedRevisionNumber}

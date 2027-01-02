@@ -35,6 +35,7 @@ const ecsTaskDefinition = JSON.parse(read("docker", "ecs-task-definition.json"))
   containerDefinitions: { name: string; image: string; linuxParameters?: { initProcessEnabled?: boolean } }[];
 };
 const reapingProbe = read("scripts", "assert-orphan-reaping.sh");
+const prewarmScript = read("scripts", "docker-pid1-prewarm.sh");
 const buildTest = read("scripts", "docker-build-test.sh");
 const dockerWorkflow = read(".github", "workflows", "docker.yml");
 
@@ -76,8 +77,8 @@ describe("server image init", () => {
     for (const line of lines) {
       expect(
         line,
-        "node must not inherit PID 1: wrap the entrypoint in tini so adopted orphans are reaped",
-      ).toBe('ENTRYPOINT ["/usr/bin/tini", "--", "docker-entrypoint.sh"]');
+        "node must not inherit PID 1: wrap the entrypoint in tini (as a subreaper) so adopted orphans are reaped",
+      ).toBe('ENTRYPOINT ["/usr/bin/tini", "-s", "--", "docker-entrypoint.sh"]');
     }
   });
 
@@ -91,6 +92,12 @@ describe("server image init", () => {
 
   it("keeps the agent-runtime image's init, which the server image mirrors", () => {
     expect(entrypoints(agentRuntimeBase)).toContain('ENTRYPOINT ["/usr/bin/tini", "--"]');
+  });
+});
+
+describe("server image runtime tools", () => {
+  it.each(["lsof", "procps"])("installs %s in the base stage for local service ownership checks", (pkg) => {
+    expect(aptPackages(dockerfile, "base")).toContain(pkg);
   });
 });
 
@@ -133,6 +140,25 @@ describe("orphan-reaping probe", () => {
     // A probe nothing runs proves nothing. The static assertions above only
     // check configuration; this is what keeps the behavioural check wired up.
     expect(source).toContain("scripts/assert-orphan-reaping.sh");
+  });
+
+  it("probes the image that the fork's workflow pushed, by its own entrypoint", () => {
+    // The fork builds both platforms in one step and pushes them together, so
+    // nothing is loaded locally: the probe pulls the pushed image. It keeps the
+    // image's entrypoint, because that is what makes tini PID 1.
+    const job = dockerWorkflow.split("\n  build-and-push:\n")[1].split("\n  build-and-push-cloud:\n")[0];
+    const push = job.indexOf("- name: Build and push\n");
+    const probe = job.indexOf("- name: Verify PID 1 reaps orphaned processes\n");
+    expect(push).toBeGreaterThan(-1);
+    expect(probe).toBeGreaterThan(push);
+    expect(job.slice(probe)).toContain("IMAGE_TAGS: ${{ steps.meta.outputs.tags }}");
+    expect(job.slice(probe)).toContain('docker run --rm -i --pull always "$image" sh -s < scripts/assert-orphan-reaping.sh');
+    expect(job.slice(probe)).not.toContain("--entrypoint");
+  });
+
+  it("expects tini as the pushed image's entrypoint when it warms the probe", () => {
+    expect(prewarmScript).toContain('docker buildx imagetools inspect "$IMAGE_NAME@$IMAGE_DIGEST" --format \'{{json .Image}}\'');
+    expect(prewarmScript).toContain('const expected = ["/usr/bin/tini", "-s", "--", "docker-entrypoint.sh"];');
   });
 
   it("fails closed when the orphan is never adopted by PID 1", () => {

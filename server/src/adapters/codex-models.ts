@@ -1,4 +1,8 @@
 import type { AdapterModelContext } from "@paperclipai/adapter-utils";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import type { AdapterModel } from "./types.js";
 import {
   DEFAULT_CODEX_LOCAL_MODEL,
@@ -12,6 +16,7 @@ const OPENAI_MODELS_TIMEOUT_MS = 5000;
 const OPENAI_MODELS_CACHE_TTL_MS = 60_000;
 
 let cached: { keyFingerprint: string; expiresAt: number; models: AdapterModel[] } | null = null;
+let codexCache: { cachePath: string; expiresAt: number; models: AdapterModel[] } | null = null;
 
 function fingerprint(apiKey: string): string {
   return `${apiKey.length}:${apiKey.slice(-6)}`;
@@ -44,6 +49,64 @@ function mergedWithFallback(models: AdapterModel[]): AdapterModel[] {
     const compared = a.id.localeCompare(b.id, "en", { numeric: true, sensitivity: "base" });
     return compared || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   });
+}
+
+/**
+ * Read the Codex CLI's own model catalog, `$CODEX_HOME/models_cache.json`
+ * (default `~/.codex/models_cache.json`). The CLI refreshes this file from
+ * the ChatGPT backend during normal use, so it is authoritative for exactly
+ * the ChatGPT-authenticated installs that the OpenAI API-key path cannot
+ * serve. Entries the CLI does not list in its picker (`visibility` other
+ * than "list", e.g. internal slugs) stay out of the catalog.
+ *
+ * Returns an empty list when the file is missing, unreadable, malformed, or
+ * lists nothing usable — the caller merges the static fallback either way.
+ */
+function readCodexModelsCache(options?: { forceRefresh?: boolean }): AdapterModel[] {
+  try {
+    const codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), ".codex");
+    const cachePath = path.join(codexHome, "models_cache.json");
+    const now = Date.now();
+    if (
+      !options?.forceRefresh
+      && codexCache
+      && codexCache.cachePath === cachePath
+      && codexCache.expiresAt > now
+    ) {
+      return codexCache.models;
+    }
+    const raw = fs.readFileSync(cachePath, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return [];
+    const entries = (parsed as { models?: unknown }).models;
+    if (!Array.isArray(entries)) return [];
+
+    const models: AdapterModel[] = [];
+    for (const entry of entries) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const { slug, display_name: displayName, visibility } = entry as {
+        slug?: unknown;
+        display_name?: unknown;
+        visibility?: unknown;
+      };
+      if (visibility !== "list") continue;
+      if (typeof slug !== "string" || slug.trim().length === 0) continue;
+      const label =
+        typeof displayName === "string" && displayName.trim().length > 0
+          ? displayName.trim()
+          : slug.trim();
+      models.push({ id: slug.trim(), label });
+    }
+    const catalog = dedupeModels(models);
+    codexCache = {
+      cachePath,
+      expiresAt: now + OPENAI_MODELS_CACHE_TTL_MS,
+      models: catalog,
+    };
+    return catalog;
+  } catch {
+    return [];
+  }
 }
 
 function resolveOpenAiApiKey(): string | null {
@@ -88,8 +151,18 @@ async function fetchOpenAiModels(apiKey: string): Promise<AdapterModel[]> {
 async function loadApiCodexModels(options?: { forceRefresh?: boolean }): Promise<AdapterModel[]> {
   const forceRefresh = options?.forceRefresh === true;
   const apiKey = resolveOpenAiApiKey();
+  if (!apiKey) {
+    // ChatGPT-authenticated installs have no API key. Their catalog lives in
+    // the Codex CLI's own models_cache.json, merged over the static fallback
+    // so no id that shipped in a release disappears. Keep the fallback's
+    // original order (no sort) so a missing cache degrades to exactly the
+    // pre-change result.
+    return dedupeModels([
+      ...readCodexModelsCache({ forceRefresh }),
+      ...codexFallbackModels,
+    ]);
+  }
   const fallback = dedupeModels(codexFallbackModels);
-  if (!apiKey) return fallback;
 
   const now = Date.now();
   const keyFingerprint = fingerprint(apiKey);
@@ -130,4 +203,5 @@ export async function refreshCodexModels(context?: AdapterModelContext): Promise
 
 export function resetCodexModelsCacheForTests() {
   cached = null;
+  codexCache = null;
 }

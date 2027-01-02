@@ -34,7 +34,7 @@ describe("Task Coordination Schema Foundation", () => {
   it("persists a strictly positive coordination generation", () => {
     expect(issues.coordinationGeneration).toBeDefined();
     const migration = fs.readFileSync(
-      new URL("./migrations/0213_coordination_generation.sql", import.meta.url),
+      new URL("./migrations/0584_coordination_generation.sql", import.meta.url),
       "utf8",
     );
     expect(migration).toContain('"coordination_generation" integer DEFAULT 1 NOT NULL');

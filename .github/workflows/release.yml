@@ -83,7 +83,7 @@ jobs:
     # never runs on push.
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'canary'
     needs: verify_canary
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 90
     environment: npm-canary
     permissions:
@@ -154,7 +154,7 @@ jobs:
 
   select_nightly:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'nightly')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -260,7 +260,7 @@ jobs:
       needs.select_nightly.outputs.proceed == 'true' &&
       (needs.smoke_nightly.result == 'success' ||
        (needs.smoke_nightly.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.dry_run))
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 90
     environment: npm-canary
     # The workflow-level concurrency group is per event, so a forced dispatch
@@ -311,9 +311,10 @@ jobs:
       - name: Publish nightly
         env:
           GITHUB_ACTIONS: "true"
+          INPUT_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           args=(nightly --skip-verify)
-          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}" = "true" ]; then
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
           ./scripts/release.sh "${args[@]}"
@@ -363,13 +364,15 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.select_nightly.outputs.sha }}
+          SOURCE_VERSION: ${{ needs.select_nightly.outputs.canary_version }}
         run: |
           tag="$(git tag --points-at HEAD | grep '^nightly/v' | head -1)"
           {
             echo "## Nightly published"
             echo ""
-            echo "- Source SHA: \`${{ needs.select_nightly.outputs.sha }}\`"
-            echo "- Source canary: \`${{ needs.select_nightly.outputs.canary_version }}\`"
+            echo "- Source SHA: \`${SOURCE_SHA}\`"
+            echo "- Source canary: \`${SOURCE_VERSION}\`"
             echo "- Published nightly: \`${tag#nightly/v}\`"
             echo "- Docker build dispatched at \`${tag}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -384,7 +387,7 @@ jobs:
 
   select_beta:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'beta'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -527,7 +530,7 @@ jobs:
       needs.select_beta.result == 'success' &&
       (needs.verify_beta_candidate.result == 'success' ||
        (needs.verify_beta_candidate.result == 'skipped' && needs.select_beta.outputs.mode == 'promote'))
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 90
     environment: npm-beta
     # Serialize beta publishes so two dispatches cannot race to the same next
@@ -578,12 +581,14 @@ jobs:
       - name: Publish beta
         env:
           GITHUB_ACTIONS: "true"
+          SELECT_MODE: ${{ needs.select_beta.outputs.mode }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           args=(beta --skip-verify)
-          if [ "${{ needs.select_beta.outputs.mode }}" = "candidate" ]; then
+          if [ "$SELECT_MODE" = "candidate" ]; then
             args+=(--from-candidate)
           fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
           ./scripts/release.sh "${args[@]}"
@@ -634,14 +639,16 @@ jobs:
         if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.select_beta.outputs.sha }}
+          SOURCE_VERSION: ${{ needs.select_beta.outputs.nightly_version }}
         run: |
           tag="$(git tag --points-at HEAD | grep '^beta/v' | head -1)"
           echo "beta_version=${tag#beta/v}" >> "$GITHUB_OUTPUT"
           {
             echo "## Beta published"
             echo ""
-            echo "- Source SHA: \`${{ needs.select_beta.outputs.sha }}\`"
-            echo "- Source nightly: \`${{ needs.select_beta.outputs.nightly_version }}\`"
+            echo "- Source SHA: \`${SOURCE_SHA}\`"
+            echo "- Source nightly: \`${SOURCE_VERSION}\`"
             echo "- Published beta: \`${tag#beta/v}\`"
             echo "- Docker build dispatched at \`${tag}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -655,7 +662,7 @@ jobs:
   draft_stable_notes:
     needs: [select_beta, publish_beta]
     if: ${{ !cancelled() && !inputs.dry_run && needs.publish_beta.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: write
@@ -743,7 +750,7 @@ jobs:
   # published at another.
   preflight_stable:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -909,7 +916,7 @@ jobs:
   preview_stable:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && inputs.dry_run
     needs: [preflight_stable, verify_stable]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 45
     permissions:
       contents: read
@@ -942,17 +949,18 @@ jobs:
       - name: Dry-run stable release
         env:
           GITHUB_ACTIONS: "true"
+          INPUT_STABLE_DATE: ${{ inputs.stable_date }}
         run: |
           args=(stable --skip-verify --dry-run)
-          if [ -n "${{ inputs.stable_date }}" ]; then
-            args+=(--date "${{ inputs.stable_date }}")
+          if [ -n "$INPUT_STABLE_DATE" ]; then
+            args+=(--date "$INPUT_STABLE_DATE")
           fi
           ./scripts/release.sh "${args[@]}"
 
   publish_stable:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && !inputs.dry_run
     needs: [preflight_stable, verify_stable]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 90
     environment: npm-stable
     permissions:
@@ -1010,10 +1018,11 @@ jobs:
       - name: Publish stable
         env:
           GITHUB_ACTIONS: "true"
+          INPUT_STABLE_DATE: ${{ inputs.stable_date }}
         run: |
           args=(stable --skip-verify)
-          if [ -n "${{ inputs.stable_date }}" ]; then
-            args+=(--date "${{ inputs.stable_date }}")
+          if [ -n "$INPUT_STABLE_DATE" ]; then
+            args+=(--date "$INPUT_STABLE_DATE")
           fi
           if [ -n "${STABLE_NOTES_FILE:-}" ]; then
             args+=(--notes-file "$STABLE_NOTES_FILE")
@@ -1102,7 +1111,7 @@ jobs:
   canonicalize_stable_notes:
     needs: [preflight_stable, publish_stable]
     if: ${{ needs.preflight_stable.outputs.notes_mode == 'master_beta' && needs.publish_stable.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 10
     permissions:
       contents: write

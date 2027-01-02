@@ -2,10 +2,17 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { EMIT_ONLY_VARIABLE } from "./run-tsc.mjs";
 
 const repoRoot = process.cwd();
+// A build with PAPERCLIP_TSC_EMIT_ONLY=1 emits the server without checking its
+// types, which needs about 3 GB instead of 10. The server then belongs to the
+// packages below, whose typechecks must not inherit that setting.
+const serverBuildSkippedTypes = process.env[EMIT_ONLY_VARIABLE] === "1";
+const typecheckEnv = { ...process.env };
+delete typecheckEnv[EMIT_ONLY_VARIABLE];
 const args = new Set(process.argv.slice(2));
-const allowedArgs = new Set(["--runtime-assets-only"]);
+const allowedArgs = new Set(["--runtime-assets-only", "--list-packages"]);
 
 for (const arg of args) {
   if (!allowedArgs.has(arg)) {
@@ -21,6 +28,7 @@ function fail(message) {
 function run(command, args) {
   const result = spawnSync(command, args, {
     cwd: repoRoot,
+    env: typecheckEnv,
     stdio: "inherit",
   });
 
@@ -157,7 +165,7 @@ const buildGapCandidates = workspacePackages
     path: workspacePkg.path,
     pkg: readJson(path.join(workspacePkg.path, "package.json")),
   }))
-  .filter(({ pkg }) => buildSkipsTypeScript(pkg));
+  .filter(({ name, pkg }) => buildSkipsTypeScript(pkg) || (serverBuildSkippedTypes && name === "@paperclipai/server"));
 const packagesMissingTypecheck = buildGapCandidates.filter(
   ({ pkg }) => typeof pkg.scripts?.typecheck !== "string",
 );
@@ -170,6 +178,11 @@ if (packagesMissingTypecheck.length > 0) {
 const buildGapPackages = buildGapCandidates.filter(
   ({ pkg }) => typeof pkg.scripts?.typecheck === "string",
 );
+
+if (args.has("--list-packages")) {
+  console.log(JSON.stringify(buildGapPackages.map(({ name }) => name)));
+  process.exit(0);
+}
 
 console.log(
   `[typecheck:build-gaps] typechecking ${buildGapPackages.length} workspace(s): ${buildGapPackages.map(({ name }) => name).join(", ") || "(none)"}`,

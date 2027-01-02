@@ -14,6 +14,8 @@ import {
   heartbeatRuns,
 } from "@paperclipai/db";
 import { PAUSED_AGENT_SETUP_KEY } from "@paperclipai/shared";
+import { agentRecords } from "../modules/agent-lifecycle/adapters/records.js";
+import { createAgentLifecycle, createAgentLifecycleEffects } from "../services/agent-lifecycle.js";
 import { agentService } from "../services/agents.js";
 import { approvalService } from "../services/approvals.js";
 import {
@@ -74,7 +76,7 @@ describePostgres("paused setup approval remains inert", () => {
       spentMonthlyCents: 0,
       lastHeartbeatAt: null,
     }).returning();
-    return { company, pending, service: agentService(db) };
+    return { company, pending, service: agentService(db), lifecycle: createAgentLifecycle(db), records: agentRecords(db, createAgentLifecycleEffects()) };
   }
 
   async function expectNoExecutionOrSecrets(companyId: string) {
@@ -125,17 +127,17 @@ describePostgres("paused setup approval remains inert", () => {
   it("service resume and status update refuse an unconfigured paused setup, then allow it once configured", async () => {
     const f = await fixture();
     await db.update(agents).set({ status: "paused", pauseReason: "manual", pausedAt: new Date() }).where(eq(agents.id, f.pending.id));
-    await expect(f.service.resume(f.pending.id)).rejects.toMatchObject({ status: 409 });
-    await expect(f.service.update(f.pending.id, { status: "idle" })).rejects.toMatchObject({ status: 409 });
+    await expect(f.lifecycle.resumeAgent(f.pending.id)).rejects.toMatchObject({ status: 409 });
+    await expect(f.lifecycle.updateAndTransition(f.pending.id, "resume", {})).rejects.toMatchObject({ status: 409 });
     const [row] = await db.select().from(agents).where(eq(agents.id, f.pending.id));
     expect(row!.status).toBe("paused");
     await db.update(agents).set({ adapterType: "process", adapterConfig: { command: "echo" } }).where(eq(agents.id, f.pending.id));
-    await expect(f.service.resume(f.pending.id)).resolves.toMatchObject({ status: "idle" });
+    await expect(f.lifecycle.resumeAgent(f.pending.id)).resolves.toMatchObject({ lifecycleState: "ready" });
   });
 
   it("clamps a 50000 budget to 0 with no spending policy when activation receives a budget", async () => {
     const f = await fixture(true, 50_000);
-    const result = await f.service.activatePendingApproval(f.pending.id, {
+    const result = await f.records.activatePendingApproval(f.pending.id, {
       name: f.pending.name,
       role: f.pending.role,
       adapterType: "process",
@@ -172,7 +174,7 @@ describePostgres("paused setup approval remains inert", () => {
 
   it("keeps a marked pending setup paused after approval with a normal snapshot", async () => {
     const f = await fixture();
-    const result = await f.service.activatePendingApproval(f.pending.id, {
+    const result = await f.records.activatePendingApproval(f.pending.id, {
       name: f.pending.name,
       role: f.pending.role,
       adapterType: "process",
@@ -189,8 +191,8 @@ describePostgres("paused setup approval remains inert", () => {
     async (payloadMode) => {
       const f = await fixture();
       const result = payloadMode === "null"
-        ? await f.service.activatePendingApproval(f.pending.id, null)
-        : await f.service.activatePendingApproval(f.pending.id);
+        ? await f.records.activatePendingApproval(f.pending.id, null)
+        : await f.records.activatePendingApproval(f.pending.id);
       expect(result).toMatchObject({ activated: true, agent: { id: f.pending.id, status: "paused" } });
       await expectPersistedInert(f.pending.id, f.company.id);
     },
@@ -203,7 +205,7 @@ describePostgres("paused setup approval remains inert", () => {
       driver: "sandbox",
       config: {},
     }).returning();
-    const result = await f.service.activatePendingApproval(f.pending.id, {
+    const result = await f.records.activatePendingApproval(f.pending.id, {
       adapterType: "codex_local",
       adapterConfig: {
         command: "fixture-command-must-never-run",
@@ -247,16 +249,16 @@ describePostgres("paused setup approval remains inert", () => {
       permissions: { canCreateAgents: true, canCreateSkills: true, canAssignTasks: true },
     }).where(eq(agents.id, f.pending.id));
 
-    const result = await f.service.activatePendingApproval(f.pending.id);
+    const result = await f.records.activatePendingApproval(f.pending.id);
     expect(result).toMatchObject({ activated: true, agent: { status: "paused" } });
     await expectPersistedInert(f.pending.id, f.company.id);
   });
 
   it("does not reactivate a paused setup when the same approval is repeated", async () => {
     const f = await fixture();
-    await f.service.activatePendingApproval(f.pending.id);
+    await f.records.activatePendingApproval(f.pending.id);
     const before = await expectPersistedInert(f.pending.id, f.company.id);
-    const replay = await f.service.activatePendingApproval(f.pending.id, {
+    const replay = await f.records.activatePendingApproval(f.pending.id, {
       adapterConfig: { command: "replay-must-not-run" },
       permissions: { canCreateAgents: true, canCreateSkills: true },
     });
@@ -268,17 +270,17 @@ describePostgres("paused setup approval remains inert", () => {
 
   it("still activates an ordinary pending hire and applies its approved configuration", async () => {
     const f = await fixture(false);
-    const result = await f.service.activatePendingApproval(f.pending.id, {
+    const result = await f.records.activatePendingApproval(f.pending.id, {
       name: "Approved ordinary hire",
       adapterType: "process",
       adapterConfig: { command: "ordinary-fixture-command" },
       runtimeConfig: { heartbeat: { enabled: false, intervalSec: 0, wakeOnDemand: false } },
       permissions: { canCreateAgents: false, canCreateSkills: true },
     });
-    expect(result).toMatchObject({ activated: true, agent: { status: "idle" } });
+    expect(result).toMatchObject({ activated: true, agent: { lifecycleState: "preparing" } });
     const [row] = await db.select().from(agents).where(eq(agents.id, f.pending.id));
     expect(row).toMatchObject({
-      status: "idle",
+      lifecycleState: "preparing",
       name: "Approved ordinary hire",
       adapterType: "process",
       adapterConfig: { command: "ordinary-fixture-command" },
@@ -291,10 +293,10 @@ describePostgres("paused setup approval remains inert", () => {
 
   it("still activates an ordinary pending hire through the payload-free fallback", async () => {
     const f = await fixture(false);
-    const result = await f.service.activatePendingApproval(f.pending.id);
-    expect(result).toMatchObject({ activated: true, agent: { id: f.pending.id, status: "idle" } });
+    const result = await f.records.activatePendingApproval(f.pending.id);
+    expect(result).toMatchObject({ activated: true, agent: { id: f.pending.id, lifecycleState: "preparing" } });
     const [row] = await db.select().from(agents).where(eq(agents.id, f.pending.id));
-    expect(row!.status).toBe("idle");
+    expect(row!.lifecycleState).toBe("preparing");
     expect(row!.adapterConfig).toEqual({});
     expect(row!.metadata).toEqual({ purpose: "ordinary-hire" });
     await expectNoExecutionOrSecrets(f.company.id);
