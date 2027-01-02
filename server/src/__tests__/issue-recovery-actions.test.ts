@@ -1297,7 +1297,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       invocationSource: "manual",
       status: "failed",
       resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
-      error: "You've hit your usage limit for GPT-5. Try again at 12:00 AM (UTC).",
+      error: `You've hit your usage limit for GPT-5. Try again at ${resetClock}.`,
       errorCode: "adapter_failed",
       startedAt: new Date(failedAt.getTime() - 60_000),
       finishedAt: failedAt,
