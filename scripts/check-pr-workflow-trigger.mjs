@@ -224,7 +224,7 @@ function validateTopLevelMapping(workflow) {
 }
 
 export function validatePrWorkflowTrigger(workflow) {
-  const failures = validateTopLevelMapping(workflow);
+  const failures = [...validateTopLevelMapping(workflow), ...validateLayout(workflow)];
   validateTrigger(workflow, failures);
   validateJobs(workflow, failures);
   validateGrants(workflow, failures);
@@ -331,17 +331,29 @@ function validateGrants(workflow, failures) {
   }
 }
 
+// This check reads lines, not parsed YAML. Refuse layouts that the two could read differently.
+function validateLayout(source) {
+  const workflow = source.replaceAll("\r\n", "\n");
+  const jobsBlock = extractTopLevelBlock(workflow, "jobs") ?? "";
+  const failures = [];
+  if (/[^\P{Cc}\n]|[\u2028\u2029]/u.test(workflow)) failures.push("workflow must not contain control characters");
+  if (/^(?:---|\.\.\.)/m.test(workflow)) failures.push("workflow must be a single document without markers");
+  if (/^(?: | {3})[^\s#]/m.test(jobsBlock)) failures.push("jobs must not use lines indented by 1 or 3 spaces");
+  if (/^ {4}[^\sA-Za-z#-]/m.test(jobsBlock)) failures.push("job keys must be plain, without quotes or other marks");
+  return failures;
+}
+
 // These two start only on a push to this repository or by hand, never for a pull request.
 const WORKFLOWS_WITHOUT_PULL_REQUESTS = new Set(["docker.yml", "sync-upstream.yml"]);
 
-// A job counts as hosted only if its runner is a plain GitHub label. Anything else,
-// also a runner that cannot be read, is treated as the fork's own machine.
+// A job counts as hosted only if its runner is one of the GitHub machines in use. Anything
+// else, also a runner that cannot be read, is treated as the fork's own machine.
 function usesOwnMachine(jobsBlock, jobNames) {
   return jobNames.length === 0 || jobNames.some((jobName) => {
     const places = (extractEventBlock(jobsBlock, jobName) ?? "").match(/^    (?:runs-on|uses)\s*:.*$/gm) ?? [];
     // A job may also call a workflow of this repository, which is checked as its own file.
     return places.length !== 1 ||
-      !/^    (?:runs-on: (?:ubuntu|windows|macos)-[\w.]+|uses: \.\/\.github\/workflows\/[\w.-]+)$/.test(places[0]);
+      !/^    (?:runs-on: ubuntu-(?:latest|22\.04)|uses: \.\/\.github\/workflows\/[\w.-]+)$/.test(places[0]);
   });
 }
 
@@ -350,8 +362,8 @@ export function validateOtherWorkflow(fileName, source) {
   const jobsBlock = extractTopLevelBlock(workflow, "jobs");
   const jobKeys = validatePlainMappingKeys(jobsBlock ?? "", 2, null, "jobs block");
   const jobNames = jobKeys.keys;
-  if (jobKeys.failures.length === 0 && !usesOwnMachine(jobsBlock, jobNames)) return [];
-  const failures = [...jobKeys.failures];
+  const failures = [...jobKeys.failures, ...validateLayout(workflow)];
+  if (failures.length === 0 && !usesOwnMachine(jobsBlock, jobNames)) return [];
   const exempt = WORKFLOWS_WITHOUT_PULL_REQUESTS.has(fileName);
   const events = validatePlainMappingKeys(
     extractTopLevelBlock(workflow, "on") ?? "",

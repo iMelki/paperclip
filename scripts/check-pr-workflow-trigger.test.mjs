@@ -514,6 +514,36 @@ test("a new workflow on the fork's own machine needs the guard", () => {
   }
 });
 
+test("only the GitHub machines in use count as hosted", () => {
+  const file = (runner) => `name: New\non:\n  pull_request:\njobs:\n  extra:\n    runs-on: ${runner}\n    steps:\n      - run: "true"\n`;
+  for (const runner of ["ubuntu-latest", "ubuntu-22.04"]) assert.deepEqual(validateOtherWorkflow("new.yml", file(runner)), []);
+  for (const runner of ["ubuntu-rfbox", "ubuntu-22.04-box", "ubuntu-22x04", "windows-box", "macos-latest"]) {
+    assert.ok(validateOtherWorkflow("new.yml", file(runner)).includes("new.yml: extra job must carry the same-repo guard"), runner);
+  }
+});
+
+test("layouts that this check could misread are refused", () => {
+  const hosted = "name: New\non:\n  pull_request:\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: \"true\"\n";
+  assert.deepEqual(validateOtherWorkflow("new.yml", hosted), []);
+  assert.deepEqual(validateOtherWorkflow("new.yml", hosted.replaceAll("\n", "\r\n")), []);
+  const edits = [
+    [(text) => text.replace(/^name: .*/m, "$& # a\rb"), "workflow must not contain control characters"],
+    [(text) => text.replace(/^name: .*/m, "$& # a\u0085b"), "workflow must not contain control characters"],
+    [(text) => text.replace(/^name: .*/m, "$& # a\u2028b"), "workflow must not contain control characters"],
+    [(text) => `${text}---\non: push\n`, "workflow must be a single document without markers"],
+    [(text) => `${text}...\n`, "workflow must be a single document without markers"],
+    [(text) => text.replace(/^    steps:$/m, "   env:\n$&"), "jobs must not use lines indented by 1 or 3 spaces"],
+    [(text) => text.replace(/^    steps:$/m, " env:\n$&"), "jobs must not use lines indented by 1 or 3 spaces"],
+    [(text) => text.replace(/^    steps:$/m, '    "env": {}\n$&'), "job keys must be plain, without quotes or other marks"],
+    [(text) => text.replace(/^    steps:$/m, "    ? env\n$&"), "job keys must be plain, without quotes or other marks"],
+  ];
+  for (const [edit, expected] of edits) {
+    assert.notEqual(edit(hosted), hosted);
+    assert.ok(validateOtherWorkflow("new.yml", edit(hosted)).includes(`new.yml: ${expected}`), `other file: ${expected}`);
+    assert.ok(validatePrWorkflowTrigger(edit(realWorkflow)).includes(expected), `pr.yml: ${expected}`);
+  }
+});
+
 test("the two workflows without pull requests cannot start taking them", () => {
   for (const name of ["docker.yml", "sync-upstream.yml"]) {
     const real = readWorkflow(name);
