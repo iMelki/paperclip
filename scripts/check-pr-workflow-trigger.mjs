@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
@@ -224,10 +224,11 @@ function validateTopLevelMapping(workflow) {
 }
 
 export function validatePrWorkflowTrigger(workflow) {
-  const failures = validateTopLevelMapping(workflow);
+  const failures = [...validateTopLevelMapping(workflow), ...validateLayout(workflow)];
   validateTrigger(workflow, failures);
   validateJobs(workflow, failures);
-  return failures;
+  validateGrants(workflow, failures);
+  return [...new Set(failures)];
 }
 
 function validateTrigger(workflow, failures) {
@@ -291,6 +292,99 @@ function validateJobs(workflow, failures) {
   }
   validateSecretJob(jobsBlock, failures);
   validatePolicyJob(jobsBlock, failures);
+  validateJobGuards(jobsBlock, jobKeys.keys, failures);
+}
+
+// Same-repo guard: the job runs unless the event is a pull request from a fork.
+const SAME_REPO_GUARD =
+  `"((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
+
+// The repository is public and the machine is the fork's own. Every job must carry
+// one of these exact guards. This is one layer; the repository's approval setting
+// for outside contributors is another and has to stay on.
+const ACCEPTED_GUARD_LINES = new Set([
+  `    if: ${SAME_REPO_GUARD}`,
+  `    if: ${SAME_REPO_GUARD.slice(0, -1)} && (always())"`,
+]);
+const OWN_RUNNER_LINE = "    runs-on: [self-hosted, rf-paperclip]";
+
+function validateJobGuards(jobsBlock, jobNames, failures) {
+  for (const jobName of jobNames) {
+    const lines = (extractEventBlock(jobsBlock, jobName) ?? "").split("\n");
+    const ifIndexes = lines.flatMap((line, index) => (/^    (?:if|"if"|'if')\s*:/.test(line) ? [index] : []));
+    const nextLine = lines.slice(ifIndexes[0] + 1).find((line) => line.trim() !== "") ?? "";
+    // The guard is complete on its own line; an indented next line would belong to the condition.
+    if (ifIndexes.length !== 1 || !ACCEPTED_GUARD_LINES.has(lines[ifIndexes[0]]) || /^ {5}/.test(nextLine)) {
+      failures.push(`${jobName} job must carry the same-repo guard`);
+    }
+    const runnerLines = lines.filter((line) => /^    (?:runs-on|"runs-on"|'runs-on')\s*:/.test(line));
+    if (runnerLines.length !== 1 || runnerLines[0] !== OWN_RUNNER_LINE) {
+      failures.push(`${jobName} job must run exactly once on [self-hosted, rf-paperclip]`);
+    }
+  }
+}
+
+function validateGrants(workflow, failures) {
+  for (const line of workflow.replaceAll("\r\n", "\n").split("\n")) {
+    if (/\bpermissions["']?\s*:\s*["']?write-all\b/.test(line)) failures.push("workflow must not grant write-all permissions");
+    if (/\bsecrets["']?\s*:\s*["']?inherit\b/.test(line)) failures.push("workflow must not pass on all secrets");
+  }
+}
+
+// This check reads lines, not parsed YAML. Refuse layouts that the two could read differently.
+function validateLayout(source) {
+  const workflow = source.replaceAll("\r\n", "\n");
+  const jobsBlock = extractTopLevelBlock(workflow, "jobs") ?? "";
+  const failures = [];
+  if (/[^\P{Cc}\n]|[\u2028\u2029]/u.test(workflow)) failures.push("workflow must not contain control characters");
+  if (/^(?:---|\.\.\.)/m.test(workflow)) failures.push("workflow must be a single document without markers");
+  if (/^(?: | {3})[^\s#]/m.test(jobsBlock)) failures.push("jobs must not use lines indented by 1 or 3 spaces");
+  if (/^ {4}[^\sA-Za-z#-]/m.test(jobsBlock)) failures.push("job keys must be plain, without quotes or other marks");
+  return failures;
+}
+
+// These two start only on a push to this repository or by hand, never for a pull request.
+const WORKFLOWS_WITHOUT_PULL_REQUESTS = new Set(["docker.yml", "sync-upstream.yml"]);
+
+// A job counts as hosted only if its runner is one of the GitHub machines in use. Anything
+// else, also a runner that cannot be read, is treated as the fork's own machine.
+function usesOwnMachine(jobsBlock, jobNames) {
+  return jobNames.length === 0 || jobNames.some((jobName) => {
+    const places = (extractEventBlock(jobsBlock, jobName) ?? "").match(/^    (?:runs-on|uses)\s*:.*$/gm) ?? [];
+    // A job may also call a workflow of this repository, which is checked as its own file.
+    return places.length !== 1 ||
+      !/^    (?:runs-on: ubuntu-(?:latest|22\.04)|uses: \.\/\.github\/workflows\/[\w.-]+)$/.test(places[0]);
+  });
+}
+
+export function validateOtherWorkflow(fileName, source) {
+  const workflow = source.replaceAll("\r\n", "\n");
+  const jobsBlock = extractTopLevelBlock(workflow, "jobs");
+  const jobKeys = validatePlainMappingKeys(jobsBlock ?? "", 2, null, "jobs block");
+  const jobNames = jobKeys.keys;
+  const failures = [...jobKeys.failures, ...validateLayout(workflow)];
+  if (failures.length === 0 && !usesOwnMachine(jobsBlock, jobNames)) return [];
+  const exempt = WORKFLOWS_WITHOUT_PULL_REQUESTS.has(fileName);
+  const events = validatePlainMappingKeys(
+    extractTopLevelBlock(workflow, "on") ?? "",
+    2,
+    new Set(exempt ? ["push", "workflow_dispatch"] : ["pull_request", "push", "workflow_dispatch"]),
+    "on block",
+  );
+  failures.push(...events.failures);
+  if (events.keys.length === 0) failures.push("on block must name its events one per line");
+  if (!exempt) {
+    if (jobNames.length === 0) failures.push("workflow must define readable jobs");
+    validateJobGuards(jobsBlock ?? "", jobNames, failures);
+    validateGrants(workflow, failures);
+  }
+  return failures.map((failure) => `${fileName}: ${failure}`);
+}
+
+export function validateOtherWorkflows(directory) {
+  return readdirSync(directory)
+    .filter((fileName) => /\.ya?ml$/.test(fileName) && fileName !== "pr.yml")
+    .flatMap((fileName) => validateOtherWorkflow(fileName, readFileSync(path.join(directory, fileName), "utf8")));
 }
 
 function readRequiredJob(jobsBlock, jobName, failures) {
@@ -312,15 +406,23 @@ function readRequiredJob(jobsBlock, jobName, failures) {
   if (jobKeys.keys.filter((key) => key === "steps").length !== 1) {
     failures.push(`${jobName} job must define exactly one plain steps block`);
   }
-  if (jobKeys.keys.some((key) => ["if", "continue-on-error", "defaults"].includes(key))) {
+  if (jobKeys.keys.some((key) => ["continue-on-error", "defaults"].includes(key))) {
     failures.push(`${jobName} job must run unconditionally without custom defaults`);
   }
-  const unsupportedKeys = jobKeys.keys.filter((key) => !REQUIRED_JOB_KEYS[jobName].has(key));
+  // The only job-level `if` allowed is the exact same-repo guard, which skips the
+  // job solely for pull requests whose head lives in another repository.
+  const ifLines = job.match(/^    (?:if|"if"|'if')\s*:.*$/gm) ?? [];
+  if (ifLines.some((line) => line !== `    if: ${SAME_REPO_GUARD}`)) {
+    failures.push(`${jobName} job if condition must be exactly the same-repo guard`);
+  }
+  const unsupportedKeys = jobKeys.keys.filter(
+    (key) => !REQUIRED_JOB_KEYS[jobName].has(key) && key !== "if",
+  );
   if (unsupportedKeys.length > 0) {
     failures.push(`${jobName} job contains unsupported execution keys: ${unsupportedKeys.join(", ")}`);
   }
-  if ((job.match(/^    runs-on: ubuntu-latest$/gm) ?? []).length !== 1) {
-    failures.push(`${jobName} job must run exactly once on ubuntu-latest`);
+  if ((job.match(/^    runs-on: \[self-hosted, rf-paperclip\]$/gm) ?? []).length !== 1) {
+    failures.push(`${jobName} job must run exactly once on [self-hosted, rf-paperclip]`);
   }
   return { job, steps: extractStepRuns(job) };
 }
@@ -361,14 +463,17 @@ function validatePolicyJob(jobsBlock, failures) {
 if (isMainModule(import.meta.url)) {
   const workflowPath = path.resolve(process.cwd(), ".github/workflows/pr.yml");
   try {
-    const failures = validatePrWorkflowTrigger(readFileSync(workflowPath, "utf8"));
+    const failures = [
+      ...validatePrWorkflowTrigger(readFileSync(workflowPath, "utf8")),
+      ...validateOtherWorkflows(path.dirname(workflowPath)),
+    ];
     if (failures.length > 0) {
       process.stderr.write(`ERROR: PR workflow trigger policy failed:\n${failures.map((item) => `  ${item}`).join("\n")}\n`);
       process.exit(1);
     }
     process.stdout.write("PR workflow trigger policy passed: preserved master, dev, and upstream integration targets; no push event.\n");
   } catch (error) {
-    process.stderr.write(`ERROR: PR workflow trigger policy could not inspect pr.yml: ${error.message}\n`);
+    process.stderr.write(`ERROR: PR workflow trigger policy could not inspect the workflows: ${error.message}\n`);
     process.exit(2);
   }
 }

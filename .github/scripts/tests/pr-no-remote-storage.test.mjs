@@ -36,7 +36,7 @@ function validate(text) {
   const jobs = [...text.matchAll(/^  ([\w-]+):\s*$/gm)].map((m) => m[1]).filter((name) => name !== "pull_request");
   if (JSON.stringify(jobs) !== JSON.stringify(jobNames)) errors.push("validation jobs changed");
   const runners = [...text.matchAll(/^    runs-on: (.+)$/gm)].map((m) => m[1].trim());
-  if (runners.length !== 11 || runners.some((runner) => runner !== "ubuntu-latest")) errors.push("only standard ubuntu runners allowed");
+  if (runners.length !== 11 || runners.some((runner) => runner !== "[self-hosted, rf-paperclip]")) errors.push("only the self-hosted runners are allowed");
   if ((text.match(/run: pnpm install --frozen-lockfile\s*$/gm) ?? []).length !== 6) errors.push("frozen installs must remain active");
   for (const command of ["pnpm run typecheck:build-gaps", "pnpm run test:release-registry",
     "pnpm test:run:general", "pnpm test:run:serialized", "pnpm build", "pnpm run test:e2e $specs",
@@ -82,7 +82,7 @@ for (const [label, edit, expected] of [
   ["missing artifact fallback", (s) => s.replace("uses: actions/download-artifact@", "continue-on-error: true\n        uses: actions/download-artifact@"), "cannot ignore"],
   ["missing lock comparison", (s) => s.replace("if ! git diff --exit-code -- pnpm-lock.yaml; then", "if false; then"), "committed-lock"],
   ["missing frozen install", (s) => s.replace("run: pnpm install --frozen-lockfile", "run: pnpm install"), "frozen installs"],
-  ["larger runner", (s) => s.replace("runs-on: ubuntu-latest", "runs-on: larger-runner"), "standard ubuntu"],
+  ["hosted runner", (s) => s.replace("runs-on: [self-hosted, rf-paperclip]", "runs-on: ubuntu-latest"), "self-hosted runners"],
 ]) {
   test(`negative control rejects ${label}`, () => {
     const broken = edit(workflow);

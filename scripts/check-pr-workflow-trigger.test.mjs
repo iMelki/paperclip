@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { validatePrWorkflowTrigger } from "./check-pr-workflow-trigger.mjs";
+import { validateOtherWorkflow, validateOtherWorkflows, validatePrWorkflowTrigger } from "./check-pr-workflow-trigger.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const realWorkflow = readFileSync(path.join(repoRoot, ".github/workflows/pr.yml"), "utf8");
+const workflowDirectory = path.join(repoRoot, ".github/workflows");
+const realWorkflow = readFileSync(path.join(workflowDirectory, "pr.yml"), "utf8").replaceAll("\r\n", "\n");
+const readWorkflow = (name) => readFileSync(path.join(workflowDirectory, name), "utf8").replaceAll("\r\n", "\n");
 
 test("the real PR workflow preserves master, dev, and the upstream integration target without a push event", () => {
   assert.deepEqual(validatePrWorkflowTrigger(realWorkflow), []);
@@ -330,19 +333,19 @@ test("global and required-job execution context cannot replace the validated too
     );
   }
 
-  const selfHosted = realWorkflow.replace(
-    /^(  secret-scan:[\s\S]*?)^    runs-on: ubuntu-latest$/m,
-    "$1    runs-on: self-hosted",
+  const hostedRunner = realWorkflow.replace(
+    /^(  secret-scan:[\s\S]*?)^    runs-on: \[self-hosted, rf-paperclip\]$/m,
+    "$1    runs-on: ubuntu-latest",
   );
-  assert.notEqual(selfHosted, realWorkflow, "negative fixture must replace the secret-scan runner");
+  assert.notEqual(hostedRunner, realWorkflow, "negative fixture must replace the secret-scan runner");
   assert.ok(
-    validatePrWorkflowTrigger(selfHosted).includes(
-      "secret-scan job must run exactly once on ubuntu-latest",
+    validatePrWorkflowTrigger(hostedRunner).includes(
+      "secret-scan job must run exactly once on [self-hosted, rf-paperclip]",
     ),
   );
 
   const duplicateRunner = realWorkflow.replace(
-    /^(  secret-scan:[\s\S]*?^    runs-on: ubuntu-latest)$/m,
+    /^(  secret-scan:[\s\S]*?^    runs-on: \[self-hosted, rf-paperclip\])$/m,
     "$1\n    runs-on: self-hosted",
   );
   assert.notEqual(duplicateRunner, realWorkflow, "negative fixture must duplicate a job key");
@@ -366,4 +369,197 @@ test("global and required-job execution context cannot replace the validated too
       "policy job must depend exactly on secret-scan",
     ),
   );
+});
+
+const SAME_REPO_GUARD_LINE =
+  `    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"`;
+
+function replaceJobGuard(workflow, job, replacement) {
+  const anchor = `  ${job}:\n${SAME_REPO_GUARD_LINE}\n`;
+  if (!workflow.includes(anchor)) return workflow;
+  return workflow.replace(anchor, `  ${job}:\n${replacement === null ? "" : `${replacement}\n`}`);
+}
+
+test("self-hosted rf-paperclip runners with the exact same-repo guard pass", () => {
+  for (const job of ["secret-scan", "policy"]) {
+    assert.ok(realWorkflow.includes(`  ${job}:\n${SAME_REPO_GUARD_LINE}\n`), `${job} carries the same-repo guard`);
+  }
+  assert.deepEqual(validatePrWorkflowTrigger(realWorkflow), []);
+});
+
+test("every pull request job must carry the same-repo guard", () => {
+  const jobsText = realWorkflow.slice(realWorkflow.indexOf("\njobs:\n"));
+  const jobs = [...jobsText.matchAll(/^  ([a-z0-9_-]+):$/gm)].map((match) => match[1]);
+  assert.ok(jobs.length >= 11, `found only ${jobs.length} jobs`);
+  for (const job of jobs) {
+    const guard = new RegExp(`^(  ${job}:\\n(?:    .*\\n)*?)    if: .*\\n`, "m");
+    for (const [name, line] of [
+      ["removed", ""],
+      ["weakened", "    if: ${{ always() }}\n"],
+      ["head repository ignored", "    if: github.event_name == 'pull_request'\n"],
+      ["unquoted form", "    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\n"],
+      ["continued on the next line", `${SAME_REPO_GUARD_LINE}\n      || true\n`],
+      ["continued after a blank line", `${SAME_REPO_GUARD_LINE}\n\n      || true\n`],
+    ]) {
+      const broken = realWorkflow.replace(guard, (_, before) => `${before}${line}`);
+      assert.notEqual(broken, realWorkflow, `negative fixture must change the ${job} guard: ${name}`);
+      assert.ok(
+        validatePrWorkflowTrigger(broken).includes(`${job} job must carry the same-repo guard`),
+        `${job}: ${name}`,
+      );
+    }
+  }
+  const added = `${realWorkflow.trimEnd()}\n\n  extra_job:\n    runs-on: [self-hosted, rf-paperclip]\n    steps:\n      - run: "true"\n`;
+  assert.ok(validatePrWorkflowTrigger(added).includes("extra_job job must carry the same-repo guard"));
+});
+
+test("every pull request job runs on the fork's own machine and nowhere else", () => {
+  const jobsText = realWorkflow.slice(realWorkflow.indexOf("\njobs:\n"));
+  const jobs = [...jobsText.matchAll(/^  ([a-z0-9_-]+):$/gm)].map((match) => match[1]);
+  assert.ok(jobs.length >= 11, `found only ${jobs.length} jobs`);
+  for (const job of jobs) {
+    for (const runner of ["ubuntu-latest", "ubuntu-24.04", "${{ matrix.os }}", "[self-hosted]"]) {
+      const broken = realWorkflow.replace(
+        new RegExp(`^(  ${job}:[\\s\\S]*?)^    runs-on: \\[self-hosted, rf-paperclip\\]$`, "m"),
+        `$1    runs-on: ${runner}`,
+      );
+      assert.notEqual(broken, realWorkflow, `negative fixture must move ${job} to ${runner}`);
+      assert.ok(
+        validatePrWorkflowTrigger(broken).includes(
+          `${job} job must run exactly once on [self-hosted, rf-paperclip]`,
+        ),
+        `${job} on ${runner}`,
+      );
+    }
+  }
+});
+
+test("unsafe or broadened job-level if guards are rejected", () => {
+  for (const job of ["secret-scan", "policy"]) {
+    for (const guard of [
+      "    if: false",
+      "    if: github.event_name != 'pull_request'",
+      `    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository || true)"`,
+      `${SAME_REPO_GUARD_LINE} && false`,
+    ]) {
+      const broken = replaceJobGuard(realWorkflow, job, guard);
+      assert.notEqual(broken, realWorkflow, `negative fixture must change the ${job} guard`);
+      assert.ok(
+        validatePrWorkflowTrigger(broken).includes(
+          `${job} job if condition must be exactly the same-repo guard`,
+        ),
+        `${job}: ${guard}`,
+      );
+    }
+  }
+});
+
+test("wide grants are rejected", () => {
+  for (const [line, expected] of [
+    ["    permissions: write-all", "workflow must not grant write-all permissions"],
+    ["    secrets: inherit", "workflow must not pass on all secrets"],
+  ]) {
+    const broken = realWorkflow.replace(/^  build:\n/m, `  build:\n${line}\n`);
+    assert.notEqual(broken, realWorkflow, `negative fixture must add ${line.trim()}`);
+    assert.deepEqual(validatePrWorkflowTrigger(broken), [expected]);
+  }
+});
+
+test("every other real workflow passes", () => {
+  assert.deepEqual(validateOtherWorkflows(workflowDirectory), []);
+});
+
+test("the retarget workflow keeps its guard, runner, and event", () => {
+  const name = "pr-retarget-secret-scan.yml";
+  const real = readWorkflow(name);
+  for (const [label, from, to, expected] of [
+    ["guard removed", `${SAME_REPO_GUARD_LINE}\n`, "", "secret-scan-retarget job must carry the same-repo guard"],
+    ["guard continued", SAME_REPO_GUARD_LINE, `${SAME_REPO_GUARD_LINE}\n      || true`, "secret-scan-retarget job must carry the same-repo guard"],
+    ["other event", "  pull_request:\n", "  pull_request_target:\n", "on block contains unsupported key pull_request_target"],
+    ["other runner", "runs-on: [self-hosted, rf-paperclip]", "runs-on: [rf-paperclip]", "secret-scan-retarget job must run exactly once on [self-hosted, rf-paperclip]"],
+    ["wide grant", "    permissions:\n      contents: read\n", "    permissions: write-all\n", "workflow must not grant write-all permissions"],
+  ]) {
+    const broken = real.replace(from, () => to);
+    assert.notEqual(broken, real, `negative fixture must change the file: ${label}`);
+    assert.deepEqual(validateOtherWorkflow(name, broken), [`${name}: ${expected}`], label);
+  }
+});
+
+test("a new workflow on the fork's own machine needs the guard", () => {
+  const file = (runner, guard = "") =>
+    `name: New\non:\n  pull_request:\njobs:\n  extra:\n${guard}    runs-on: ${runner}\n    steps:\n      - run: "true"\n`;
+  const missing = "new.yml: extra job must carry the same-repo guard";
+  for (const runner of ["[self-hosted, rf-paperclip]", "self-hosted", "RF-Paperclip", "${{ vars.RUNNER }}", "${{ matrix.os }}"]) {
+    assert.ok(validateOtherWorkflow("new.yml", file(runner)).includes(missing), runner);
+  }
+  const list = file("X").replace("runs-on: X", "runs-on:\n      - box");
+  assert.ok(validateOtherWorkflow("new.yml", list).includes(missing), "runner list");
+  assert.deepEqual(validateOtherWorkflow("new.yml", file("[self-hosted, rf-paperclip]", `${SAME_REPO_GUARD_LINE}\n`)), []);
+  assert.deepEqual(validateOtherWorkflow("new.yml", file("ubuntu-latest")), []);
+  const quoted = file("box").replace("    runs-on:", '    "runs-on":');
+  assert.ok(validateOtherWorkflow("new.yml", quoted).includes(missing), "quoted runner key");
+  const directory = mkdtempSync(path.join(tmpdir(), "paperclip-workflows-"));
+  writeFileSync(path.join(directory, "new.yml"), file("self-hosted"));
+  writeFileSync(path.join(directory, "other.yaml"), file("self-hosted"));
+  const found = validateOtherWorkflows(directory);
+  assert.ok(found.includes(missing) && found.includes(missing.replace("new.yml", "other.yaml")), found.join("\n"));
+  const called = (target) => file("X").replace(/    runs-on: X\n    steps:\n.*\n/, `    uses: ${target}\n`);
+  assert.deepEqual(validateOtherWorkflow("new.yml", called("./.github/workflows/release-smoke.yml")), []);
+  assert.ok(validateOtherWorkflow("new.yml", called("someone/else/.github/workflows/x.yml@v1")).includes(missing));
+  for (const unreadable of [
+    "name: New\non: pull_request\njobs: { extra: { runs-on: self-hosted } }\n",
+    file("self-hosted").replace("  extra:", '  "extra":'),
+  ]) {
+    assert.notDeepEqual(validateOtherWorkflow("new.yml", unreadable), [], unreadable);
+  }
+});
+
+test("only the GitHub machines in use count as hosted", () => {
+  const file = (runner) => `name: New\non:\n  pull_request:\njobs:\n  extra:\n    runs-on: ${runner}\n    steps:\n      - run: "true"\n`;
+  for (const runner of ["ubuntu-latest", "ubuntu-22.04"]) assert.deepEqual(validateOtherWorkflow("new.yml", file(runner)), []);
+  for (const runner of ["ubuntu-rfbox", "ubuntu-22.04-box", "ubuntu-22x04", "windows-box", "macos-latest"]) {
+    assert.ok(validateOtherWorkflow("new.yml", file(runner)).includes("new.yml: extra job must carry the same-repo guard"), runner);
+  }
+});
+
+test("layouts that this check could misread are refused", () => {
+  const hosted = "name: New\non:\n  pull_request:\njobs:\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: \"true\"\n";
+  assert.deepEqual(validateOtherWorkflow("new.yml", hosted), []);
+  assert.deepEqual(validateOtherWorkflow("new.yml", hosted.replaceAll("\n", "\r\n")), []);
+  const edits = [
+    [(text) => text.replace(/^name: .*/m, "$& # a\rb"), "workflow must not contain control characters"],
+    [(text) => text.replace(/^name: .*/m, "$& # a\u0085b"), "workflow must not contain control characters"],
+    [(text) => text.replace(/^name: .*/m, "$& # a\u2028b"), "workflow must not contain control characters"],
+    [(text) => `${text}---\non: push\n`, "workflow must be a single document without markers"],
+    [(text) => `${text}...\n`, "workflow must be a single document without markers"],
+    [(text) => text.replace(/^    steps:$/m, "   env:\n$&"), "jobs must not use lines indented by 1 or 3 spaces"],
+    [(text) => text.replace(/^    steps:$/m, " env:\n$&"), "jobs must not use lines indented by 1 or 3 spaces"],
+    [(text) => text.replace(/^    steps:$/m, '    "env": {}\n$&'), "job keys must be plain, without quotes or other marks"],
+    [(text) => text.replace(/^    steps:$/m, "    ? env\n$&"), "job keys must be plain, without quotes or other marks"],
+  ];
+  for (const [edit, expected] of edits) {
+    assert.notEqual(edit(hosted), hosted);
+    assert.ok(validateOtherWorkflow("new.yml", edit(hosted)).includes(`new.yml: ${expected}`), `other file: ${expected}`);
+    assert.ok(validatePrWorkflowTrigger(edit(realWorkflow)).includes(expected), `pr.yml: ${expected}`);
+  }
+});
+
+test("the two workflows without pull requests cannot start taking them", () => {
+  for (const name of ["docker.yml", "sync-upstream.yml"]) {
+    const real = readWorkflow(name);
+    for (const event of ["pull_request", "pull_request_target", "issue_comment", "workflow_run"]) {
+      const broken = real.replace(/^on:\n/m, `on:\n  ${event}:\n`);
+      assert.notEqual(broken, real);
+      assert.deepEqual(validateOtherWorkflow(name, broken), [`${name}: on block contains unsupported key ${event}`]);
+    }
+  }
+});
+
+test("browser test shards use their own ports and write nothing into the runner's home", () => {
+  const shards = realWorkflow.slice(realWorkflow.indexOf("\n  e2e_shards:\n"), realWorkflow.indexOf("\n  e2e:\n"));
+  const ports = [...shards.matchAll(/^            e2e_port: (\d+)$/gm)].map((match) => match[1]);
+  assert.equal(ports.length, 3);
+  assert.equal(new Set(ports).size, 3, `ports repeat: ${ports}`);
+  assert.match(shards, /^          PAPERCLIP_E2E_PORT: \$\{\{ matrix\.e2e_port \}\}$/m);
+  assert.doesNotMatch(realWorkflow, /~\/\.paperclip|\$HOME\/\.paperclip/);
 });

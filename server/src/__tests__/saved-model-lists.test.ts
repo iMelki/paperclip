@@ -265,4 +265,57 @@ describe("saved client model lists", () => {
 
     expect(models).not.toContain("claude-new-9");
   });
+
+  const clientFiles = [
+    ["codex_local", "gpt-new-a", () => codexFile(), (fetchedAt: unknown) =>
+      ({ fetched_at: fetchedAt, models: [{ slug: "gpt-new-a", visibility: "list" }] })],
+    ["grok_local", "grok-new", () => path.join(root, "grok", "models_cache.json"), (fetchedAt: unknown) =>
+      ({ fetched_at: fetchedAt, models: { "grok-new": { info: { id: "grok-new" } } } })],
+    ["claude_local", "claude-new-9",
+      () => path.join(root, "claude", "cache", "model-catalog", "published-abc123def456.json"),
+      (fetchedAt: unknown) => ({
+        fetchedAt,
+        document: { surfaces: { cc: { model_selector_config: [{ models: [{ id: "claude-new-9" }] }] } } },
+      })],
+  ] as const;
+
+  it.each(clientFiles)("reads %s models past a timestamp that cannot become text", async (type, id, file, content) => {
+    await writeFile(file(), content({ toString: null, valueOf: null }));
+
+    await expect(listAdapterModels(type).then(ids)).resolves.toContain(id);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(clientFiles)("gives the built-in %s list and one warning when parsing fails", async (type, id, file, content) => {
+    const parse = Date.parse;
+    vi.spyOn(Date, "parse").mockImplementation((value) => {
+      if (value === "unexpected") throw new Error("unexpected parse failure");
+      return parse(value);
+    });
+    await writeFile(file(), content("unexpected"));
+
+    const first = await listAdapterModels(type).then(ids);
+    await listAdapterModels(type);
+
+    expect(first).not.toContain(id);
+    expect(first.length).toBeGreaterThan(0);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips Grok entries without an info object and keeps the key of an entry without an id", async () => {
+    await writeFile(path.join(root, "grok", "models_cache.json"), {
+      models: {
+        "grok-empty": {},
+        "grok-null": null,
+        "grok-text": "broken",
+        "grok-list-info": { info: [] },
+        "grok-keyed": { info: { name: "Keyed" } },
+      },
+    });
+
+    const models = await listAdapterModels("grok_local");
+
+    expect(models[0]).toEqual({ id: "grok-keyed", label: "Keyed" });
+    expect(ids(models)).toEqual(["grok-keyed", ...ids(grokBuiltInModels)]);
+  });
 });
