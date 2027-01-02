@@ -48,6 +48,7 @@ jobs:
   # on the runner VM's systemd and require the installed service to end up
   # serving.
   smoke_service:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 30
 
@@ -103,6 +104,7 @@ jobs:
           retention-days: 14
 
   smoke:
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 45
 

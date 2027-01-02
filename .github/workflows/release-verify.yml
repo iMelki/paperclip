@@ -14,6 +14,7 @@ permissions:
 jobs:
   typecheck:
     name: Typecheck
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
     permissions:
@@ -48,6 +49,7 @@ jobs:
 
   general_tests:
     name: General tests (${{ matrix.group_label }})
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
     permissions:
@@ -113,6 +115,7 @@ jobs:
 
   serialized_tests:
     name: Serialized tests (${{ matrix.shard_label }})
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
     permissions:
@@ -163,6 +166,7 @@ jobs:
 
   build:
     name: Build
+    if: "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)"
     runs-on: [self-hosted, rf-paperclip]
     timeout-minutes: 20
     permissions:

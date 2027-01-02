@@ -56,12 +56,12 @@ test("pr.yml keeps a stable aggregate check named e2e over the shard matrix", ()
   const aggregate = jobs.get("e2e");
   assert.ok(aggregate, "pr.yml must define an `e2e` job to satisfy branch protection");
   assert.match(aggregate, /^ {4}name: e2e$/m, "the aggregate job must be named exactly `e2e`");
-  // The fork also limits it to pull requests from this repository, because
-  // every job runs on the owner's own machine.
-  assert.match(
-    aggregate,
-    /^ {4}if: "\(.*head\.repo\.full_name == github\.repository\) && \(always\(\)\)"$/m,
-    "the aggregate must run even when a shard fails",
+  const guard =
+    "((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository)";
+  assert.deepEqual(
+    aggregate.split("\n").filter((line) => line.startsWith("    if:")),
+    [`    if: "${guard} && (always())"`],
+    "the aggregate must run even when a shard fails, and only for branches of this repository",
   );
   assert.match(aggregate, /^ {4}needs: \[e2e_shards\]$/m, "the aggregate must depend on the shard matrix");
   assert.match(

@@ -102,7 +102,7 @@ function combine(lists: Array<DatedList | null>): SavedModelList | null {
 }
 
 function toTime(value: unknown): number {
-  const time = typeof value === "number" ? value : Date.parse(String(value ?? ""));
+  const time = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : 0;
   return Number.isFinite(time) ? time : 0;
 }
 
@@ -129,10 +129,11 @@ function parseGrokCache(payload: unknown): DatedList | null {
   const list: DatedList = { listed: [], hiddenIds: [], fetchedAt: toTime(record.fetched_at) };
   for (const [key, value] of Object.entries(models)) {
     const info = asRecord(asRecord(value)?.info);
-    const id = asModelId(info?.id) ?? asModelId(key);
+    if (!info) continue;
+    const id = asModelId(info.id) ?? asModelId(key);
     if (!id) continue;
-    if (info?.hidden === true) list.hiddenIds.push(id);
-    else list.listed.push({ id, label: asModelId(info?.name) ?? id });
+    if (info.hidden === true) list.hiddenIds.push(id);
+    else list.listed.push({ id, label: asModelId(info.name) ?? id });
   }
   return list;
 }
@@ -166,7 +167,12 @@ async function readList(
 ): Promise<DatedList | null> {
   const payload = await readSavedJson(file, source);
   if (payload === null) return null;
-  const list = parse(payload);
+  let list: DatedList | null = null;
+  try {
+    list = parse(payload);
+  } catch {
+    // Reported below: a file that cannot be parsed must not fail the request.
+  }
   if (!list || (list.listed.length === 0 && list.hiddenIds.length === 0)) {
     warnOnce(source, "has no model entries in the expected shape");
     return null;
